@@ -104,6 +104,7 @@ fn factorize_values(data: &ArrayView2<f64>) -> (Array2<i64>, Vec<f64>) {
 /// # Returns
 ///
 /// The coincidence matrix.
+#[allow(clippy::suboptimal_flops)]
 fn coincidence_matrix(matrix_indices: &ArrayView2<i64>, n_unique: usize) -> Array2<f64> {
     let mut coincidence = Array2::<f64>::zeros((n_unique, n_unique));
     let mut counts = vec![0.0; n_unique];
@@ -128,7 +129,7 @@ fn coincidence_matrix(matrix_indices: &ArrayView2<i64>, n_unique: usize) -> Arra
                 let weighted = weight * counts[a];
 
                 for &b in &present {
-                    coincidence[[a, b]] = weighted.mul_add(counts[b], coincidence[[a, b]]);
+                    coincidence[[a, b]] += weighted * counts[b];
                 }
 
                 coincidence[[a, a]] -= weighted;
@@ -191,6 +192,7 @@ fn ratio_distance(unique_values: &[f64]) -> Array2<f64> {
 }
 
 /// Compute the expected disagreement from the coincidence marginals.
+#[allow(clippy::suboptimal_flops)]
 fn compute_expected_disagreement(marginals: &ArrayView1<f64>, delta: &ArrayView2<f64>) -> f64 {
     let n_total = marginals.sum();
 
@@ -204,7 +206,7 @@ fn compute_expected_disagreement(marginals: &ArrayView1<f64>, delta: &ArrayView2
         } else {
             marginals[i] * marginals[j]
         };
-        (expected / (n_total - 1.0)).mul_add(d, acc)
+        acc + expected / (n_total - 1.0) * d
     })
 }
 
@@ -237,6 +239,7 @@ pub struct AlphaBootstrap {
     pub distribution: Vec<f64>,
 }
 
+#[allow(clippy::suboptimal_flops)]
 fn alpha_compute_from_factorized(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
@@ -248,7 +251,7 @@ fn alpha_compute_from_factorized(
     let delta = delta_matrix_from_distance(distance, n_unique, unique_values, &marginals.view());
     let observed_disagreement = Zip::from(&coincidence)
         .and(&delta)
-        .fold(0.0, |acc, &c, &d| c.mul_add(d, acc));
+        .fold(0.0, |acc, &c, &d| acc + c * d);
     let expected_disagreement = compute_expected_disagreement(&marginals.view(), &delta.view());
 
     AlphaComputed {
@@ -347,6 +350,7 @@ pub fn alpha_from_factorized(
 /// # Errors
 ///
 /// Returns an error when the bootstrap count is invalid or expected disagreement is zero.
+#[allow(clippy::suboptimal_flops)]
 pub fn alpha_bootstrap_from_factorized(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
@@ -406,7 +410,7 @@ pub fn alpha_bootstrap_from_factorized(
             }
 
             for (value, &draw) in distribution.iter_mut().zip(&current_draws) {
-                *value = pair_errors[draw].mul_add(-weight, *value);
+                *value -= pair_errors[draw] * weight;
             }
         }
     }

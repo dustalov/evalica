@@ -359,6 +359,18 @@ def _indexing(
     return xi.astype(np.uintp), yi.astype(np.uintp), index
 
 
+def _prepare(
+    xs: Collection[T],
+    ys: Collection[T],
+    winners: Collection[Winner] | npt.NDArray[Any],
+    weights: Collection[float] | npt.NDArray[np.float64] | None,
+    index: pd.Index | None,
+) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp], npt.NDArray[np.uint8], npt.NDArray[np.float64], pd.Index]:
+    xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
+
+    return xs_indexed, ys_indexed, _wrap_winners(winners), _wrap_weights(weights, len(xs_indexed)), index
+
+
 @dataclass(frozen=True)
 class MatricesResult:
     """
@@ -528,10 +540,7 @@ def counting(
     """
     _check_finite(win_weight=win_weight, tie_weight=tie_weight)
 
-    xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
-
-    winners = _wrap_winners(winners)
-    weights = _wrap_weights(weights, len(xs_indexed))
+    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -618,10 +627,7 @@ def average_win_rate(
     """
     _check_finite(win_weight=win_weight, tie_weight=tie_weight)
 
-    xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
-
-    winners = _wrap_winners(winners)
-    weights = _wrap_weights(weights, len(xs_indexed))
+    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -744,10 +750,7 @@ def bradley_terry(
     _check_finite(win_weight=win_weight, tie_weight=tie_weight)
     _check_limit(limit)
 
-    xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
-
-    winners = _wrap_winners(winners)
-    weights = _wrap_weights(weights, len(xs_indexed))
+    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -867,10 +870,7 @@ def newman(
     _check_finite(win_weight=win_weight, tie_weight=tie_weight)
     _check_limit(limit)
 
-    xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
-
-    winners = _wrap_winners(winners)
-    weights = _wrap_weights(weights, len(xs_indexed))
+    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -995,10 +995,7 @@ def elo(
     """
     _check_finite(win_weight=win_weight, tie_weight=tie_weight)
 
-    xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
-
-    winners = _wrap_winners(winners)
-    weights = _wrap_weights(weights, len(xs_indexed))
+    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -1108,10 +1105,7 @@ def eigen(
     _check_finite(win_weight=win_weight, tie_weight=tie_weight)
     _check_limit(limit)
 
-    xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
-
-    winners = _wrap_winners(winners)
-    weights = _wrap_weights(weights, len(xs_indexed))
+    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -1234,10 +1228,7 @@ def pagerank(
         msg = "damping must be between 0 and 1"
         raise ValueError(msg)
 
-    xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
-
-    winners = _wrap_winners(winners)
-    weights = _wrap_weights(weights, len(xs_indexed))
+    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
     if (weights < 0).any():
         msg = "weights must be non-negative"

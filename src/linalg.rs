@@ -85,7 +85,7 @@ fn pagerank_matrix(matrix: &ArrayView2<f64>, damping: f64) -> Array2<f64> {
     let sums = matrix.sum_axis(Axis(0));
     let mut matrix = matrix.to_owned();
 
-    let uniform = p / Array1::from_elem(matrix.shape()[0], p).sum();
+    let uniform = p / (0..matrix.shape()[0]).fold(0.0, |sum, _| sum + p);
 
     Zip::from(&mut matrix)
         .and_broadcast(&sums)
