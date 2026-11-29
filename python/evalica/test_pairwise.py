@@ -496,7 +496,7 @@ def test_incomplete_index(algorithm: str, solver: SolverName) -> None:
 )
 def test_counting_dataset(
     comparison: Comparison,
-    comparison_golden: pd.Series[str],
+    comparison_golden: pd.Series[float],
     solver: SolverName,
 ) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
@@ -520,7 +520,7 @@ def test_counting_dataset(
 )
 def test_average_win_rate_dataset(
     comparison: Comparison,
-    comparison_golden: pd.Series[str],
+    comparison_golden: pd.Series[float],
     solver: SolverName,
 ) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
@@ -544,7 +544,7 @@ def test_average_win_rate_dataset(
 )
 def test_bradley_terry_dataset(
     comparison: Comparison,
-    comparison_golden: pd.Series[str],
+    comparison_golden: pd.Series[float],
     solver: SolverName,
 ) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
@@ -570,7 +570,7 @@ def test_bradley_terry_dataset(
 )
 def test_newman_dataset(
     comparison: Comparison,
-    comparison_golden: pd.Series[str],
+    comparison_golden: pd.Series[float],
     solver: SolverName,
 ) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
@@ -594,7 +594,7 @@ def test_newman_dataset(
 )
 def test_elo_dataset(
     comparison: Comparison,
-    comparison_golden: pd.Series[str],
+    comparison_golden: pd.Series[float],
     solver: SolverName,
 ) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
@@ -618,7 +618,7 @@ def test_elo_dataset(
 )
 def test_eigen_dataset(
     comparison: Comparison,
-    comparison_golden: pd.Series[str],
+    comparison_golden: pd.Series[float],
     solver: SolverName,
 ) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
@@ -642,7 +642,7 @@ def test_eigen_dataset(
 )
 def test_pagerank_dataset(
     comparison: Comparison,
-    comparison_golden: pd.Series[str],
+    comparison_golden: pd.Series[float],
     solver: SolverName,
 ) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
@@ -1235,12 +1235,15 @@ def test_pagerank_negative_weights(
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
 @pytest.mark.parametrize("method", [evalica.eigen, evalica.pagerank])
-def test_empty_iterations(method: Callable[..., evalica.Result], solver: SolverName) -> None:
+def test_empty_iterations(
+    method: Callable[..., evalica.EigenResult | evalica.PageRankResult],
+    solver: SolverName,
+) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
     result = method([], [], [], solver=solver)
-    assert result.iterations == 0  # type: ignore[attr-defined]
+    assert result.iterations == 0
 
 
 def _matrices_outcome(

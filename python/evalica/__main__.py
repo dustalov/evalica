@@ -21,8 +21,9 @@ __license__ = "Apache-2.0"
 
 import argparse
 import sys
+from contextlib import nullcontext
 from pathlib import Path
-from typing import IO, cast
+from typing import IO
 
 import pandas as pd
 
@@ -53,7 +54,7 @@ def read_alpha_csv(f: IO[str]) -> pd.DataFrame:
     return pd.read_csv(f, header=None, dtype=str)
 
 
-def write_csv(f: IO[str], scores: pd.Series[str]) -> pd.DataFrame:
+def write_csv(f: IO[str], scores: pd.Series[float]) -> pd.DataFrame:
     df_output = pd.DataFrame(scores.rename("score"))
     df_output.index.name = "item"
     df_output = df_output.sort_values(by="score", ascending=False)
@@ -72,8 +73,9 @@ def write_alpha_csv(f: IO[str], result: AlphaResult) -> None:
     df_output.to_csv(f, index=False)
 
 
-def invoke(args: argparse.Namespace, f_in: IO[str]) -> pd.Series[str]:
-    return cast("pd.Series[str]", args.algorithm(*read_csv(f_in)).scores)
+def invoke(args: argparse.Namespace, f_in: IO[str]) -> pd.Series[float]:
+    algorithm: evalica.RankingMethod[str] = args.algorithm
+    return algorithm(*read_csv(f_in)).scores
 
 
 def invoke_alpha(args: argparse.Namespace, f_in: IO[str]) -> AlphaResult:
@@ -106,7 +108,7 @@ def main() -> None:
 
     for name, algorithm in ALGORITHMS.items():
         subparser = pairwise_subparsers.add_parser(name)
-        subparser.set_defaults(func=invoke, algorithm=algorithm)
+        subparser.set_defaults(algorithm=algorithm)
 
     alpha_parser = subparsers.add_parser("alpha", help="Krippendorff's alpha")
     alpha_parser.add_argument(
@@ -116,27 +118,17 @@ def main() -> None:
         default="nominal",
         help="distance metric (default: nominal)",
     )
-    alpha_parser.set_defaults(func=invoke_alpha)
 
     args = parser.parse_args()
 
     with args.input.open(encoding="UTF-8") as f_in:
-        result = args.func(args, f_in)
+        result = invoke_alpha(args, f_in) if args.command == "alpha" else invoke(args, f_in)
 
-    if hasattr(args, "algorithm"):
-        scores = cast("pd.Series[str]", result)
-        if args.output:
-            with args.output.open("w", encoding="UTF-8") as f_out:
-                write_csv(f_out, scores)
+    with args.output.open("w", encoding="UTF-8") if args.output else nullcontext(sys.stdout) as f_out:
+        if isinstance(result, AlphaResult):
+            write_alpha_csv(f_out, result)
         else:
-            write_csv(sys.stdout, scores)
-    else:
-        alpha_result = cast("AlphaResult", result)
-        if args.output:
-            with args.output.open("w", encoding="UTF-8") as f_out:
-                write_alpha_csv(f_out, alpha_result)
-        else:
-            write_alpha_csv(sys.stdout, alpha_result)
+            write_csv(f_out, result)
 
 
 if __name__ == "__main__":

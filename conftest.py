@@ -179,14 +179,14 @@ def comparison(request: TopRequest, dataset: str) -> Comparison:
 
 
 @pytest.fixture
-def comparison_golden(request: TopRequest, dataset: str, algorithm: str) -> pd.Series[str]:
+def comparison_golden(request: TopRequest, dataset: str, algorithm: str) -> pd.Series[float]:
     assert dataset in DATASETS, f"unknown dataset: {dataset}"
 
     df_golden = cast("pd.DataFrame", request.getfixturevalue(f"{dataset}_golden"))
 
     df_slice = df_golden[df_golden["algorithm"] == algorithm][["item", "score"]].set_index("item")
 
-    series = cast("pd.Series[str]", df_slice.squeeze())
+    series = cast("pd.Series[float]", df_slice.squeeze())
     series.index.name = None
     series.name = algorithm
 

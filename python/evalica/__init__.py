@@ -10,7 +10,7 @@ from collections.abc import Collection, Hashable, Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
 from itertools import chain
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
 
 import numpy as np
 import numpy.typing as npt
@@ -194,18 +194,23 @@ SOLVER: SolverName = "pyo3" if PYO3_AVAILABLE else "naive"
 _HAS_BLAS: bool = False
 
 
-def __getattr__(name: str) -> Any:  # noqa: ANN401
-    if name == "HAS_BLAS":
-        warnings.warn(
-            "evalica.HAS_BLAS is deprecated and always False: the Rust extension no longer uses BLAS; "
-            "it will be removed in a future release",
-            DeprecationWarning,
-            stacklevel=2,
-        )
-        return _HAS_BLAS
+if TYPE_CHECKING:
+    HAS_BLAS: bool
+    """Deprecated: always False."""
+else:
 
-    msg = f"module {__name__!r} has no attribute {name!r}"
-    raise AttributeError(msg)
+    def __getattr__(name: str) -> bool:
+        if name == "HAS_BLAS":
+            warnings.warn(
+                "evalica.HAS_BLAS is deprecated and always False: the Rust extension no longer uses BLAS; "
+                "it will be removed in a future release",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            return _HAS_BLAS
+
+        msg = f"module {__name__!r} has no attribute {name!r}"
+        raise AttributeError(msg)
 
 
 from ._alpha import (  # noqa: E402
@@ -1419,7 +1424,7 @@ def bootstrap(
 
     samples = (np.array(xs, dtype=object), np.array(ys, dtype=object), winners_array, weights_array)
 
-    def statistic(*data: npt.NDArray[np.generic]) -> npt.NDArray[np.float64]:
+    def statistic(*data: npt.NDArray[np.generic]) -> npt.NDArray[np.floating[Any]]:
         """Compute scores for a single bootstrap resample."""
         xs_sample, ys_sample, winners_sample, weights_sample = data
 
@@ -1435,10 +1440,7 @@ def bootstrap(
             **kwargs,
         )
 
-        return cast(
-            "npt.NDArray[np.float64]",
-            result_sample.scores.reindex(result.scores.index).to_numpy(dtype=np.float64),
-        )
+        return result_sample.scores.reindex(result.scores.index).to_numpy(dtype=np.float64)
 
     bootstrap_result = scipy_bootstrap(
         data=samples,
@@ -1453,12 +1455,17 @@ def bootstrap(
 
     return BootstrapResult(
         result=result,
-        low=pd.Series(bootstrap_result.confidence_interval.low, index=result.scores.index, name="low"),  # ty: ignore[invalid-argument-type]
-        high=pd.Series(bootstrap_result.confidence_interval.high, index=result.scores.index, name="high"),  # ty: ignore[invalid-argument-type]
-        stderr=pd.Series(bootstrap_result.standard_error, index=result.scores.index, name="stderr"),  # ty: ignore[invalid-argument-type]
+        low=_float_series(bootstrap_result.confidence_interval.low, result.scores.index, "low"),
+        high=_float_series(bootstrap_result.confidence_interval.high, result.scores.index, "high"),
+        stderr=_float_series(bootstrap_result.standard_error, result.scores.index, "stderr"),
         distribution=pd.DataFrame(bootstrap_result.bootstrap_distribution.T, columns=result.scores.index),
         index=index,
     )
+
+
+def _float_series(values: npt.ArrayLike, index: pd.Index, name: str) -> pd.Series[float]:
+    """Wrap a float array into a named series."""
+    return pd.Series(np.asarray(values, dtype=np.float64), index=index, name=name)
 
 
 def _factorize_matrix(matrix: npt.NDArray[np.object_]) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.object_]]:

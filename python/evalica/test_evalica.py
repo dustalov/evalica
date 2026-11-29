@@ -111,8 +111,9 @@ def test_has_blas_deprecated() -> None:
 
 
 def test_missing_attribute() -> None:
-    with pytest.raises(AttributeError, match="no attribute 'nonexistent'"):
-        _ = evalica.nonexistent
+    name = "nonexistent"
+    with pytest.raises(AttributeError, match=f"no attribute {name!r}"):
+        getattr(evalica, name)
 
 
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")

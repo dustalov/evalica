@@ -20,7 +20,7 @@ __author__ = "Dmitry Ustalov"
 __license__ = "Apache 2.0"
 
 import argparse
-from typing import TYPE_CHECKING, Protocol, cast
+from typing import TYPE_CHECKING, Protocol
 
 try:
     import gradio as gr
@@ -54,7 +54,16 @@ def visualize(df_pairwise: pd.DataFrame) -> Figure:
     return fig
 
 
-ALGORITHMS = {
+class CallableAlgorithm(Protocol):
+    def __call__(
+        self,
+        xs: pd.Series[str],
+        ys: pd.Series[str],
+        winners: Collection[Winner],
+    ) -> Result: ...
+
+
+ALGORITHMS: dict[str, CallableAlgorithm] = {
     "Counting": evalica.counting,
     "Average Win Rate": evalica.average_win_rate,
     "Bradley-Terry": evalica.bradley_terry,
@@ -71,24 +80,13 @@ WINNERS = {
 }
 
 
-class CallableAlgorithm(Protocol):
-    def __call__(
-        self,
-        xs: pd.Series[str],
-        ys: pd.Series[str],
-        winners: Collection[Winner],
-    ) -> Result: ...
-
-
 def invoke(
     algorithm: str,
     xs: pd.Series[str],
     ys: pd.Series[str],
     winners: Collection[Winner],
 ) -> pd.Series[float]:
-    algorithm_impl = cast("CallableAlgorithm", ALGORITHMS[algorithm])
-
-    return algorithm_impl(xs=xs, ys=ys, winners=winners).scores
+    return ALGORITHMS[algorithm](xs=xs, ys=ys, winners=winners).scores
 
 
 def handler(
@@ -152,7 +150,7 @@ def handler(
 
 def alpha_handler(
     file: str | None,
-    distance: str,
+    distance: evalica.DistanceName,
     n_resamples: int,
     confidence_level: float,
 ) -> tuple[pd.DataFrame, Figure]:
@@ -170,7 +168,7 @@ def alpha_handler(
     try:
         result = evalica.alpha_bootstrap(
             df_ratings,
-            distance=distance,  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
+            distance=distance,
             n_resamples=n_resamples,
             confidence_level=confidence_level,
         )
