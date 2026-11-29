@@ -108,6 +108,41 @@ def test_alpha_ordinal(solver: SolverName) -> None:
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_alpha_ordinal_numeric_strings(solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    rows = [
+        [1, 2, 10, 1, 2],
+        [1, 2, 10, 2, 10],
+        [1, 1, 10, 2, 2],
+    ]
+    df_num = pd.DataFrame(rows)
+    df_str = df_num.astype(str)
+
+    res_num = evalica.alpha(df_num, distance="ordinal", solver=solver)
+    res_str = evalica.alpha(df_str, distance="ordinal", solver=solver)
+    assert res_str.alpha == pytest.approx(res_num.alpha)
+    assert res_str.observed == pytest.approx(res_num.observed)
+    assert res_str.expected == pytest.approx(res_num.expected)
+
+    neg_rows = [
+        [-10, -2, -1, -10],
+        [-10, -1, -1, -2],
+        [-10, -2, -1, -2],
+    ]
+    df_neg_num = pd.DataFrame(neg_rows)
+    df_neg_str = df_neg_num.astype(str)
+    res_neg_num = evalica.alpha(df_neg_num, distance="ordinal", solver=solver)
+    res_neg_str = evalica.alpha(df_neg_str, distance="ordinal", solver=solver)
+    assert res_neg_str.alpha == pytest.approx(res_neg_num.alpha)
+
+    df_equiv = pd.DataFrame([["1", "1.0", "2", None], ["1.0", "1", "2", "2"]])
+    res_equiv = evalica.alpha(df_equiv, distance="nominal", solver=solver)
+    assert res_equiv.alpha == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
 def test_alpha_ratio(solver: SolverName) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")

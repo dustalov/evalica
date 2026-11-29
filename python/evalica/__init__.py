@@ -1479,13 +1479,21 @@ def _factorize_matrix(matrix: npt.NDArray[np.object_]) -> tuple[npt.NDArray[np.i
         A tuple of (coded matrix, unique values) where missing values are -1.
 
     """
-    codes_flat, uniques = pd.factorize(matrix.ravel(), sort=True)
-    codes = codes_flat.reshape(matrix.shape)
-    try:
-        unique_values: npt.NDArray[np.object_] = uniques.astype(np.float64).astype(np.object_)
-    except (ValueError, TypeError):
-        unique_values = np.arange(len(uniques), dtype=np.object_)
+    flat = matrix.ravel()
+    valid = ~pd.isna(flat)
 
+    try:
+        numeric = np.full(flat.shape, np.nan, dtype=np.float64)
+        numeric[valid] = flat[valid].astype(np.float64)
+    except (ValueError, TypeError):
+        codes_flat, uniques = pd.factorize(flat, sort=True)
+        codes = codes_flat.reshape(matrix.shape)
+        unique_values: npt.NDArray[np.object_] = np.arange(len(uniques), dtype=np.object_)
+        return codes, unique_values
+
+    codes_flat, numeric_uniques = pd.factorize(numeric, sort=True)
+    codes = codes_flat.reshape(matrix.shape)
+    unique_values = numeric_uniques.astype(np.object_)
     return codes, unique_values
 
 
