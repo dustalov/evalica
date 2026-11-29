@@ -17,7 +17,7 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.stats import bootstrap as scipy_bootstrap
 
-__version__ = "0.4.3"
+__version__ = "0.5.0rc1"
 """The version of Evalica."""
 
 
