@@ -10,6 +10,22 @@ _Indices: TypeAlias = Sequence[int] | npt.NDArray[np.uintp]
 _Winners: TypeAlias = Sequence[int] | npt.NDArray[np.uint8]
 _Weights: TypeAlias = Sequence[float] | npt.NDArray[np.float64]
 
+__all__ = [
+    "__version__",
+    "alpha",
+    "alpha_bootstrap",
+    "average_win_rate",
+    "bradley_terry",
+    "counting",
+    "eigen",
+    "elo",
+    "indices",
+    "matrices",
+    "newman",
+    "pagerank",
+    "pairwise_scores",
+]
+
 __version__: str = ...
 """The version of Evalica Brzo module."""
 

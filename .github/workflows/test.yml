@@ -118,6 +118,8 @@ jobs:
       run: mypy .
     - name: Lint with ty
       run: ty check
+    - name: Check Rust extension stubs
+      run: python3 -m mypy.stubtest evalica._brzo
     - if: matrix.python-version == '3.15'
       name: Lint with Ruff
       run: |
