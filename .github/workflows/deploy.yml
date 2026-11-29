@@ -79,6 +79,7 @@ jobs:
           target: x86_64
         - os: macos
           target: aarch64
+          python-architecture: arm64
         # windows
         - os: windows
           target: x86_64
