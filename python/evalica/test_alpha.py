@@ -210,7 +210,7 @@ def test_alpha_numeric_distance_rejects_labels(
         pytest.skip("Rust extension is not available")
 
     rated_units = codes.loc[:, codes.notna().sum(axis=0) > 1]
-    assume(rated_units.isin([0]).any(axis=None))
+    assume(rated_units.isin([0]).to_numpy().any())
 
     data = _relabel(codes, [text, *numbers])
 
