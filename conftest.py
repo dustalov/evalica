@@ -134,7 +134,7 @@ def llmfao_golden() -> pd.DataFrame:
 @pytest.fixture
 def codings() -> pd.DataFrame:
     """https://www.asc.upenn.edu/sites/default/files/2021-03/Computing%20Krippendorff%27s%20Alpha-Reliability.pdf"""
-    return pd.read_csv(Path(__file__).resolve().parent / "codings.csv", header=None, dtype=str)
+    return pd.read_csv(Path(__file__).resolve().parent / "codings.csv", header=None)
 
 
 @pytest.fixture
@@ -153,7 +153,7 @@ def rating_dataframes(
     n_observers = draw(st.integers(min_observers, max_observers))
     n_units = draw(st.integers(min_units, max_units))
 
-    values = st.sampled_from([None, "1", "2", "3", "4", "5"])
+    values = st.sampled_from([None, 1, 2, 3, 4, 5])
 
     rows = []
     for _ in range(n_observers):

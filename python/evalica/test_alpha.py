@@ -17,6 +17,8 @@ from evalica import AlphaBootstrapResult, AlphaResult, DistanceName, SolverName
 from evalica._alpha import _alpha_bootstrap_naive, _coincidence_matrix, _compute_expected_matrix
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from pytest_codspeed import BenchmarkFixture
 
 
@@ -107,39 +109,116 @@ def test_alpha_ordinal(solver: SolverName) -> None:
     assert res_int.solver == solver
 
 
+@st.composite
+def coded_ratings(draw: st.DrawFn, n_labels: int = 6) -> pd.DataFrame:
+    n_observers = draw(st.integers(2, 5))
+    n_units = draw(st.integers(2, 8))
+    cell = st.none() | st.integers(0, n_labels - 1)
+    df = pd.DataFrame([[draw(cell) for _ in range(n_units)] for _ in range(n_observers)], dtype=object)
+    assume((df.notna().sum(axis=0) > 1).any())
+    return df
+
+
+def _relabel(codes: pd.DataFrame, labels: Sequence[object]) -> pd.DataFrame:
+    return codes.map(lambda code: None if code is None else labels[code])
+
+
+def _assert_same_alpha(actual: AlphaResult, expected: AlphaResult) -> None:
+    assert actual.alpha == pytest.approx(expected.alpha, nan_ok=True)
+    assert actual.observed == pytest.approx(expected.observed, nan_ok=True)
+    assert actual.expected == pytest.approx(expected.expected, nan_ok=True)
+
+
+numbers_strategy = st.integers() | st.floats(allow_nan=False, allow_infinity=False)
+strings_strategy = st.text() | st.integers().map(str) | st.floats().map(str)
+labels_strategy = numbers_strategy | strings_strategy
+
+
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
-def test_alpha_ordinal_numeric_strings(solver: SolverName) -> None:
+@given(codes=coded_ratings(), labels=st.lists(labels_strategy, min_size=6, max_size=6, unique=True))
+def test_alpha_nominal_label_invariance(codes: pd.DataFrame, labels: list[object], solver: SolverName) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
-    rows = [
-        [1, 2, 10, 1, 2],
-        [1, 2, 10, 2, 10],
-        [1, 1, 10, 2, 2],
-    ]
-    df_num = pd.DataFrame(rows)
-    df_str = df_num.astype(str)
+    expected = evalica.alpha(codes, distance="nominal", solver=solver)
+    actual = evalica.alpha(_relabel(codes, labels), distance="nominal", solver=solver)
 
-    res_num = evalica.alpha(df_num, distance="ordinal", solver=solver)
-    res_str = evalica.alpha(df_str, distance="ordinal", solver=solver)
-    assert res_str.alpha == pytest.approx(res_num.alpha)
-    assert res_str.observed == pytest.approx(res_num.observed)
-    assert res_str.expected == pytest.approx(res_num.expected)
+    _assert_same_alpha(actual, expected)
 
-    neg_rows = [
-        [-10, -2, -1, -10],
-        [-10, -1, -1, -2],
-        [-10, -2, -1, -2],
-    ]
-    df_neg_num = pd.DataFrame(neg_rows)
-    df_neg_str = df_neg_num.astype(str)
-    res_neg_num = evalica.alpha(df_neg_num, distance="ordinal", solver=solver)
-    res_neg_str = evalica.alpha(df_neg_str, distance="ordinal", solver=solver)
-    assert res_neg_str.alpha == pytest.approx(res_neg_num.alpha)
 
-    df_equiv = pd.DataFrame([["1", "1.0", "2", None], ["1.0", "1", "2", "2"]])
-    res_equiv = evalica.alpha(df_equiv, distance="nominal", solver=solver)
-    assert res_equiv.alpha == pytest.approx(1.0)
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@given(
+    codes=coded_ratings(),
+    labels=st.one_of(
+        st.lists(numbers_strategy, min_size=6, max_size=6, unique=True),
+        st.lists(strings_strategy, min_size=6, max_size=6, unique=True),
+    ).map(sorted),
+)
+def test_alpha_ordinal_rank_invariance(codes: pd.DataFrame, labels: list[object], solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    expected = evalica.alpha(codes, distance="ordinal", solver=solver)
+    actual = evalica.alpha(_relabel(codes, labels), distance="ordinal", solver=solver)
+
+    _assert_same_alpha(actual, expected)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize(("distance", "shift"), [("interval", st.integers(-100, 100)), ("ratio", st.just(0))])
+@given(
+    codes=coded_ratings(),
+    labels=st.lists(st.integers(0, 1000), min_size=6, max_size=6, unique=True),
+    data=st.data(),
+)
+def test_alpha_numeric_scale_invariance(
+    codes: pd.DataFrame,
+    labels: list[int],
+    data: st.DataObject,
+    distance: DistanceName,
+    shift: st.SearchStrategy[int],
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    scale = data.draw(st.integers(1, 100))
+    offset = data.draw(shift)
+    transformed = [scale * label + offset for label in labels]
+
+    expected = evalica.alpha(_relabel(codes, labels), distance=distance, solver=solver)
+    actual = evalica.alpha(_relabel(codes, transformed), distance=distance, solver=solver)
+
+    assert actual.alpha == pytest.approx(expected.alpha)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("distance", ["interval", "ratio"])
+@given(
+    codes=coded_ratings(),
+    text=strings_strategy,
+    numbers=st.lists(st.integers(), min_size=5, max_size=5, unique=True),
+)
+def test_alpha_numeric_distance_rejects_labels(
+    codes: pd.DataFrame,
+    text: str,
+    numbers: list[int],
+    distance: DistanceName,
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    rated_units = codes.loc[:, codes.notna().sum(axis=0) > 1]
+    assume(rated_units.isin([0]).any(axis=None))
+
+    data = _relabel(codes, [text, *numbers])
+
+    with pytest.raises(evalica.NonNumericRatingsError, match=distance):
+        evalica.alpha(data, distance=distance, solver=solver)
+
+    with pytest.raises(evalica.NonNumericRatingsError, match=distance):
+        evalica.alpha_bootstrap(data, distance=distance, solver=solver, n_resamples=1)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -195,7 +274,7 @@ def test_alpha_distances_codings(codings: pd.DataFrame, distance: DistanceName) 
     assert result_pyo3.expected == pytest.approx(result_naive.expected)
 
 
-@pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
+@pytest.mark.parametrize("distance", ["nominal", "ordinal"])
 def test_alpha_distances_gcl(gcl: pd.DataFrame, distance: DistanceName) -> None:
     if not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")

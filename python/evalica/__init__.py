@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import numbers
 import os
 import sys
 import warnings
@@ -72,6 +73,24 @@ class UnknownDistanceError(ValueError):
 
         """
         super().__init__(f"Unknown distance '{distance}'")
+
+
+class NonNumericRatingsError(TypeError):
+    """Raised when a numeric distance is requested for non-numeric ratings."""
+
+    def __init__(self, distance: str, value: object) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            distance: The distance metric name.
+            value: The first non-numeric rating.
+
+        """
+        super().__init__(
+            f"The '{distance}' distance requires numeric ratings, got {value!r}; "
+            "convert the data first, e.g., with pd.to_numeric",
+        )
 
 
 class UnknownWinnerError(ValueError):
@@ -1470,31 +1489,49 @@ def _float_series(values: npt.ArrayLike, index: pd.Index, name: str) -> pd.Serie
 
 def _factorize_matrix(matrix: npt.NDArray[np.object_]) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.object_]]:
     """
-    Map non-missing values to integer codes and return sorted uniques.
+    Map non-missing ratings to integer codes in the sorted order of the ratings.
+
+    Ratings are labels taken as they are: strings stay strings and sort as strings,
+    numbers sort as numbers, and no string is ever parsed into a number.
 
     Args:
         matrix: The unit matrix with object values and missing entries.
 
     Returns:
-        A tuple of (coded matrix, unique values) where missing values are -1.
+        A tuple of (coded matrix, sorted unique labels) where missing values are -1
+        (as in pd.factorize): codes are integer indices into the labels, so NaN cannot occur.
 
     """
-    flat = matrix.ravel()
-    valid = ~pd.isna(flat)
+    codes, labels = pd.factorize(matrix.ravel(), sort=True)
+    return codes.reshape(matrix.shape), np.asarray(labels, dtype=np.object_)
 
-    try:
-        numeric = np.full(flat.shape, np.nan, dtype=np.float64)
-        numeric[valid] = flat[valid].astype(np.float64)
-    except (ValueError, TypeError):
-        codes_flat, uniques = pd.factorize(flat, sort=True)
-        codes = codes_flat.reshape(matrix.shape)
-        unique_values: npt.NDArray[np.object_] = np.arange(len(uniques), dtype=np.object_)
-        return codes, unique_values
 
-    codes_flat, numeric_uniques = pd.factorize(numeric, sort=True)
-    codes = codes_flat.reshape(matrix.shape)
-    unique_values = numeric_uniques.astype(np.object_)
-    return codes, unique_values
+def _alpha_inputs(
+    data: pd.DataFrame,
+    distance: DistanceFunc[float] | DistanceName,
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.object_], npt.NDArray[np.float64]]:
+    """
+    Factorize the ratings and validate them against the distance once for both solvers.
+
+    Args:
+        data: Ratings by observer (rows) and unit (columns).
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
+
+    Returns:
+        A tuple of (coded matrix, sorted unique labels, numeric values of the labels).
+        The numeric values are meaningful only for interval and ratio distances.
+
+    """
+    codes, labels = _factorize_matrix(_as_unit_matrix(data))
+
+    if not callable(distance) and distance in ("interval", "ratio"):
+        for label in labels:
+            if not isinstance(label, numbers.Real):
+                raise NonNumericRatingsError(distance, label)
+
+        return codes, labels, np.asarray(labels, dtype=np.float64)
+
+    return codes, labels, np.arange(len(labels), dtype=np.float64)
 
 
 def alpha(
@@ -1518,14 +1555,11 @@ def alpha(
         The alpha result.
 
     """
-    matrix = _as_unit_matrix(data)
-    codes, unique_values = _factorize_matrix(matrix)
+    codes, unique_values, numeric_values = _alpha_inputs(data, distance)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
             raise SolverError(solver)
-
-        numeric_values = np.asarray(unique_values, dtype=np.float64)
 
         if callable(distance):
             distance_matrix = _custom_distance(distance, unique_values)
@@ -1590,14 +1624,11 @@ def alpha_bootstrap(
 
     random_seed = random_state
 
-    matrix = _as_unit_matrix(data)
-    codes, unique_values = _factorize_matrix(matrix)
+    codes, unique_values, numeric_values = _alpha_inputs(data, distance)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
             raise SolverError(solver)
-
-        numeric_values = np.asarray(unique_values, dtype=np.float64)
 
         if callable(distance):
             distance_matrix = _custom_distance(distance, unique_values)
@@ -1663,6 +1694,7 @@ __all__ = [
     "LengthMismatchError",
     "MatricesResult",
     "NewmanResult",
+    "NonNumericRatingsError",
     "PageRankResult",
     "RankingMethod",
     "Result",
