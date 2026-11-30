@@ -51,7 +51,15 @@ def read_csv(f: IO[str]) -> tuple[list[str], list[str], list[Winner]]:
 
 
 def read_alpha_csv(f: IO[str]) -> pd.DataFrame:
-    return pd.read_csv(f, header=None, dtype=str)
+    """Read ratings as numbers if every rating in the file is numeric, otherwise as strings."""
+    df_input = pd.read_csv(f, header=None, dtype=str)
+
+    try:
+        df_numeric: pd.DataFrame = df_input.apply(pd.to_numeric)
+    except (ValueError, TypeError):
+        return df_input
+
+    return df_numeric
 
 
 def write_csv(f: IO[str], scores: pd.Series[float]) -> pd.DataFrame:

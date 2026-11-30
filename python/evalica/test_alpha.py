@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import io
+import string
 import sys
 import unittest.mock
 from functools import partial
@@ -14,6 +16,7 @@ from hypothesis import assume, given, settings
 import evalica
 from conftest import rating_dataframes
 from evalica import AlphaBootstrapResult, AlphaResult, DistanceName, SolverName
+from evalica.__main__ import read_alpha_csv
 from evalica._alpha import _alpha_bootstrap_naive, _coincidence_matrix, _compute_expected_matrix
 
 if TYPE_CHECKING:
@@ -120,7 +123,8 @@ def coded_ratings(draw: st.DrawFn, n_labels: int = 6) -> pd.DataFrame:
 
 
 def _relabel(codes: pd.DataFrame, labels: Sequence[object]) -> pd.DataFrame:
-    return codes.map(lambda code: None if code is None else labels[code])
+    rows = [[None if code is None else labels[code] for code in row] for row in codes.itertuples(index=False)]
+    return pd.DataFrame(rows, dtype=object)
 
 
 def _assert_same_alpha(actual: AlphaResult, expected: AlphaResult) -> None:
@@ -219,6 +223,30 @@ def test_alpha_numeric_distance_rejects_labels(
 
     with pytest.raises(evalica.NonNumericRatingsError, match=distance):
         evalica.alpha_bootstrap(data, distance=distance, solver=solver, n_resamples=1)
+
+
+@pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
+@given(codes=coded_ratings(), labels=st.lists(st.integers(-1000, 1000), min_size=6, max_size=6, unique=True))
+def test_read_alpha_csv_numbers(codes: pd.DataFrame, labels: list[int], distance: DistanceName) -> None:
+    data = _relabel(codes, labels)
+    parsed = read_alpha_csv(io.StringIO(data.to_csv(header=False, index=False)))
+
+    _assert_same_alpha(evalica.alpha(parsed, distance=distance), evalica.alpha(data, distance=distance))
+
+
+@given(
+    codes=coded_ratings(),
+    text=st.text(string.ascii_letters).map(lambda text: f"x{text}"),
+    numbers=st.lists(st.integers(-1000, 1000), min_size=5, max_size=5, unique=True),
+)
+def test_read_alpha_csv_labels(codes: pd.DataFrame, text: str, numbers: list[int]) -> None:
+    assume(codes.isin([0]).to_numpy().any())
+
+    data = _relabel(codes, [text, *numbers])
+    parsed = read_alpha_csv(io.StringIO(data.to_csv(header=False, index=False)))
+
+    assert all(isinstance(value, str) for value in parsed.to_numpy().ravel() if pd.notna(value))
+    _assert_same_alpha(evalica.alpha(parsed, distance="nominal"), evalica.alpha(data, distance="nominal"))
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
