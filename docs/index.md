@@ -76,7 +76,7 @@ Evalica also supports computing [Krippendorff's alpha](https://en.wikipedia.org/
 0.7434210526315788
 ```
 
-This example demonstrates computing alpha with nominal distance for categorical ratings. The result indicates substantial agreement among raters (alpha ≈ 0.74). Evalica supports multiple distance metrics: `nominal`, `ordinal`, `interval`, `ratio`, or custom distance functions.
+This example demonstrates computing alpha with nominal distance for categorical ratings. The result indicates substantial agreement among raters (alpha ≈ 0.74). Evalica supports multiple distance metrics: `nominal`, `ordinal`, `interval`, `ratio`, or custom distance functions. Ratings are taken as they are: strings are categorical labels ordered as strings, so `interval` and `ratio` require numeric ratings (convert strings with `pd.to_numeric` first).
 
 ## Command-Line Interface
 
