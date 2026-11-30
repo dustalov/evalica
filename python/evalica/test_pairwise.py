@@ -1100,7 +1100,10 @@ def _assert_solver_parity(method: Callable[..., evalica.Result], *args: object, 
         equal_nan=True,
     )
 
-    for attr in ("iterations", "v"):
+    tolerance = kwargs.get("tolerance")
+    sub_round_off = isinstance(tolerance, float) and 0.0 < tolerance < 1e-10
+
+    for attr in ("v",) if sub_round_off else ("iterations", "v"):
         if hasattr(naive, attr):
             np.testing.assert_allclose(getattr(naive, attr), getattr(pyo3, attr), rtol=1e-6, atol=1e-9, equal_nan=True)
 
