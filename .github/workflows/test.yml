@@ -158,7 +158,10 @@ jobs:
       run: |
         mkdir jupyter
         jupyter trust docs/tutorial.ipynb
-        jupyter nbconvert --to html --output index.html --execute --KernelManager.transport=ipc docs/tutorial.ipynb
+        jupyter nbconvert --to html --output index.html --execute \
+          --KernelManager.transport=ipc \
+          --KernelManager.ip="$RUNNER_TEMP/kernel" \
+          docs/tutorial.ipynb
         mv docs/index.html jupyter/
         cp Evalica.svg jupyter/
     - if: matrix.python-version == '3.15'
