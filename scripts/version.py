@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check that version numbers are consistent across its definitions."""
+"""Check that version numbers are consistent across its definitions and, optionally, a release tag."""
 
+import argparse
 import re
 import sys
 from pathlib import Path
@@ -30,6 +31,10 @@ def extract_version(path: Path, pattern: str) -> str:
 
 def main() -> int:
     """Main entry point."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--tag", help="release tag to check against, e.g., v0.5.0")
+    args = parser.parse_args()
+
     root = Path(__file__).parent.parent
 
     files = {
@@ -44,6 +49,9 @@ def main() -> int:
             print(f"Error: {path} not found", file=sys.stderr)
             return 1
         versions[name] = normalize_version(extract_version(path, pattern))
+
+    if args.tag is not None:
+        versions["tag"] = normalize_version(args.tag.removeprefix("v"))
 
     for name, version in versions.items():
         print(f"{name}: {version}")
