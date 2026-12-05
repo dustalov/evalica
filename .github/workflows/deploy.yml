@@ -86,7 +86,6 @@ jobs:
         # macos
         - os: macos
           target: x86_64
-          smoke: true
         - os: macos
           target: aarch64
           python-architecture: arm64
