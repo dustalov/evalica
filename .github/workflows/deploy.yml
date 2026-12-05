@@ -15,7 +15,7 @@ permissions:
 
 # Heavily inspired by https://github.com/pydantic/pydantic-core/blob/main/.github/workflows/ci.yml
 jobs:
-  rust:
+  crates-io:
     runs-on: ubuntu-latest
     needs:
     - build-sdist

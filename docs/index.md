@@ -8,7 +8,7 @@
 
 - [pip](https://pip.pypa.io/): `pip install evalica` [![PyPI Version][pypi_badge]][pypi_link]
 - [Anaconda](https://docs.conda.io/en/latest/): `conda install conda-forge::evalica` [![Anaconda.org][conda_badge]][conda_link]
-- [Cargo](https://crates.io/crates/evalica): `cargo add evalica` [![crates.io][crates_badge]][crates_link]
+- [Cargo](https://doc.rust-lang.org/cargo/): `cargo add evalica` [![crates.io][crates_badge]][crates_link]
 
 [pypi_badge]: https://badge.fury.io/py/evalica.svg
 [pypi_link]: https://pypi.python.org/pypi/evalica

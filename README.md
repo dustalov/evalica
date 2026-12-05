@@ -42,7 +42,7 @@ The logo was created using [Recraft](https://www.recraft.ai/).
 
 - [pip](https://pip.pypa.io/): `pip install evalica`
 - [Anaconda](https://docs.conda.io/en/latest/): `conda install conda-forge::evalica`
-- [Cargo](https://crates.io/crates/evalica): `cargo add evalica`
+- [Cargo](https://doc.rust-lang.org/cargo/): `cargo add evalica`
 
 ## Pairwise Comparisons
 
