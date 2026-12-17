@@ -97,6 +97,7 @@ jobs:
           musl: true
         # macos
         - os: macos
+          runner: macos-15-intel
           target: x86_64
           smoke: true
         - os: macos
@@ -161,7 +162,7 @@ jobs:
         name: package_${{ matrix.os }}_${{ matrix.target }}_${{ matrix.manylinux || 'native' }}
         path: dist
   testpypi:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'release' || github.ref == 'refs/heads/master'
     environment:
       name: testpypi
       url: https://test.pypi.org/p/evalica
