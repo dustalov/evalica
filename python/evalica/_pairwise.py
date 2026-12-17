@@ -15,10 +15,12 @@ def pairwise_scores(scores: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]
     if not scores.size:
         return np.zeros((0, 0))
 
-    return np.nan_to_num(
+    pairwise: npt.NDArray[np.float64] = np.nan_to_num(
         scores[:, np.newaxis] / (scores + scores[:, np.newaxis]),
         copy=False,
     ).astype(np.float64, copy=False)
+
+    return pairwise
 
 
 def _check_lengths(xs: Sized, *rest: Sized) -> None:
