@@ -3,8 +3,20 @@ name: Tests
 on:
   push:
     branches: [ "master" ]
+    paths-ignore:
+    - README.md
+    - LICENSE
+    - .github/FUNDING.yml
+    - .github/dependabot.yml
+    - .github/release.yml
   pull_request:
     branches: [ "master" ]
+    paths-ignore:
+    - README.md
+    - LICENSE
+    - .github/FUNDING.yml
+    - .github/dependabot.yml
+    - .github/release.yml
   workflow_dispatch:
 
 env:
@@ -27,6 +39,8 @@ jobs:
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Check formatting
       run: cargo fmt --check
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -36,11 +50,28 @@ jobs:
       run: cargo test --locked --verbose
     - name: Generate docs
       run: cargo doc --locked --verbose --no-deps
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install MSRV toolchain
+      run: |
+        MSRV=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].rust_version')
+        rustup toolchain install "$MSRV" --profile minimal
+        rustup default "$MSRV"
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - name: Check with MSRV
+      run: cargo check --locked --all-features
   wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Install Wasm target
       run: rustup target add wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -72,40 +103,80 @@ jobs:
         path: examples/wasm
         if-no-files-found: error
         retention-days: 5
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        profile: [ "dev", "release" ]
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: ${{ matrix.profile }}
+    - name: Build wheel
+      run: uvx maturin build --locked --profile "$PROFILE" --out dist
+      env:
+        PROFILE: ${{ matrix.profile }}
+    - name: Lint with abi3audit
+      run: uvx abi3audit --assume-minimum-abi3=3.10 --verbose dist/*.whl
+    - name: Upload wheel
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: wheel-${{ matrix.profile }}
+        path: dist
+        if-no-files-found: error
+        retention-days: 1
   python:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    needs: build
     permissions:
       contents: read
       id-token: write
+    env:
+      PYTHONPATH: ${{ github.workspace }}/python
     strategy:
       fail-fast: false
       matrix:
         python-version: [ "3.10", "3.11", "3.12", "3.13", "3.14", "3.15" ]
+        include:
+        - python-version: "3.10"
+          smoke: true
+        - python-version: "3.15"
+          smoke: true
+          primary: true
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - name: Set up Python
-      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
-        python-version: ${{ matrix.python-version }}
+        persist-credentials: false
     - name: Set up uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
+        python-version: ${{ matrix.python-version }}
         activate-environment: true
         cache-dependency-glob: |
           **/Cargo.toml
           **/pyproject.toml
-    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - name: Download wheel
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
-        shared-key: python
-        save-if: ${{ matrix.python-version == '3.15' }}
-    - name: Set up pandoc
+        name: wheel-${{ matrix.primary && 'dev' || 'release' }}
+        path: dist
+    - if: matrix.smoke
+      name: Set up pandoc
       uses: pandoc/actions/setup@86321b6dd4675f5014c611e05088e10d4939e09e # v1.1.1
-    - name: Set up Maturin
+    - name: Install wheel
       run: |
-        uv venv --allow-existing
-        uv pip install maturin
-        maturin develop --uv --locked --extras dev,docs,gradio
+        WHEEL=$(ls dist/*.whl)
+        uv pip install "evalica[dev,docs,gradio] @ ./$WHEEL"
+        unzip -o -j "$WHEEL" 'evalica/_brzo*.so' -d python/evalica/
     - name: Restore Hypothesis database
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -118,43 +189,44 @@ jobs:
       run: ty check
     - name: Check Rust extension stubs
       run: python3 -m mypy.stubtest evalica._brzo
-    - if: matrix.python-version == '3.15'
+    - if: matrix.primary
       name: Lint with Ruff
       run: |
         ruff check
         ruff format --check
-    - if: matrix.python-version == '3.15'
+    - if: matrix.primary
       name: Run tests with coverage
       run: pytest --cov --junitxml=junit.xml -o junit_family=legacy
-    - if: matrix.python-version != '3.15'
+    - if: '!matrix.primary'
       name: Run tests only
       run: pytest
-    - if: matrix.python-version == '3.15'
+    - if: matrix.primary
       name: Upload coverage to Codecov
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:
         use_oidc: true
-    - if: matrix.python-version == '3.15' && !cancelled()
+    - if: matrix.primary && !cancelled()
       name: Upload test results to Codecov
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:
         report_type: test_results
         use_oidc: true
-    - name: Run Module
+    - if: matrix.smoke
+      name: Run Module
       run: |
         python3 -m evalica.gradio --version
         python3 -m evalica --input=food.csv pairwise counting
         python3 -m evalica --input=codings.csv alpha
-    - name: Run CLI
+    - if: matrix.smoke
+      name: Run CLI
       run: |
         evalica --input=food.csv pairwise counting
         evalica --input=codings.csv alpha --distance=ordinal
-    - name: Lint Jupyter with Mypy
+    - if: matrix.smoke
+      name: Lint Jupyter with Mypy
       run: nbqa mypy *.ipynb docs/*.ipynb
-    - if: matrix.python-version == '3.15'
-      name: Lint with abi3audit
-      run: python3 -c "import evalica;print(evalica._brzo.__file__)" | xargs abi3audit --assume-minimum-abi3=3.10 --verbose
-    - name: Run Jupyter
+    - if: matrix.smoke
+      name: Run Jupyter
       run: |
         mkdir jupyter
         jupyter trust docs/tutorial.ipynb
@@ -164,7 +236,7 @@ jobs:
           docs/tutorial.ipynb
         mv docs/index.html jupyter/
         cp Evalica.svg jupyter/
-    - if: matrix.python-version == '3.15'
+    - if: matrix.primary
       name: Upload Jupyter
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -172,31 +244,84 @@ jobs:
         path: jupyter
         if-no-files-found: error
         retention-days: 5
-    - if: matrix.python-version == '3.15'
+    - if: matrix.primary
       name: Run Sphinx
       run: sphinx-build -W --keep-going -b html docs/ site/
-    - if: matrix.python-version == '3.15'
-      name: Make a release build
-      run: maturin develop --uv --locked --release --extras dev,docs
-    - if: matrix.python-version == '3.15'
-      name: Run benchmarks
-      uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
-      with:
-        run: pytest --codspeed
-        mode: simulation
     - name: Run tests (naïve)
-      run: find python/evalica -name "*.so" -delete -o -name "*.pyd" -delete && pytest
-    - if: always()
+      run: find python/evalica -name "*.so" -delete && pytest
+    - if: always() && github.event_name != 'pull_request'
       name: Save Hypothesis database
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .hypothesis/
         key: hypothesis-${{ runner.os }}-${{ matrix.python-version }}-${{ github.run_id }}-${{ github.run_attempt }}
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PYTHONPATH: ${{ github.workspace }}/python
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        python-version: "3.15"
+        activate-environment: true
+        cache-dependency-glob: |
+          **/Cargo.toml
+          **/pyproject.toml
+    - name: Download wheel
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: wheel-release
+        path: dist
+    - name: Install wheel
+      run: |
+        WHEEL=$(ls dist/*.whl)
+        uv pip install "evalica[dev] @ ./$WHEEL"
+        unzip -o -j "$WHEEL" 'evalica/_brzo*.so' -d python/evalica/
+    - name: Run benchmarks
+      uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
+      with:
+        run: pytest --codspeed
+        mode: simulation
+  platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ "macos-latest", "windows-latest" ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        python-version: "3.15"
+        activate-environment: true
+        cache-dependency-glob: |
+          **/Cargo.toml
+          **/pyproject.toml
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+    - name: Build extension
+      run: uvx maturin develop --uv --locked --release --extras dev
+    - name: Run tests
+      run: pytest
   meta:
     runs-on: ubuntu-slim
     timeout-minutes: 10
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Set up uv
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
@@ -205,3 +330,5 @@ jobs:
       run: uvx cffconvert --validate
     - name: Validate versions
       run: python3 scripts/version.py
+    - name: Audit workflows with zizmor
+      run: uvx zizmor@1.33.1 --offline --format=github .github/workflows/

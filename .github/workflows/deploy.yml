@@ -3,50 +3,46 @@ name: Deploy
 on:
   release:
     types: [ "published" ]
+  pull_request:
+    branches: [ "master" ]
+    paths:
+    - Cargo.toml
+    - Cargo.lock
+    - pyproject.toml
+    - src/**
+    - .github/workflows/deploy.yml
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
   DO_NOT_TRACK: 1
   PIP_DISABLE_PIP_VERSION_CHECK: 1
+  SMOKE_TEST: import evalica; assert evalica.PYO3_AVAILABLE, 'Rust extension missing'; print(evalica.__version__)
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Heavily inspired by https://github.com/pydantic/pydantic-core/blob/main/.github/workflows/ci.yml
 jobs:
-  crates-io:
-    runs-on: ubuntu-latest
-    needs:
-    - build-sdist
-    - build-pyo3
-    environment:
-      name: crates-io
-      url: https://crates.io/crates/evalica/${{ steps.version.outputs.version }}
-    permissions:
-      id-token: write
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-    - id: version
-      run: echo "version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')" >> "$GITHUB_OUTPUT"
-    - run: cargo publish --locked --dry-run
-    - if: github.event_name == 'release'
-      uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
-      id: auth
-    - if: github.event_name == 'release'
-      run: cargo publish --locked
-      env:
-        CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
   build-sdist:
     name: build sdist
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - if: github.event_name == 'release'
       name: Check tag matches version
       env:
         TAG: ${{ github.event.release.tag_name }}
       run: python3 scripts/version.py --tag "$TAG"
+    - name: Check crate
+      run: cargo publish --locked --dry-run
     - uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
       with:
         maturin-version: v1.16.0
@@ -55,11 +51,20 @@ jobs:
         rust-toolchain: stable
     - name: List files
       run: find dist/ -type f -print0 -quit | xargs -0 tar ztf
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        enable-cache: false
+    - name: Check with Twine
+      run: uvx twine check --strict dist/*
+    - name: Smoke test sdist
+      run: uv run --no-project --isolated --with "$(ls dist/*.tar.gz)" python -c "$SMOKE_TEST"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: package_sdist
         path: dist
   build-pyo3:
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -70,8 +75,11 @@ jobs:
           manylinux: auto
           smoke: true
         - os: linux
+          runner: ubuntu-24.04-arm
           target: aarch64
           manylinux: auto
+          python-architecture: arm64
+          smoke: true
         - os: linux
           target: i686
           manylinux: "2014"
@@ -80,12 +88,17 @@ jobs:
         - os: linux
           target: x86_64
           manylinux: musllinux_1_2
+          musl: true
         - os: linux
+          runner: ubuntu-24.04-arm
           target: aarch64
           manylinux: musllinux_1_2
+          python-architecture: arm64
+          musl: true
         # macos
         - os: macos
           target: x86_64
+          smoke: true
         - os: macos
           target: aarch64
           python-architecture: arm64
@@ -105,6 +118,8 @@ jobs:
     runs-on: ${{ matrix.runner || format('{0}-latest', (matrix.os == 'linux' && 'ubuntu') || matrix.os) }}
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     - name: Set up Python
       id: python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -125,7 +140,8 @@ jobs:
         rust-toolchain: stable
         docker-options: -e CI
     - name: List wheels
-      run: ${{ (matrix.os == 'windows' && 'dir') || 'ls -lh' }} dist/
+      shell: bash
+      run: ls -lh dist/
     - name: Check with Twine
       run: uvx twine check --strict dist/*
     - if: matrix.smoke
@@ -133,19 +149,26 @@ jobs:
       shell: bash
       env:
         PYTHON: ${{ steps.python.outputs.python-path }}
-      run: uv run --no-project --isolated --python "$PYTHON" --with "$(ls dist/*.whl)" python -c "import evalica; assert evalica.PYO3_AVAILABLE, 'Rust extension missing'; print(evalica.__version__)"
+      run: uv run --no-project --isolated --python "$PYTHON" --with "$(ls dist/*.whl)" python -c "$SMOKE_TEST"
+    - if: matrix.musl
+      name: Smoke test wheel (musl)
+      run: |
+        docker run --rm -e SMOKE_TEST -v "$PWD/dist:/dist:ro" python:3.14-alpine \
+          sh -c 'pip install --only-binary=:all: /dist/*.whl && python -c "$SMOKE_TEST"'
     - name: Upload artifact
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: package_${{ matrix.os }}_${{ matrix.target }}_${{ matrix.manylinux || 'native' }}
         path: dist
   testpypi:
+    if: github.event_name != 'pull_request'
     environment:
       name: testpypi
       url: https://test.pypi.org/p/evalica
     permissions:
       id-token: write
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs:
     - build-sdist
     - build-pyo3
@@ -173,6 +196,7 @@ jobs:
     permissions:
       id-token: write
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: testpypi
     steps:
     - name: Download packages
@@ -184,3 +208,24 @@ jobs:
     - run: ls -lh dist/
     - name: Publish to PyPI
       uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+  crates-io:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: pypi
+    environment:
+      name: crates-io
+      url: https://crates.io/crates/evalica/${{ steps.version.outputs.version }}
+    permissions:
+      id-token: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - id: version
+      run: echo "version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')" >> "$GITHUB_OUTPUT"
+    - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+      id: auth
+    - run: cargo publish --locked
+      env:
+        CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
