@@ -1,0 +1,535 @@
+from __future__ import annotations
+
+import warnings
+from functools import partial
+from itertools import combinations
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
+
+import hypothesis.strategies as st
+import numpy as np
+import pandas as pd
+import pytest
+from hypothesis import assume, given, reject
+from scipy.sparse.csgraph import connected_components
+
+import evalica
+from conftest import convergence_warnings
+from evalica import WINNERS, SolverName, Winner
+from evalica._pairwise import separation as separation_naive
+from evalica._pairwise import support as support_naive
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import numpy.typing as npt
+
+SOLVERS: list[SolverName] = ["naive", "pyo3"]
+
+METHODS = ["counting", "average_win_rate", "bradley_terry", "newman", "elo", "eigen", "pagerank"]
+
+
+class Games(NamedTuple):
+    xs: list[str]
+    ys: list[str]
+    winners: list[Winner]
+    weights: list[float]
+
+
+def _skip_unavailable(solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+
+def _method(name: str) -> Callable[..., Any]:
+    method: Callable[..., Any] = getattr(evalica, name)
+    return method
+
+
+@st.composite
+def games(draw: st.DrawFn, max_models: int = 6, max_games: int = 30) -> Games:
+    models = [f"m{i}" for i in range(draw(st.integers(2, max_models)))]
+    pairs = draw(
+        st.lists(
+            st.tuples(st.sampled_from(models), st.sampled_from(models)).filter(lambda pair: pair[0] != pair[1]),
+            min_size=1,
+            max_size=max_games,
+        ),
+    )
+    winners = draw(st.lists(st.sampled_from(WINNERS), min_size=len(pairs), max_size=len(pairs)))
+    weights = draw(st.lists(st.integers(1, 3).map(float), min_size=len(pairs), max_size=len(pairs)))
+    return Games([x for x, _ in pairs], [y for _, y in pairs], winners, weights)
+
+
+@st.composite
+def connected_games(draw: st.DrawFn, max_models: int = 6, max_games: int = 30) -> Games:
+    extra = draw(games(max_models, max_games))
+    models = sorted(set(extra.xs) | set(extra.ys))
+    cycle = list(zip(models, models[1:] + models[:1], strict=True))
+    return Games(
+        [x for x, _ in cycle] + extra.xs,
+        [y for _, y in cycle] + extra.ys,
+        [Winner.X] * len(cycle) + extra.winners,
+        [1.0] * len(cycle) + extra.weights,
+    )
+
+
+@st.composite
+def round_robins(draw: st.DrawFn, max_models: int = 6, max_rounds: int = 3) -> Games:
+    models = [f"m{i}" for i in range(draw(st.integers(2, max_models)))]
+    pairs = list(combinations(models, 2)) * draw(st.integers(1, max_rounds))
+    winners = draw(st.lists(st.sampled_from(WINNERS), min_size=len(pairs), max_size=len(pairs)))
+    return Games([x for x, _ in pairs], [y for _, y in pairs], winners, [1.0] * len(pairs))
+
+
+def _graph(data: Games) -> tuple[pd.Index, npt.NDArray[np.bool_]]:
+    index = pd.Index(sorted(set(data.xs) | set(data.ys)))
+    graph = np.zeros((len(index), len(index)), dtype=np.bool_)
+
+    for x, y, winner in zip(data.xs, data.ys, data.winners, strict=True):
+        i, j = index.get_loc(x), index.get_loc(y)
+        graph[i, j] |= winner in {Winner.X, Winner.Draw}
+        graph[j, i] |= winner in {Winner.Y, Winner.Draw}
+
+    return index, graph
+
+
+def _strong_components(data: Games) -> int:
+    _, graph = _graph(data)
+    n_components, _ = connected_components(graph, directed=True, connection="strong")
+    return int(n_components)
+
+
+def _primitive(graph: npt.NDArray[np.bool_]) -> bool:
+    n = graph.shape[0]
+    power = np.linalg.matrix_power(graph.astype(np.float64), (n - 1) ** 2 + 1)
+    return bool((power > 0).all())
+
+
+def _wins(data: Games, tie_weight: float = 0.5) -> pd.Series[float]:
+    wins = pd.Series(0.0, index=sorted(set(data.xs) | set(data.ys)))
+
+    for x, y, winner, weight in zip(data.xs, data.ys, data.winners, data.weights, strict=True):
+        if winner == Winner.X:
+            wins[x] += weight
+        elif winner == Winner.Y:
+            wins[y] += weight
+        else:
+            wins[x] += tie_weight * weight
+            wins[y] += tie_weight * weight
+
+    return wins
+
+
+def _run(name: str, data: Games, solver: SolverName, index: pd.Index | None = None) -> Any:  # noqa: ANN401
+    with convergence_warnings():
+        return _method(name)(data.xs, data.ys, data.winners, weights=data.weights, index=index, solver=solver)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", METHODS)
+@given(data=connected_games())
+def test_absent_model_is_reported(data: Games, name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    _, _, index = evalica.indexing(data.xs, data.ys)
+
+    result = _run(name, data, solver, index.append(pd.Index(["absent"])))
+
+    assert "absent" not in result.scores.index
+    assert list(result.absent) == ["absent"]
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", METHODS)
+@given(data=connected_games())
+def test_absent_model_changes_nothing(data: Games, name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    _, _, index = evalica.indexing(data.xs, data.ys)
+
+    result = _run(name, data, solver, index)
+    result_absent = _run(name, data, solver, index.append(pd.Index(["absent"])))
+
+    np.testing.assert_allclose(
+        result_absent.scores.reindex(index).to_numpy(),
+        result.scores.reindex(index).to_numpy(),
+        rtol=1e-9,
+    )
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", ["bradley_terry", "newman"])
+@given(data=connected_games())
+def test_connected_is_finite(data: Games, name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    assert _strong_components(data) == 1
+
+    with convergence_warnings():
+        result = _method(name)(data.xs, data.ys, data.winners, weights=data.weights, solver=solver)
+
+    assert np.isfinite(result.scores).all()
+    assert (result.scores > 0).all()
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", ["bradley_terry", "newman"])
+@given(data=games())
+def test_separated_names_groups(data: Games, name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    assume(_strong_components(data) > 1)
+    index, graph = _graph(data)
+
+    with pytest.raises(evalica.SeparationError) as error:
+        _method(name)(data.xs, data.ys, data.winners, weights=data.weights, solver=solver)
+
+    groups = error.value.groups
+    assert len(groups) == _strong_components(data)
+    assert sorted(str(label) for group in groups for label in group) == list(index)
+
+    for earlier, later in combinations(groups, 2):
+        assert not graph[np.ix_(index.get_indexer(later), index.get_indexer(earlier))].any()
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@given(data=games(), smoothing=st.floats(0.1, 2.0))
+def test_smoothing_is_finite(data: Games, smoothing: float, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+
+    result = evalica.bradley_terry(
+        data.xs,
+        data.ys,
+        data.winners,
+        weights=data.weights,
+        smoothing=smoothing,
+        solver=solver,
+    )
+
+    assert result.smoothing == smoothing
+    assert np.isfinite(result.scores).all()
+    assert (result.scores > 0).all()
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@given(data=games(), smoothing=st.floats(0.1, 2.0))
+def test_smoothing_is_penalised_maximum(data: Games, smoothing: float, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+
+    result = evalica.bradley_terry(
+        data.xs,
+        data.ys,
+        data.winners,
+        weights=data.weights,
+        smoothing=smoothing,
+        solver=solver,
+        tolerance=1e-12,
+        limit=100_000,
+    )
+
+    index, _ = _graph(data)
+    xs, ys = index.get_indexer(pd.Index(data.xs)), index.get_indexer(pd.Index(data.ys))
+    matrix = np.zeros((len(index), len(index)))
+    shares = {Winner.X: (1.0, 0.0), Winner.Y: (0.0, 1.0), Winner.Draw: (0.5, 0.5)}
+
+    for x, y, winner, weight in zip(xs, ys, data.winners, data.weights, strict=True):
+        matrix[x, y] += weight * shares[winner][0]
+        matrix[y, x] += weight * shares[winner][1]
+
+    scores = result.scores.reindex(index).to_numpy(copy=True)
+    scores /= scores.mean()
+    share = scores[:, np.newaxis] / (scores[:, np.newaxis] + scores[np.newaxis, :])
+    gradient = (matrix * share.T).sum(axis=1) - (matrix.T * share).sum(axis=1) + smoothing * (1 - scores)
+
+    np.testing.assert_allclose(gradient, 0, atol=1e-6 * (matrix.sum() + smoothing))
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@given(data=round_robins(), smoothing=st.floats(0.1, 2.0))
+def test_smoothing_round_robin_follows_wins(data: Games, smoothing: float, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+
+    result = evalica.bradley_terry(
+        data.xs,
+        data.ys,
+        data.winners,
+        weights=data.weights,
+        smoothing=smoothing,
+        solver=solver,
+        limit=1000,
+    )
+
+    assert result.smoothing == smoothing
+    wins = _wins(data)
+    scores = result.scores.reindex(wins.index)
+
+    for i, j in combinations(wins.index, 2):
+        if wins[i] != wins[j]:
+            assert (scores[i] > scores[j]) == (wins[i] > wins[j])
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@given(data=round_robins())
+def test_eigen_is_perron_vector(data: Games, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    index, graph = _graph(data)
+    assume(_primitive(graph))
+
+    xs_indexed, ys_indexed, _ = evalica.indexing(data.xs, data.ys, index)
+    matrices = evalica.matrices(xs_indexed, ys_indexed, data.winners, index, data.weights)
+    matrix = matrices.win_matrix + 0.5 * matrices.tie_matrix
+
+    eigenvalues, eigenvectors = np.linalg.eig(matrix)
+    expected = np.abs(np.real(eigenvectors[:, np.argmax(np.real(eigenvalues))]))
+    expected /= np.linalg.norm(expected)
+
+    result = evalica.eigen(
+        data.xs,
+        data.ys,
+        data.winners,
+        weights=data.weights,
+        solver=solver,
+        tolerance=1e-12,
+        limit=10_000,
+    )
+    actual = result.scores.reindex(index).to_numpy()
+
+    np.testing.assert_allclose(actual / np.linalg.norm(actual), expected, atol=1e-6)
+
+
+def _outcome(function: Callable[..., Any], arguments: tuple[Any, ...]) -> Any:  # noqa: ANN401
+    try:
+        return function(*arguments)
+    except ValueError as error:
+        return error
+
+
+@given(
+    data=games(),
+    weights=st.lists(st.sampled_from([0.0, 1.0, 2.0, 1e308]), min_size=30, max_size=30),
+    win_weight=st.sampled_from([0.0, 0.5, 1.0]),
+    tie_weight=st.sampled_from([0.0, 0.5, 1.0]),
+)
+def test_support_solver_parity(data: Games, weights: list[float], win_weight: float, tie_weight: float) -> None:
+    _skip_unavailable("pyo3")
+    xs, ys, index = evalica.indexing(data.xs, data.ys)
+    arguments = (
+        np.asarray(xs, dtype=np.uintp),
+        np.asarray(ys, dtype=np.uintp),
+        np.array([int(winner) for winner in data.winners], dtype=np.uint8),
+        np.array(weights[: len(data.xs)]),
+        len(index),
+        win_weight,
+        tie_weight,
+    )
+
+    from evalica import _brzo  # noqa: PLC0415
+
+    naive, pyo3 = _outcome(support_naive, arguments), _outcome(_brzo.support, arguments)
+
+    if isinstance(naive, ValueError) or isinstance(pyo3, ValueError):
+        assert (type(naive), str(naive)) == (type(pyo3), str(pyo3))
+        return
+
+    for left, right in zip(pyo3, naive, strict=True):
+        np.testing.assert_array_equal(left, right)
+
+    matrix = naive[0] + naive[1]
+    assert _brzo.separation(matrix) == separation_naive(matrix)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", ["counting", "average_win_rate", "pagerank"])
+@given(data=games(), win_weight=st.sampled_from([0.0, 1.0]), tie_weight=st.sampled_from([0.0, 0.5]))
+def test_zero_weighted_outcomes_are_absent(
+    data: Games,
+    name: str,
+    win_weight: float,
+    tie_weight: float,
+    solver: SolverName,
+) -> None:
+    _skip_unavailable(solver)
+    result = _method(name)(
+        data.xs,
+        data.ys,
+        data.winners,
+        weights=data.weights,
+        win_weight=win_weight,
+        tie_weight=tie_weight,
+        solver=solver,
+    )
+
+    counted = {
+        model
+        for x, y, winner in zip(data.xs, data.ys, data.winners, strict=True)
+        if (tie_weight if winner == Winner.Draw else win_weight) > 0
+        for model in (x, y)
+    }
+
+    assert set(result.scores.index) == counted
+    assert set(result.absent) == (set(data.xs) | set(data.ys)) - counted
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", METHODS)
+@given(data=games(), winner=st.sampled_from(WINNERS))
+def test_self_comparisons_change_nothing(data: Games, name: str, winner: Winner, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    models = sorted(set(data.xs) | set(data.ys))
+
+    def run(xs: list[str], ys: list[str], winners: list[Winner], weights: list[float]) -> pd.Series | str:
+        try:
+            result = _method(name)(xs, ys, winners, weights=weights, win_weight=2.0, solver=solver)
+        except (evalica.ScoresUndefinedError, evalica.ConvergenceWarning) as error:
+            return type(error).__name__
+        return cast("pd.Series", result.scores)
+
+    expected = run(data.xs, data.ys, data.winners, data.weights)
+    actual = run(
+        data.xs + models,
+        data.ys + models,
+        data.winners + [winner] * len(models),
+        data.weights + [1.0] * len(models),
+    )
+
+    if isinstance(expected, str) or isinstance(actual, str):
+        assert actual == expected
+    else:
+        pd.testing.assert_series_equal(actual.sort_index(), expected.sort_index())
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", ["bradley_terry", "newman"])
+def test_unrepresentable_scores_are_an_error(name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+
+        with pytest.raises(evalica.ScoreRangeError, match="do not fit in floating-point numbers"):
+            _method(name)(["a", "b"], ["b", "a"], [Winner.X, Winner.X], weights=[1e300, 1e-20], solver=solver)
+
+
+SCALE_NORMS: dict[str, Callable[[npt.NDArray[np.floating[Any]]], float]] = {
+    "bradley_terry": lambda scores: float(np.exp(np.log(scores).mean())),
+    "newman": lambda scores: float(np.exp(np.log(scores).mean())),
+    "eigen": lambda scores: float(np.linalg.norm(scores)),
+    "pagerank": lambda scores: float(scores.sum()),
+}
+
+
+@pytest.mark.filterwarnings("ignore:.*resamples have no scores:UserWarning")
+@pytest.mark.parametrize("name", SCALE_NORMS)
+@given(data=games(max_models=4, max_games=8))
+def test_bootstrap_keeps_scale_of_missing_draws(data: Games, name: str) -> None:
+    method = partial(evalica.bradley_terry, smoothing=1.0) if name == "bradley_terry" else _method(name)
+
+    try:
+        result = evalica.bootstrap(
+            method,
+            data.xs,
+            data.ys,
+            data.winners,
+            weights=data.weights,
+            n_resamples=20,
+            random_state=0,
+        )
+    except ValueError:
+        return
+    except evalica.ConvergenceWarning:
+        reject()
+
+    norm = SCALE_NORMS[name]
+    point = result.result.scores.to_numpy(dtype=np.float64)
+
+    for draw in result.distribution.to_numpy(dtype=np.float64):
+        shared = ~np.isnan(draw)
+
+        if shared.any():
+            np.testing.assert_allclose(norm(draw[shared]), norm(point[shared]), rtol=1e-9)
+
+
+X2 = (["a", "b"], ["b", "a"], [Winner.X, Winner.Y])
+
+ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
+    "negative weight": (
+        partial(evalica.counting, *X2, weights=[1.0, -1.0]),
+        evalica.WeightError,
+        "weights must be finite and non-negative",
+    ),
+    "overflowing weights": (
+        partial(evalica.counting, *X2, weights=[1e308, 1e308], win_weight=2.0),
+        evalica.WeightError,
+        "weights overflow when summed",
+    ),
+    "overflowing ratings": (
+        partial(evalica.elo, *X2, weights=[1e308, 1e308]),
+        evalica.WeightError,
+        "weights overflow when summed",
+    ),
+    "unrepresentable scores": (
+        partial(evalica.bradley_terry, ["a", "b"], ["b", "a"], [Winner.X, Winner.X], weights=[1e300, 1e-20]),
+        evalica.ScoreRangeError,
+        "do not fit in floating-point numbers",
+    ),
+    "ties without wins": (
+        partial(evalica.newman, ["a", "b"], ["b", "c"], [Winner.Draw, Winner.Draw]),
+        evalica.ScoresUndefinedError,
+        "ties but no wins",
+    ),
+    "separation": (
+        partial(evalica.bradley_terry, ["a"], ["b"], [Winner.X]),
+        evalica.SeparationError,
+        "never lost to a later one",
+    ),
+    "zero base": (partial(evalica.elo, *X2, base=0.0), ValueError, "base must be finite and positive"),
+    "zero scale": (partial(evalica.elo, *X2, scale=0.0), ValueError, "scale must be finite and non-zero"),
+    "infinite k": (partial(evalica.elo, *X2, k=float("inf")), ValueError, "k must be finite"),
+    "unknown argument": (
+        partial(evalica.bradley_terry, *X2, smothing=1.0),  # type: ignore[call-arg] # ty: ignore[unknown-argument]
+        TypeError,
+        "smothing",
+    ),
+    "nan tolerance": (
+        partial(evalica.bradley_terry, *X2, tolerance=float("nan")),
+        ValueError,
+        "tolerance must be finite and positive",
+    ),
+    "negative elo win weight": (
+        partial(evalica.elo, *X2, win_weight=-1.0),
+        ValueError,
+        "win_weight must be finite and non-negative",
+    ),
+    "zero score": (partial(evalica.pairwise_scores, np.array([1.0, 0.0])), ValueError, "finite and positive"),
+    "negative ratio": (
+        partial(evalica.alpha, pd.DataFrame([[1.0, -1.0], [1.0, 2.0]]), distance="ratio"),
+        ValueError,
+        "requires non-negative ratings",
+    ),
+    "infinite interval": (
+        partial(evalica.alpha, pd.DataFrame([[1.0, np.inf], [1.0, 2.0]]), distance="interval"),
+        ValueError,
+        "requires finite ratings",
+    ),
+    "fractional index": (
+        partial(evalica.matrices, cast("list[int]", [0.5]), [0], [Winner.X], index=pd.Index(["a"])),
+        TypeError,
+        None,
+    ),
+    "negative index": (
+        partial(evalica.matrices, [-1], [0], [Winner.X], index=pd.Index(["a"])),
+        IndexError,
+        "index out of range",
+    ),
+}
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("case", ERRORS.keys())
+def test_errors_are_named_in_both_solvers(case: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    function, error, match = ERRORS[case]
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+
+        with pytest.raises(error, match=match) as info:
+            function(solver=solver)
+
+    assert type(info.value) is error

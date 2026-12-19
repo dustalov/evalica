@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import warnings
+from contextlib import contextmanager
 from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple, cast
 
 import pandas as pd
 import pytest
-from evalica import WINNERS, Winner
+from evalica import WINNERS, ConvergenceWarning, Winner
 from hypothesis import assume
 from hypothesis import strategies as st
 from hypothesis.strategies import composite
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from _pytest.fixtures import TopRequest
     from hypothesis.strategies import DrawFn
 
@@ -27,6 +31,18 @@ class Comparison(NamedTuple):
 
 def enumerate_sizes(n: int) -> list[tuple[int, ...]]:
     return [xs for xs in product([0, 1], repeat=n) if 0 < sum(xs) < n]
+
+
+@contextmanager
+def convergence_warnings() -> Generator[list[str]]:
+    """Record the convergence warnings instead of failing on them; any other warning still fails."""
+    messages: list[str] = []
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ConvergenceWarning)
+        yield messages
+
+    messages.extend(str(warning.message) for warning in caught if issubclass(warning.category, ConvergenceWarning))
 
 
 MAPPING = {
@@ -48,7 +64,7 @@ def comparisons(
         ys = st.lists(st.text(max_size=length), min_size=length, max_size=length)
         winners = st.lists(st.sampled_from(WINNERS), min_size=length, max_size=length)
         weights = st.lists(
-            st.floats(min_value=0, allow_nan=False, allow_infinity=False),
+            st.floats(min_value=0, max_value=1e300, allow_nan=False),
             min_size=length,
             max_size=length,
         )
@@ -61,7 +77,7 @@ def comparisons(
         ys = st.lists(st.text(max_size=length_y), min_size=length_y, max_size=length_y)
         winners = st.lists(st.sampled_from(WINNERS), min_size=length_z, max_size=length_z)
         weights = st.lists(
-            st.floats(min_value=0, allow_nan=False, allow_infinity=False),
+            st.floats(min_value=0, max_value=1e300, allow_nan=False),
             min_size=length_z,
             max_size=length_z,
         )

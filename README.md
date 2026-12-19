@@ -64,9 +64,9 @@ Given this hypothetical example, Evalica takes these three columns and computes 
 ...     [Winner.X, Winner.Y, Winner.Draw],
 ... )
 >>> result.scores
-pizza     1014.972058
-burger     970.647200
-sushi     1014.380742
+pizza     1001.999934
+sushi     1001.988553
+burger     996.011513
 Name: elo, dtype: float64
 ```
 
@@ -74,9 +74,9 @@ As a result, we obtain [Elo scores](https://en.wikipedia.org/wiki/Elo_rating_sys
 
 | **Item**| **Score** |
 |---|---:|
-| `pizza` | 1014.97 |
-| `burger` | 970.65 |
-| `sushi` | 1014.38 |
+| `pizza` | 1002.00 |
+| `sushi` | 1001.99 |
+| `burger` | 996.01 |
 
 ### Inter-Rater Reliability
 

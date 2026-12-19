@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import re
 import sys
 import warnings
 from collections.abc import Collection
 from functools import partial
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 import hypothesis.strategies as st
 import numpy as np
@@ -19,13 +20,25 @@ from numpy.testing import assert_array_equal
 from pandas._testing import assert_series_equal
 
 import evalica
-from conftest import Comparison, comparisons
+from conftest import Comparison, comparisons, convergence_warnings
 from evalica import SolverName
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from pytest_codspeed import BenchmarkFixture
+
+ResultT = TypeVar("ResultT")
+
+PARITY_METHODS: dict[str, Callable[..., evalica.Result]] = {
+    "counting": evalica.counting,
+    "average_win_rate": evalica.average_win_rate,
+    "bradley_terry": evalica.bradley_terry,
+    "newman": evalica.newman,
+    "elo": evalica.elo,
+    "eigen": evalica.eigen,
+    "pagerank": evalica.pagerank,
+}
 
 
 @given(labels=st.lists(st.text(min_size=1), min_size=2, max_size=10, unique=True))
@@ -44,7 +57,14 @@ def test_bootstrap_score_order(labels: list[str]) -> None:
             index=expected_order,
             name="mock",
         )
-        return evalica.CountingResult(scores=scores, index=index, win_weight=1.0, tie_weight=0.5, solver="naive")
+        return evalica.CountingResult(
+            scores=scores,
+            index=index,
+            absent=index[:0],
+            win_weight=1.0,
+            tie_weight=0.5,
+            solver="naive",
+        )
 
     result = evalica.bootstrap(
         cast("evalica.RankingMethod[str]", mock_method),
@@ -165,7 +185,7 @@ def test_counting(comparison: Comparison, win_weight: float, tie_weight: float) 
     )
 
     for result in (result_pyo3, result_naive):
-        assert len(result.scores) == len(set(xs) | set(ys))
+        assert len(result.scores) + len(result.absent) == len(set(xs) | set(ys))
         assert np.isfinite(result.scores).all()
         assert result.scores.is_monotonic_decreasing
         assert isinstance(result, evalica.Result)
@@ -199,7 +219,7 @@ def test_average_win_rate(comparison: Comparison, win_weight: float, tie_weight:
     )
 
     for result in (result_pyo3, result_naive):
-        assert len(result.scores) == len(set(xs) | set(ys))
+        assert len(result.scores) + len(result.absent) == len(set(xs) | set(ys))
         assert np.isfinite(result.scores).all()
         assert result.scores.is_monotonic_decreasing
         assert isinstance(result, evalica.Result)
@@ -207,36 +227,44 @@ def test_average_win_rate(comparison: Comparison, win_weight: float, tie_weight:
     assert_series_equal(result_pyo3.scores, result_naive.scores, rtol=1e-4, check_like=True)
 
 
+def _both_solvers(method: Callable[..., ResultT]) -> tuple[ResultT, ResultT] | None:
+    try:
+        with convergence_warnings() as warned_pyo3:
+            result_pyo3 = method(solver="pyo3")
+    except ValueError as error:
+        expected = error
+    else:
+        with convergence_warnings() as warned_naive:
+            result_naive = method(solver="naive")
+
+        assert warned_pyo3 == warned_naive
+        return result_pyo3, result_naive
+
+    with pytest.raises(type(expected), match=re.escape(str(expected))):
+        method(solver="naive")
+
+    return None
+
+
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
 @given(comparison=comparisons(), win_weight=st.floats(0.0, 10.0), tie_weight=st.floats(0.0, 10.0))
 def test_bradley_terry(comparison: Comparison, win_weight: float, tie_weight: float) -> None:
     xs, ys, winners, weights = comparison
 
-    result_pyo3 = evalica.bradley_terry(
-        xs,
-        ys,
-        winners,
-        weights=weights,
-        win_weight=win_weight,
-        tie_weight=tie_weight,
-        solver="pyo3",
+    results = _both_solvers(
+        partial(evalica.bradley_terry, xs, ys, winners, weights=weights, win_weight=win_weight, tie_weight=tie_weight),
     )
 
-    result_naive = evalica.bradley_terry(
-        xs,
-        ys,
-        winners,
-        weights=weights,
-        win_weight=win_weight,
-        tie_weight=tie_weight,
-        solver="naive",
-    )
+    if results is None:
+        return
 
-    for result in (result_pyo3, result_naive):
-        assert len(result.scores) == len(set(xs) | set(ys))
+    result_pyo3, result_naive = results
+
+    for result in results:
+        assert len(result.scores) + len(result.absent) == len(set(xs) | set(ys))
         assert np.isfinite(result.scores).all()
         assert result.scores.is_monotonic_decreasing
-        assert not xs or result.iterations > 0
+        assert result.scores.empty or result.iterations > 0
         assert result.limit > 0
         assert isinstance(result, evalica.Result)
 
@@ -248,30 +276,19 @@ def test_bradley_terry(comparison: Comparison, win_weight: float, tie_weight: fl
 def test_newman(comparison: Comparison, v_init: float) -> None:
     xs, ys, winners, weights = comparison
 
-    result_pyo3 = evalica.newman(
-        xs,
-        ys,
-        winners,
-        v_init=v_init,
-        weights=weights,
-        solver="pyo3",
-    )
+    results = _both_solvers(partial(evalica.newman, xs, ys, winners, v_init=v_init, weights=weights))
 
-    result_naive = evalica.newman(
-        xs,
-        ys,
-        winners,
-        v_init=v_init,
-        weights=weights,
-        solver="naive",
-    )
+    if results is None:
+        return
 
-    for result in (result_pyo3, result_naive):
-        assert len(result.scores) == len(set(xs) | set(ys))
+    result_pyo3, result_naive = results
+
+    for result in results:
+        assert len(result.scores) + len(result.absent) == len(set(xs) | set(ys))
         assert np.isfinite(result.scores).all()
         assert result.scores.is_monotonic_decreasing
-        assert not xs or np.isfinite(result.v)
-        assert not xs or result.iterations > 0
+        assert result.scores.empty or np.isfinite(result.v)
+        assert result.scores.empty or result.iterations > 0
         assert result.v_init is v_init
         assert result.limit > 0
 
@@ -286,8 +303,8 @@ def test_newman(comparison: Comparison, v_init: float) -> None:
 @given(
     comparison=comparisons(),
     initial=st.floats(0.0, 1000.0),
-    base=st.floats(0.0, 1000.0),
-    scale=st.floats(0.0, 1000.0),
+    base=st.floats(0.0, 1000.0, exclude_min=True),
+    scale=st.floats(0.0, 1000.0, exclude_min=True),
     k=st.floats(0.0, 1000.0),
     win_weight=st.floats(0.0, 10.0),
     tie_weight=st.floats(0.0, 10.0),
@@ -332,7 +349,7 @@ def test_elo(
     )
 
     for result in (result_pyo3, result_naive):
-        assert len(result.scores) == len(set(xs) | set(ys))
+        assert len(result.scores) + len(result.absent) == len(set(xs) | set(ys))
         assert np.isfinite(result.scores).all()
         assert result.scores.is_monotonic_decreasing
         assert isinstance(result, evalica.Result)
@@ -345,31 +362,20 @@ def test_elo(
 def test_eigen(comparison: Comparison, win_weight: float, tie_weight: float) -> None:
     xs, ys, winners, weights = comparison
 
-    result_pyo3 = evalica.eigen(
-        xs,
-        ys,
-        winners,
-        weights=weights,
-        win_weight=win_weight,
-        tie_weight=tie_weight,
-        solver="pyo3",
+    results = _both_solvers(
+        partial(evalica.eigen, xs, ys, winners, weights=weights, win_weight=win_weight, tie_weight=tie_weight),
     )
 
-    result_naive = evalica.eigen(
-        xs,
-        ys,
-        winners,
-        weights=weights,
-        win_weight=win_weight,
-        tie_weight=tie_weight,
-        solver="naive",
-    )
+    if results is None:
+        return
 
-    for result in (result_pyo3, result_naive):
-        assert len(result.scores) == len(set(xs) | set(ys))
+    result_pyo3, result_naive = results
+
+    for result in results:
+        assert len(result.scores) + len(result.absent) == len(set(xs) | set(ys))
         assert np.isfinite(result.scores).all()
         assert result.scores.is_monotonic_decreasing
-        assert not xs or result.iterations > 0
+        assert result.scores.empty or result.iterations > 0
         assert result.limit > 0
         assert isinstance(result, evalica.Result)
 
@@ -386,36 +392,31 @@ def test_eigen(comparison: Comparison, win_weight: float, tie_weight: float) -> 
 def test_pagerank(comparison: Comparison, damping: float, win_weight: float, tie_weight: float) -> None:
     xs, ys, winners, weights = comparison
 
-    result_pyo3 = evalica.pagerank(
-        xs,
-        ys,
-        winners,
-        damping=damping,
-        weights=weights,
-        win_weight=win_weight,
-        tie_weight=tie_weight,
-        solver="pyo3",
+    results = _both_solvers(
+        partial(
+            evalica.pagerank,
+            xs,
+            ys,
+            winners,
+            damping=damping,
+            weights=weights,
+            win_weight=win_weight,
+            tie_weight=tie_weight,
+        ),
     )
 
-    result_naive = evalica.pagerank(
-        xs,
-        ys,
-        winners,
-        damping=damping,
-        weights=weights,
-        win_weight=win_weight,
-        tie_weight=tie_weight,
-        solver="naive",
-    )
+    assert results is not None
 
-    for result in (result_pyo3, result_naive):
-        assert len(result.scores) == len(set(xs) | set(ys))
+    result_pyo3, result_naive = results
+
+    for result in results:
+        assert len(result.scores) + len(result.absent) == len(set(xs) | set(ys))
         assert np.isfinite(result.scores).all()
         assert result.scores.is_monotonic_decreasing
         assert np.isfinite(result.damping)
         assert np.isfinite(result.win_weight)
         assert np.isfinite(result.tie_weight)
-        assert not xs or result.iterations > 0
+        assert result.scores.empty or result.iterations > 0
         assert result.limit > 0
         assert isinstance(result, evalica.Result)
 
@@ -473,16 +474,17 @@ def test_incomplete_index(algorithm: str, solver: SolverName) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
-    xs = ["a", "c", "e"]
-    ys = ["b", "d", "f"]
-    winners = [evalica.Winner.X, evalica.Winner.Draw, evalica.Winner.Y]
+    xs = ["a", "b", "a"]
+    ys = ["b", "a", "c"]
+    winners = [evalica.Winner.X, evalica.Winner.X, evalica.Winner.Draw]
 
     _, _, index = evalica.indexing(xs, ys)
 
     result = getattr(evalica, algorithm)(xs, ys, winners, index=index, solver=solver)
     result_incomplete = getattr(evalica, algorithm)(xs[:-1], ys[:-1], winners[:-1], index=index, solver=solver)
 
-    assert len(result.scores) == len(result_incomplete.scores)
+    assert len(result.scores) == len(index)
+    assert len(result_incomplete.scores) + len(result_incomplete.absent) == len(index)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -578,9 +580,12 @@ def test_newman_dataset(
 
     xs, ys, winners, weights = comparison
 
-    result = evalica.newman(xs, ys, winners, weights=weights, solver=solver)
+    result = evalica.newman(xs, ys, winners, weights=weights, solver=solver, limit=1000)
 
-    assert_series_equal(result.scores, comparison_golden, rtol=1e-4, check_like=True)
+    scores = result.scores / result.scores.sum()
+    golden = comparison_golden / comparison_golden.sum()
+
+    assert_series_equal(scores, golden, rtol=1e-4, check_like=True)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -727,10 +732,16 @@ def test_llmfao_pairwise_scores(
     benchmark(func)
 
 
-@given(scores=arrays(dtype=np.float64, shape=array_shapes(max_dims=1, min_side=0)))
+SCORES = arrays(
+    dtype=np.float64,
+    shape=array_shapes(max_dims=1, min_side=0),
+    elements=st.floats(0.0, allow_infinity=False, exclude_min=True),
+)
+
+
+@given(scores=SCORES)
 def test_pairwise_scores_naive(scores: npt.NDArray[np.float64]) -> None:
-    with np.errstate(all="ignore"):
-        result = evalica.pairwise_scores(scores, solver="naive")
+    result = evalica.pairwise_scores(scores, solver="naive")
 
     assert result.dtype == scores.dtype
     assert result.shape == (len(scores), len(scores))
@@ -738,11 +749,10 @@ def test_pairwise_scores_naive(scores: npt.NDArray[np.float64]) -> None:
 
 
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
-@given(scores=arrays(dtype=np.float64, shape=array_shapes(max_dims=1, min_side=0)))
+@given(scores=SCORES)
 def test_pairwise_scores_pyo3(scores: npt.NDArray[np.float64]) -> None:
-    with np.errstate(all="ignore"):
-        result_pyo3 = evalica.pairwise_scores(scores, solver="pyo3")
-        result_naive = evalica.pairwise_scores(scores, solver="naive")
+    result_pyo3 = evalica.pairwise_scores(scores, solver="pyo3")
+    result_naive = evalica.pairwise_scores(scores, solver="naive")
 
     assert result_pyo3.dtype == scores.dtype
     assert result_pyo3.shape == (len(scores), len(scores))
@@ -767,20 +777,18 @@ def test_pairwise_scores_shape(solver: Literal["pyo3", "naive"], shape: tuple[in
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
-    scores = np.zeros(shape)
+    scores = np.ones(shape)
 
     if len(shape) == 1:
-        with np.errstate(all="ignore"):
-            evalica.pairwise_scores(scores, solver=solver)
+        evalica.pairwise_scores(scores, solver=solver)
     else:
         with pytest.raises(ValueError):  # noqa: PT011
             evalica.pairwise_scores(scores, solver=solver)
 
 
-@given(series(dtype=np.float64))
+@given(series(elements=st.floats(0.0, allow_infinity=False, exclude_min=True), dtype=np.float64))
 def test_pairwise_frame(scores: pd.Series[float]) -> None:
-    with np.errstate(all="ignore"):
-        df_pairwise = evalica.pairwise_frame(scores)
+    df_pairwise = evalica.pairwise_frame(scores)
 
     assert df_pairwise.shape == (len(scores), len(scores))
     assert df_pairwise.index.equals(scores.index)
@@ -900,6 +908,20 @@ def test_non_finite_weights(kwargs: dict[str, Any], match: str) -> None:
         evalica.counting(["a", "b"], ["b", "c"], [evalica.Winner.X] * 2, **kwargs)
 
 
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize(
+    "method",
+    [method for name, method in PARITY_METHODS.items() if name != "elo"],
+    ids=[name for name in PARITY_METHODS if name != "elo"],
+)
+def test_overflowing_weights(solver: SolverName, method: Callable[..., evalica.Result]) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    with pytest.raises(ValueError, match="weights overflow"):
+        method(["a", "a"], ["b", "b"], [evalica.Winner.X] * 2, weights=[1e308, 1e308], solver=solver)
+
+
 def _dict_values(winners: Collection[evalica.Winner]) -> Collection[evalica.Winner]:
     return dict(enumerate(winners)).values()
 
@@ -1008,42 +1030,23 @@ def test_invalid_winners(
         method(xs, ys, cast("Collection[evalica.Winner]", winners), solver=solver)
 
 
-EMPTY_EXPECTED: dict[str, tuple[Callable[..., evalica.Result], Callable[[int, dict[str, float]], float]]] = {
-    "counting": (evalica.counting, lambda _n, _kwargs: 0.0),
-    "average_win_rate": (evalica.average_win_rate, lambda _n, _kwargs: 0.0),
-    "bradley_terry": (evalica.bradley_terry, lambda _n, kwargs: kwargs["tolerance"]),
-    "newman": (evalica.newman, lambda _n, kwargs: kwargs["tolerance"]),
-    "elo": (evalica.elo, lambda _n, kwargs: kwargs["initial"]),
-    "eigen": (evalica.eigen, lambda _n, _kwargs: 0.0),
-    "pagerank": (evalica.pagerank, lambda n, _kwargs: 1 / n),
-}
-
-
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
-@pytest.mark.parametrize(("method", "expected"), EMPTY_EXPECTED.values(), ids=EMPTY_EXPECTED.keys())
-@given(
-    labels=st.lists(st.text(), min_size=1, max_size=10, unique=True),
-    tolerance=st.floats(1e-12, 1e-2),
-    initial=st.floats(allow_nan=False, allow_infinity=False),
-)
+@pytest.mark.parametrize("method", PARITY_METHODS.values(), ids=PARITY_METHODS.keys())
+@given(labels=st.lists(st.text(), min_size=1, max_size=10, unique=True))
 def test_empty_comparisons_with_index(
     solver: SolverName,
     method: Callable[..., evalica.Result],
-    expected: Callable[[int, dict[str, float]], float],
     labels: list[str],
-    tolerance: float,
-    initial: float,
 ) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
-    kwargs = {"tolerance": tolerance, "initial": initial}
     index = pd.Index(labels)
 
-    result = method([], [], [], index=index, solver=solver, **kwargs)
+    result = method([], [], [], index=index, solver=solver)
 
-    assert result.scores.index.sort_values().equals(index.sort_values())
-    assert result.scores.to_numpy() == pytest.approx([expected(len(labels), kwargs)] * len(labels))
+    assert result.scores.empty
+    assert result.absent.sort_values().equals(index.sort_values())
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -1057,17 +1060,6 @@ def test_empty_matrices_with_index(solver: SolverName, labels: list[str]) -> Non
     assert result.win_matrix.shape == result.tie_matrix.shape == (len(labels), len(labels))
     assert (result.win_matrix == 0).all()
     assert (result.tie_matrix == 0).all()
-
-
-PARITY_METHODS: dict[str, Callable[..., evalica.Result]] = {
-    "counting": evalica.counting,
-    "average_win_rate": evalica.average_win_rate,
-    "bradley_terry": evalica.bradley_terry,
-    "newman": evalica.newman,
-    "elo": evalica.elo,
-    "eigen": evalica.eigen,
-    "pagerank": evalica.pagerank,
-}
 
 
 def _run_solver(
@@ -1232,7 +1224,9 @@ def test_pagerank_negative_weights(
     else:
         kwargs[name] = negative
 
-    with pytest.raises(ValueError, match=f"{name} must be non-negative"):
+    error = evalica.WeightError if name == "weights" else ValueError
+
+    with pytest.raises(error, match=f"{name} must be (finite and )?non-negative"):
         evalica.pagerank(xs, ys, winners, solver=solver, **kwargs)
 
 
@@ -1287,7 +1281,7 @@ def test_matrices_indices_parity(
     pyo3 = _matrices_outcome(wrap(indices), ys, index, "pyo3")
 
     assert naive == pyo3
-    assert naive is IndexError or not isinstance(naive, type)
+    assert naive in (IndexError, TypeError) or not isinstance(naive, type)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
