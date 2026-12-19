@@ -1,0 +1,51 @@
+use num_traits::Float;
+
+use crate::error::Error;
+
+/// Whether a value is finite and non-negative, as every weight must be.
+pub fn is_non_negative<A: Float>(value: A) -> bool {
+    value.is_finite() && value >= A::zero()
+}
+
+/// Checks that an option is finite and non-negative.
+///
+/// # Errors
+///
+/// Returns an error naming the option if it is negative or not finite.
+pub fn check_non_negative<A: Float>(name: &str, value: A) -> Result<(), Error> {
+    if is_non_negative(value) {
+        Ok(())
+    } else {
+        Err(Error::Value(format!(
+            "{name} must be finite and non-negative"
+        )))
+    }
+}
+
+/// Checks that the convergence tolerance is finite and positive.
+///
+/// # Errors
+///
+/// Returns an error if the tolerance is not positive or not finite.
+pub fn check_tolerance<A: Float>(tolerance: A) -> Result<(), Error> {
+    if tolerance.is_finite() && tolerance > A::zero() {
+        Ok(())
+    } else {
+        Err(Error::Value(
+            "tolerance must be finite and positive".to_owned(),
+        ))
+    }
+}
+
+/// Checks that the damping factor is between 0 and 1.
+///
+/// # Errors
+///
+/// Returns an error if the damping factor is outside [0, 1] or not a number.
+pub fn check_damping(damping: f64) -> Result<(), Error> {
+    if (0.0..=1.0).contains(&damping) {
+        Ok(())
+    } else {
+        Err(Error::Value("damping must be between 0 and 1".to_owned()))
+    }
+}

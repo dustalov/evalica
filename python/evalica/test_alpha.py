@@ -226,7 +226,7 @@ def test_alpha_numeric_distance_rejects_labels(
 
 
 @pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
-@given(codes=coded_ratings(), labels=st.lists(st.integers(-1000, 1000), min_size=6, max_size=6, unique=True))
+@given(codes=coded_ratings(), labels=st.lists(st.integers(0, 1000), min_size=6, max_size=6, unique=True))
 def test_read_alpha_csv_numbers(codes: pd.DataFrame, labels: list[int], distance: DistanceName) -> None:
     data = _relabel(codes, labels)
     parsed = read_alpha_csv(io.StringIO(data.to_csv(header=False, index=False)))

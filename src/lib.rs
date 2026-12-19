@@ -4,10 +4,14 @@ use ndarray::ArrayView1;
 pub mod alpha;
 /// Implements the Bradley–Terry model and related methods.
 pub mod bradley_terry;
+/// Checks the options once for every binding.
+pub mod checks;
 /// Implements counting-based rating methods.
 pub mod counting;
 /// Implements the Elo rating system.
 pub mod elo;
+/// Defines the errors of every binding.
+pub mod error;
 /// Implements linear algebra-based rating methods.
 pub mod linalg;
 #[cfg(feature = "python")]
@@ -16,6 +20,15 @@ mod python;
 pub mod utils;
 #[cfg(feature = "wasm")]
 pub mod wasm;
+
+/// How an iterative solver stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Convergence {
+    /// The number of iterations performed.
+    pub iterations: usize,
+    /// Whether the change in the last iteration was below the tolerance.
+    pub converged: bool,
+}
 
 /// The outcome of the pairwise comparison.
 #[repr(u8)]
@@ -30,14 +43,14 @@ pub enum Winner {
 }
 
 impl TryFrom<u8> for Winner {
-    type Error = &'static str;
+    type Error = error::Error;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
             0 => Ok(Self::Draw),
             1 => Ok(Self::X),
             2 => Ok(Self::Y),
-            _ => Err("invalid winner value"),
+            _ => Err(error::Error::UnknownWinner),
         }
     }
 }
@@ -48,9 +61,9 @@ impl Winner {
     /// # Errors
     ///
     /// Returns an error if any code is not a valid winner.
-    pub fn view_from<'a>(codes: &ArrayView1<'a, u8>) -> Result<ArrayView1<'a, Self>, &'static str> {
+    pub fn view_from<'a>(codes: &ArrayView1<'a, u8>) -> Result<ArrayView1<'a, Self>, error::Error> {
         if codes.iter().any(|&code| Self::try_from(code).is_err()) {
-            return Err("invalid winner value");
+            return Err(error::Error::UnknownWinner);
         }
 
         // SAFETY: Winner is repr(u8) and every code is a valid discriminant.
@@ -84,6 +97,6 @@ mod tests {
         assert_eq!(strided, array![Winner::X, Winner::Y, Winner::Y]);
 
         let invalid = Winner::view_from(&codes.slice(s![1..;2])).unwrap_err();
-        assert_eq!(invalid, "invalid winner value");
+        assert_eq!(invalid, crate::error::Error::UnknownWinner);
     }
 }
