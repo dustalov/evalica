@@ -96,7 +96,6 @@ Unit 11: [None, None, 1, 1]</pre>
         eigen,
         pagerank,
         elo,
-        alpha,
         alphaBootstrap
     } from './pkg/evalica.js';
 
@@ -110,53 +109,44 @@ Unit 11: [None, None, 1, 1]</pre>
             const xs = new Uint32Array([0, 1, 0]);
             const ys = new Uint32Array([1, 2, 2]);
             const winners = new Uint8Array([1, 2, 0]); // 1=X, 2=Y, 0=Draw
-            const weights = new Float64Array([1.0, 1.0, 1.0]);
             const total = items.length;
+
+            // Every option after total is optional and defaults to the one in Python.
+            const methods = {
+                counting: () => counting(xs, ys, winners, total),
+                average_win_rate: () => averageWinRate(xs, ys, winners, total),
+                bradley_terry: () => bradleyTerry(xs, ys, winners, total),
+                newman: () => newman(xs, ys, winners, total),
+                eigen: () => eigen(xs, ys, winners, total),
+                pagerank: () => pagerank(xs, ys, winners, total),
+                elo: () => elo(xs, ys, winners, total),
+            };
 
             const runMethod = () => {
                 const method = document.getElementById('method-select').value;
                 document.getElementById('status').innerText = `Running ${method}...`;
                 document.getElementById('method-title').innerText = `Results: ${method}`;
 
-                let results;
-                const win_weight = 1.0;
-                const tie_weight = 0.5;
-
                 try {
-                    switch (method) {
-                        case 'counting':
-                            results = counting(xs, ys, winners, weights, total, win_weight, tie_weight);
-                            break;
-                        case 'average_win_rate':
-                            results = averageWinRate(xs, ys, winners, weights, total, win_weight, tie_weight);
-                            break;
-                        case 'bradley_terry':
-                            results = bradleyTerry(xs, ys, winners, weights, total, win_weight, tie_weight, 1e-6, 100);
-                            break;
-                        case 'newman':
-                            results = newman(xs, ys, winners, weights, total, 1.0, 1e-6, 100);
-                            break;
-                        case 'eigen':
-                            results = eigen(xs, ys, winners, weights, total, win_weight, tie_weight, 1e-6, 100);
-                            break;
-                        case 'pagerank':
-                            results = pagerank(xs, ys, winners, weights, total, win_weight, tie_weight, 0.85, 1e-6, 100);
-                            break;
-                        case 'elo':
-                            results = elo(xs, ys, winners, weights, total, 1000.0, 10.0, 400.0, 32.0, win_weight, tie_weight);
-                            break;
-                    }
-
-                    const scores = Array.from(results);
+                    const ranking = methods[method]();
                     let outputText = 'Item scores:\n';
-                    items.forEach((item, i) => {
-                        outputText += `${item}: ${scores[i].toFixed(4)}\n`;
+                    ranking.elements.forEach((element, i) => {
+                        outputText += `${items[element]}: ${ranking.scores[i].toFixed(4)}\n`;
                     });
+                    ranking.absent.forEach((element) => {
+                        outputText += `${items[element]}: no comparisons\n`;
+                    });
+                    if (ranking.iterations !== undefined) {
+                        outputText += `Iterations: ${ranking.iterations}\n`;
+                    }
+                    if (ranking.v !== undefined) {
+                        outputText += `Tie parameter v: ${ranking.v.toFixed(4)}\n`;
+                    }
 
                     document.getElementById('output').innerText = outputText;
                     document.getElementById('status').innerText = 'Done!';
                 } catch (err) {
-                    document.getElementById('status').innerText = 'Error: ' + err;
+                    document.getElementById('status').innerText = `${err.name}: ${err.message}`;
                     console.error(err);
                 }
             };
@@ -169,21 +159,6 @@ Unit 11: [None, None, 1, 1]</pre>
                 document.getElementById('alpha-title').innerText = `Alpha Results: ${distance}`;
 
                 try {
-                    if (!Number.isInteger(nResamples) || nResamples <= 0) {
-                        throw new Error('Resamples must be a positive integer.');
-                    }
-
-                    const quantile = (sorted, q) => {
-                        const position = (sorted.length - 1) * q;
-                        const lower = Math.floor(position);
-                        const upper = Math.ceil(position);
-                        const weight = position - lower;
-                        if (lower === upper) {
-                            return sorted[lower];
-                        }
-                        return sorted[lower] * (1 - weight) + sorted[upper] * weight;
-                    };
-
                     const codes = new BigInt64Array([
                         0n, 0n, -1n, 0n,   // Unit 1
                         1n, 1n, 2n, 1n,    // Unit 2
@@ -202,22 +177,17 @@ Unit 11: [None, None, 1, 1]</pre>
                     const nRaters = 4;
                     const seed = 12345n;
 
-                    const pointEstimate = alpha(codes, uniqueValues, nUnits, nRaters, distance);
-                    const [alphaValue, observed, expected] = Array.from(pointEstimate);
-                    const bootstrap = alphaBootstrap(
+                    const result = alphaBootstrap(
                         codes,
                         uniqueValues,
                         nUnits,
                         nRaters,
                         distance,
                         nResamples,
+                        confidenceLevel,
                         seed
                     );
-                    const payload = Array.from(bootstrap);
-                    const distribution = payload.slice(3).sort((a, b) => a - b);
-                    const alphaTail = (1.0 - confidenceLevel) / 2.0;
-                    const low = quantile(distribution, alphaTail);
-                    const high = quantile(distribution, 1.0 - alphaTail);
+                    const {alpha: alphaValue, observed, expected, low, high, distribution} = result;
 
                     let outputText = `Krippendorff's alpha: ${alphaValue.toFixed(6)}\n`;
                     outputText += `Observed disagreement: ${observed.toFixed(6)}\n`;
@@ -228,7 +198,7 @@ Unit 11: [None, None, 1, 1]</pre>
                     document.getElementById('alpha-output').innerText = outputText;
                     document.getElementById('alpha-status').innerText = 'Done!';
                 } catch (err) {
-                    document.getElementById('alpha-status').innerText = 'Error: ' + err;
+                    document.getElementById('alpha-status').innerText = `${err.name}: ${err.message}`;
                     console.error(err);
                 }
             };

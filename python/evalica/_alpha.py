@@ -53,9 +53,9 @@ def _coincidence_matrix(
     valid = matrix_indices >= 0
     np.add.at(c, (np.nonzero(valid)[0], matrix_indices[valid]), 1.0)
 
+    # Krippendorff (2018): each unit adds its pairs of values, weighted by 1 / (m_u - 1).
     m_u = np.sum(c, axis=1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        weights = np.where(m_u >= MIN_RATERS, 1.0 / (m_u - 1), 0.0)
+    weights = np.divide(1.0, m_u - 1, out=np.zeros_like(m_u), where=m_u >= MIN_RATERS)
 
     cw = c * weights[:, np.newaxis]
     coincidence: npt.NDArray[np.float64] = cw.T @ c
@@ -91,6 +91,7 @@ def _ordinal_distance(coincidence: npt.NDArray[np.float64]) -> npt.NDArray[np.fl
 
     """
     n_c = np.sum(coincidence, axis=1)
+    # Krippendorff (2018): the ordinal difference is the squared distance between the cumulative midpoints.
     cum_freqs = np.cumsum(n_c)
     midpoints = cum_freqs - (n_c / 2.0)
     result: npt.NDArray[np.float64] = (midpoints[:, None] - midpoints[None, :]) ** 2
@@ -109,6 +110,7 @@ def _interval_distance(unique_values: npt.NDArray[np.object_]) -> npt.NDArray[np
 
     """
     values = np.asarray(unique_values, dtype=np.float64)
+    # Krippendorff (2018): the interval difference.
     result: npt.NDArray[np.float64] = (values[:, None] - values[None, :]) ** 2
     return result
 
@@ -125,12 +127,12 @@ def _ratio_distance(unique_values: npt.NDArray[np.object_]) -> npt.NDArray[np.fl
 
     """
     values = np.asarray(unique_values, dtype=np.float64)
-    sum_matrix = values[:, None] + values[None, :]
-    diff_matrix = values[:, None] - values[None, :]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        delta = (diff_matrix / sum_matrix) ** 2
-    delta[np.isnan(delta)] = 0.0
-    result: npt.NDArray[np.float64] = delta
+    # Krippendorff (2018): the ratio difference.
+    m = np.maximum(values[:, None], values[None, :])
+    positive = m > 0
+    x = np.divide(values[:, None], m, out=np.zeros_like(m), where=positive)
+    y = np.divide(values[None, :], m, out=np.zeros_like(m), where=positive)
+    result: npt.NDArray[np.float64] = np.divide(x - y, x + y, out=np.zeros_like(m), where=positive) ** 2
     return result
 
 
@@ -207,6 +209,7 @@ def _compute_expected_matrix(
     n_total = np.sum(n_c)
 
     if n_total > 1:
+        # Krippendorff (2018): the expected coincidences n_c n_k / (n - 1), with n_c (n_c - 1) on the diagonal.
         outer = np.outer(n_c, n_c)
         np.fill_diagonal(outer, n_c * (n_c - 1))
         result: npt.NDArray[np.float64] = outer / (n_total - 1)

@@ -8,6 +8,7 @@ __all__ = [
     "alpha_bootstrap",
     "average_win_rate",
     "bradley_terry",
+    "compared",
     "counting",
     "eigen",
     "elo",
@@ -16,6 +17,7 @@ __all__ = [
     "newman",
     "pagerank",
     "pairwise_scores",
+    "separation",
 ]
 
 __version__: Final[str]
@@ -31,27 +33,14 @@ def alpha_bootstrap(
     n_resamples: SupportsIndex,
     random_state: SupportsIndex | None = None,
 ) -> tuple[float, float, float, Incomplete]: ...
-def average_win_rate(
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
-    total: SupportsIndex,
-    win_weight: SupportsFloat | SupportsIndex,
-    tie_weight: SupportsFloat | SupportsIndex,
-) -> Incomplete: ...
+def average_win_rate(matrix: Any) -> Incomplete: ...
 def bradley_terry(
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
-    total: SupportsIndex,
-    win_weight: SupportsFloat | SupportsIndex,
-    tie_weight: SupportsFloat | SupportsIndex,
+    matrix: Any,
+    smoothing: SupportsFloat | SupportsIndex,
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
-) -> tuple[Incomplete, int]: ...
-def counting(
+) -> tuple[Incomplete, int, bool]: ...
+def compared(
     xs: Any,
     ys: Any,
     winners: Any,
@@ -59,18 +48,13 @@ def counting(
     total: SupportsIndex,
     win_weight: SupportsFloat | SupportsIndex,
     tie_weight: SupportsFloat | SupportsIndex,
-) -> Incomplete: ...
+) -> tuple[Incomplete, Incomplete, Incomplete]: ...
+def counting(matrix: Any) -> Incomplete: ...
 def eigen(
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
-    total: SupportsIndex,
-    win_weight: SupportsFloat | SupportsIndex,
-    tie_weight: SupportsFloat | SupportsIndex,
+    matrix: Any,
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
-) -> tuple[Incomplete, int]: ...
+) -> tuple[Incomplete, int, bool]: ...
 def elo(
     xs: Any,
     ys: Any,
@@ -87,27 +71,17 @@ def elo(
 def indices(indices: Any, total: SupportsIndex) -> Incomplete: ...
 def matrices(xs: Any, ys: Any, winners: Any, weights: Any, total: SupportsIndex) -> tuple[Incomplete, Incomplete]: ...
 def newman(
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
-    total: SupportsIndex,
+    win_matrix: Any,
+    tie_matrix: Any,
     v_init: SupportsFloat | SupportsIndex,
-    win_weight: SupportsFloat | SupportsIndex,
-    tie_weight: SupportsFloat | SupportsIndex,
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
-) -> tuple[Incomplete, float, int]: ...
+) -> tuple[Incomplete, float, int, bool]: ...
 def pagerank(
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
-    total: SupportsIndex,
+    matrix: Any,
     damping: SupportsFloat | SupportsIndex,
-    win_weight: SupportsFloat | SupportsIndex,
-    tie_weight: SupportsFloat | SupportsIndex,
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
-) -> tuple[Incomplete, int]: ...
+) -> tuple[Incomplete, int, bool]: ...
 def pairwise_scores(scores: Any) -> Incomplete: ...
+def separation(matrix: Any) -> list[list[int]]: ...

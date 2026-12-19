@@ -1,9 +1,11 @@
 use std::ops::AddAssign;
 
 use ndarray::{Array1, ArrayView1, ArrayView2, ErrorKind, ScalarOperand, ShapeError, Zip};
-use num_traits::{Float, FromPrimitive};
 
-use crate::utils::{one_nan_to_num, win_plus_tie_matrix};
+use crate::Convergence;
+use crate::checks::{check_non_negative, check_tolerance};
+use crate::error::Error;
+use num_traits::{Float, FromPrimitive};
 
 /// Implements the Bradley–Terry model for pairwise comparisons.
 ///
@@ -14,6 +16,7 @@ use crate::utils::{one_nan_to_num, win_plus_tie_matrix};
 /// # Arguments
 ///
 /// * `matrix` - A 2D array representing the pairwise comparison matrix. `matrix[i][j]` is the number of times item `i` won against item `j`.
+/// * `smoothing` - The pseudo-count added to the wins and the comparisons of every item.
 /// * `tolerance` - The tolerance for checking convergence.
 /// * `limit` - The maximum number of iterations.
 ///
@@ -21,29 +24,40 @@ use crate::utils::{one_nan_to_num, win_plus_tie_matrix};
 ///
 /// A tuple containing:
 /// * A 1D array of scores for each item.
-/// * The number of iterations performed.
+/// * How the iterations stopped.
 ///
 /// # Errors
 ///
-/// Returns an error if the matrix is not square or if numeric conversion fails.
+/// Returns an error if the smoothing or the tolerance is invalid, the matrix is not square,
+/// or the scores do not fit in floating-point numbers.
 pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
     matrix: &ArrayView2<A>,
+    smoothing: A,
     tolerance: A,
     limit: usize,
-) -> Result<(Array1<A>, usize), ShapeError> {
+) -> Result<(Array1<A>, Convergence), Error> {
+    check_tolerance(tolerance)?;
+    check_non_negative("smoothing", smoothing)?;
+
     if !matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape));
+        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
     }
 
     let n = matrix.nrows();
-    let n_as_a = A::from(n).ok_or_else(|| ShapeError::from_kind(ErrorKind::IncompatibleShape))?;
+    let n_as_a = A::from(n).ok_or(Error::ScoreRange)?;
     let mut scores = Array1::ones(n);
 
     let mut converged = false;
     let mut iterations = 0;
 
     if matrix.is_empty() {
-        return Ok((scores, iterations));
+        return Ok((
+            scores,
+            Convergence {
+                iterations,
+                converged: true,
+            },
+        ));
     }
 
     let matrix_t = matrix.t();
@@ -57,6 +71,7 @@ pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
 
         scores_new.assign(&scores);
 
+        // Newman (2023), Eq. (12), one score at a time; smoothing as alpha in choix's mm_pairwise.
         for i in 0..n {
             let mut numerator = A::zero();
             let mut denominator = A::zero();
@@ -68,19 +83,24 @@ pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
                 denominator += matrix_t[[i, j]] / sum_scores;
             }
 
-            scores_new[i] = numerator / denominator;
+            scores_new[i] = (numerator + smoothing) / (denominator + smoothing);
         }
 
-        Zip::from(&mut logs)
-            .and(&scores_new)
-            .for_each(|l, &x| *l = x.ln());
-        let geometric_mean = (logs.sum() / n_as_a).exp();
+        if !scores_new.iter().all(|&x| x.is_finite() && x > A::zero()) {
+            return Err(Error::ScoreRange);
+        }
+
+        let mean = if smoothing > A::zero() {
+            scores_new.sum() / n_as_a
+        } else {
+            geometric_mean(&scores_new, &mut logs, n_as_a)
+        };
 
         Zip::from(&mut diff)
             .and(&mut scores_new)
             .and(&scores)
             .for_each(|d, new, &old| {
-                *new = one_nan_to_num(*new / geometric_mean, tolerance);
+                *new = *new / mean;
                 *d = *new - old;
             });
         converged = diff.dot(&diff).sqrt() < tolerance;
@@ -88,7 +108,25 @@ pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
         std::mem::swap(&mut scores, &mut scores_new);
     }
 
-    Ok((scores, iterations))
+    if smoothing > A::zero() {
+        let mean = geometric_mean(&scores, &mut logs, n_as_a);
+        scores.mapv_inplace(|x| x / mean);
+    }
+
+    Ok((
+        scores,
+        Convergence {
+            iterations,
+            converged,
+        },
+    ))
+}
+
+fn geometric_mean<A: Float>(scores: &Array1<A>, logs: &mut Array1<A>, n: A) -> A {
+    Zip::from(&mut *logs)
+        .and(scores)
+        .for_each(|l, &x| *l = x.ln());
+    (logs.sum() / n).exp()
 }
 
 /// Implements the Newman model for pairwise comparisons.
@@ -109,11 +147,12 @@ pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
 /// A tuple containing:
 /// * A 1D array of scores for each item.
 /// * The final value of the `v` parameter.
-/// * The number of iterations performed.
+/// * How the iterations stopped.
 ///
 /// # Errors
 ///
-/// Returns an error if input matrices have different shapes or are not square.
+/// Returns an error if the initial `v` or the tolerance is invalid, the matrices have different shapes,
+/// are not square, or the scores do not fit in floating-point numbers.
 #[allow(clippy::suboptimal_flops)]
 pub fn newman(
     win_matrix: &ArrayView2<f64>,
@@ -121,9 +160,12 @@ pub fn newman(
     v_init: f64,
     tolerance: f64,
     limit: usize,
-) -> Result<(Array1<f64>, f64, usize), ShapeError> {
+) -> Result<(Array1<f64>, f64, Convergence), Error> {
+    check_tolerance(tolerance)?;
+    check_non_negative("v_init", v_init)?;
+
     if win_matrix.shape() != tie_matrix.shape() || !win_matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape));
+        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
     }
 
     let n = win_matrix.nrows();
@@ -134,15 +176,20 @@ pub fn newman(
     let mut iterations = 0;
 
     if win_matrix.is_empty() && tie_matrix.is_empty() {
-        return Ok((scores, v, iterations));
+        return Ok((
+            scores,
+            v,
+            Convergence {
+                iterations,
+                converged: true,
+            },
+        ));
     }
 
-    let win_tie_half = win_plus_tie_matrix(win_matrix, tie_matrix, 1.0, 0.5, tolerance);
-    let win_tie_half_t = win_tie_half.t();
-    let win_tie_half_t = win_tie_half_t.as_standard_layout();
+    let win_tie_half = win_matrix + &(tie_matrix / 2.0);
 
-    let mut scores_new = Array1::<f64>::zeros(n);
-    let mut v_new = v;
+    let mut scores_old = Array1::<f64>::zeros(n);
+    let mut sqrt_scores = scores.mapv(f64::sqrt);
 
     let mut numerator_terms = vec![0.0; n];
     let mut denominator_terms = vec![0.0; n];
@@ -152,26 +199,57 @@ pub fn newman(
     while !converged && iterations < limit {
         iterations += 1;
 
-        v = one_nan_to_num(v_new, tolerance);
+        scores_old.assign(&scores);
 
-        let mut squared_difference = 0.0;
+        let loss_share = 1.0 / (1.0 + v);
+        let tie_share = 1.0 - loss_share;
+
+        // Newman (2023), Eq. (38), updating each score in turn as Section 6 recommends.
+        for i in 0..n {
+            let score_i = scores[i];
+            let sqrt_score_i = sqrt_scores[i];
+
+            for j in 0..n {
+                let score_j = scores[j];
+                let sqrt_scores_outer = sqrt_scores[j] * sqrt_score_i;
+                let sum_scores = score_j + score_i;
+                let common_denominator =
+                    loss_share * sum_scores + 2.0 * tie_share * sqrt_scores_outer;
+
+                numerator_terms[j] = win_tie_half[[i, j]]
+                    * (loss_share * score_j + tie_share * sqrt_scores_outer)
+                    / common_denominator;
+                denominator_terms[j] = win_tie_half[[j, i]]
+                    * (loss_share + tie_share * (sqrt_scores[j] / sqrt_score_i))
+                    / common_denominator;
+            }
+
+            scores[i] = ArrayView1::from(&numerator_terms).sum()
+                / ArrayView1::from(&denominator_terms).sum();
+
+            if !(scores[i].is_finite() && scores[i] > 0.0) {
+                return Err(Error::ScoreRange);
+            }
+
+            sqrt_scores[i] = scores[i].sqrt();
+        }
+
+        // Newman (2023), Section 2: the geometric mean of the scores is 1.
+        let geometric_mean = (scores.mapv(f64::ln).sum() / n as f64).exp();
+        scores /= geometric_mean;
+        sqrt_scores = scores.mapv(f64::sqrt);
+
+        // Newman (2023), Eq. (40), applied once per cycle on the updated scores.
         let mut v_numerator = 0.0;
         let mut v_denominator = 0.0;
 
         for i in 0..n {
-            let score_i = scores[i];
-
             for j in 0..n {
-                let score_j = scores[j];
-                let sqrt_scores_outer = (score_j * score_i).sqrt();
-                let sum_scores = score_j + score_i;
-                let common_denominator = sum_scores + 2.0 * v * sqrt_scores_outer;
+                let sqrt_scores_outer = sqrt_scores[i] * sqrt_scores[j];
+                let sum_scores = scores[i] + scores[j];
+                let common_denominator =
+                    loss_share * sum_scores + 2.0 * tie_share * sqrt_scores_outer;
 
-                numerator_terms[j] =
-                    win_tie_half[[i, j]] * (score_j + v * sqrt_scores_outer) / common_denominator;
-                denominator_terms[j] = win_tie_half_t[[i, j]]
-                    * (1.0 + v * (score_j / score_i).sqrt())
-                    / common_denominator;
                 v_numerator_terms[j] = tie_matrix[[i, j]] * sum_scores / common_denominator;
                 v_denominator_terms[j] =
                     win_matrix[[i, j]] * sqrt_scores_outer / common_denominator;
@@ -179,28 +257,24 @@ pub fn newman(
 
             v_numerator += ArrayView1::from(&v_numerator_terms).sum();
             v_denominator += ArrayView1::from(&v_denominator_terms).sum();
-
-            scores_new[i] = one_nan_to_num(
-                ArrayView1::from(&numerator_terms).sum()
-                    / ArrayView1::from(&denominator_terms).sum(),
-                tolerance,
-            );
-
-            let difference = scores_new[i] - score_i;
-            squared_difference += difference * difference;
         }
 
-        v_new = (v_numerator / 2.0) / (v_denominator * 2.0);
-        converged = squared_difference.sqrt() < tolerance;
+        v = (v_numerator / 2.0) / (v_denominator * 2.0);
 
-        std::mem::swap(&mut scores, &mut scores_new);
+        let max_difference = Zip::from(&scores)
+            .and(&scores_old)
+            .fold(0.0_f64, |max, &new, &old| max.max((new - old).abs()));
+        converged = max_difference < tolerance;
     }
 
-    if v_new.is_finite() {
-        v = v_new;
-    }
-
-    Ok((scores, v, iterations))
+    Ok((
+        scores,
+        v,
+        Convergence {
+            iterations,
+            converged,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -209,7 +283,7 @@ mod tests {
     use ndarray::{ArrayView1, array};
 
     use crate::utils;
-    use crate::utils::{matrices, win_plus_tie_matrix};
+    use crate::utils::{matrices, weighted_matrix};
 
     use super::{bradley_terry, newman};
 
@@ -225,8 +299,7 @@ mod tests {
         let (win_matrix, tie_matrix) =
             matrices(&xs, &ys, &winners, &weights, utils::fixtures::TOTAL).unwrap();
 
-        let matrix =
-            win_plus_tie_matrix(&win_matrix.view(), &tie_matrix.view(), 1.0, 0.5, tolerance);
+        let matrix = weighted_matrix(&win_matrix.view(), &tie_matrix.view(), 1.0, 0.5);
 
         let expected = array![
             0.050799672530389396,
@@ -236,10 +309,11 @@ mod tests {
             0.34947527489923,
         ];
 
-        let (actual, iterations) = bradley_terry(&matrix.view(), tolerance, 100).unwrap();
+        let (actual, convergence) = bradley_terry(&matrix.view(), 0.0, tolerance, 100).unwrap();
 
         assert_eq!(actual.len(), matrix.shape()[0]);
-        assert_ne!(iterations, 0);
+        assert!(convergence.converged);
+        assert_ne!(convergence.iterations, 0);
 
         let actual_normalized = actual.clone() / actual.sum();
 
@@ -260,29 +334,30 @@ mod tests {
         let (win_matrix, tie_matrix) =
             matrices(&xs, &ys, &winners, &weights, utils::fixtures::TOTAL).unwrap();
 
-        let expected_v = 3.4609664512240546;
+        let expected_v = 3.460999114061236;
         let v_init = 0.5;
 
         let expected = array![
-            0.01797396524323986,
-            0.48024292914742794,
-            0.4814219179584765,
-            12.805581189559241,
-            13.036548812823787,
+            0.019337335059137654,
+            0.5166781281626425,
+            0.5179465950111889,
+            13.777405175124848,
+            14.025904810659737,
         ];
 
-        let (actual, v, iterations) = newman(
+        let (actual, v, convergence) = newman(
             &win_matrix.view(),
             &tie_matrix.view(),
             v_init,
             tolerance,
-            100,
+            1000,
         )
         .unwrap();
 
         assert_eq!(actual.len(), win_matrix.shape()[0]);
         assert_eq!(actual.len(), tie_matrix.shape()[0]);
-        assert_ne!(iterations, 0);
+        assert!(convergence.converged);
+        assert_ne!(convergence.iterations, 0);
 
         for (left, right) in actual.iter().zip(expected.iter()) {
             assert_abs_diff_eq!(left, right, epsilon = tolerance * 1e1);

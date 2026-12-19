@@ -5,7 +5,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 import numpy.typing as npt
 
-from . import LengthMismatchError, Winner
+from . import LengthMismatchError, ScoreRangeError, WeightError, Winner
+
+SCORES_OUT_OF_RANGE = "the scores do not fit in floating-point numbers; use bradley_terry with smoothing > 0"
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sized
@@ -15,10 +17,14 @@ def pairwise_scores(scores: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]
     if not scores.size:
         return np.zeros((0, 0))
 
-    pairwise: npt.NDArray[np.float64] = np.nan_to_num(
-        scores[:, np.newaxis] / (scores + scores[:, np.newaxis]),
-        copy=False,
-    ).astype(np.float64, copy=False)
+    if not (np.isfinite(scores).all() and (scores > 0).all()):
+        msg = "scores must be finite and positive"
+        raise ValueError(msg)
+
+    x = scores[:, np.newaxis].astype(np.float64)
+    y = scores[np.newaxis, :].astype(np.float64)
+    m = np.maximum(x, y)
+    pairwise: npt.NDArray[np.float64] = (x / m) / ((x / m) + (y / m))
 
     return pairwise
 
@@ -64,136 +70,215 @@ def matrices(
     return win_matrix, tie_matrix
 
 
-def counting(
-    xs: Collection[int],
-    ys: Collection[int],
-    winners: Collection[Winner],
-    weights: Collection[float],
+def compared(
+    xs: npt.NDArray[np.uintp],
+    ys: npt.NDArray[np.uintp],
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
     total: int,
     win_weight: float,
     tie_weight: float,
-) -> npt.NDArray[np.float64]:
-    _check_lengths(xs, ys, winners, weights)
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    win_matrix, tie_matrix = matrices(xs, ys, winners, weights, total)
 
-    if len(xs) == 0:
-        return np.zeros(total)
+    np.fill_diagonal(win_matrix, val=0.0)
+    np.fill_diagonal(tie_matrix, val=0.0)
 
-    xs_array = np.asarray(xs, dtype=np.intp)
-    ys_array = np.asarray(ys, dtype=np.intp)
-    winners_array = np.asarray(winners)
-    weights_array = np.asarray(weights, dtype=np.float64)
+    with np.errstate(over="ignore", invalid="ignore"):
+        win_matrix = win_weight * win_matrix
+        tie_matrix = tie_weight * tie_matrix
 
-    y_wins = winners_array == Winner.Y
-    draws = winners_array == Winner.Draw
+        edges = (win_matrix > 0) | (tie_matrix > 0)
+        present: npt.NDArray[np.bool_] = np.any(edges, axis=0) | np.any(edges, axis=1)
 
-    scores = np.zeros(total)
+        win_matrix = win_matrix[np.ix_(present, present)]
+        tie_matrix = tie_matrix[np.ix_(present, present)]
+        matrix = win_matrix + tie_matrix
+        finite = np.isfinite(matrix.sum(axis=0)).all() and np.isfinite(matrix.sum(axis=1)).all()
 
-    with np.errstate(all="ignore"):
-        points = weights_array * np.where(draws, tie_weight, win_weight)
-        mask = np.column_stack((np.ones_like(draws), draws))
-        indices = np.column_stack((np.where(y_wins, ys_array, xs_array), ys_array))[mask]
-        np.add.at(scores, indices, np.column_stack((points, points))[mask])
+    if not finite:
+        msg = "weights overflow when summed"
+        raise WeightError(msg)
 
-    return np.nan_to_num(scores, copy=False)
+    return win_matrix, tie_matrix, present
+
+
+def separation(matrix: npt.NDArray[np.floating]) -> list[list[int]]:
+    n = len(matrix)
+    # Warshall (1962), A Theorem on Boolean Matrices: reach[i, j] when j can be reached from i.
+    reach = np.eye(n, dtype=np.bool_) | (matrix > 0)
+
+    for k in range(n):
+        reach |= reach[:, [k]] & reach[[k], :]
+
+    leaders = [int(np.argmax(reach[i] & reach[:, i])) for i in range(n)]
+    heads = [i for i in range(n) if leaders[i] == i]
+    order = sorted(heads, key=lambda head: (-int(reach[head, heads].sum()), head))
+
+    return [[i for i in range(n) if leaders[i] == head] for head in order]
+
+
+def counting(matrix: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]:
+    scores: npt.NDArray[np.float64] = matrix.sum(axis=1).astype(np.float64, copy=False)
+    return scores
+
+
+def average_win_rate(matrix: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]:
+    # LMSYS Chatbot Arena notebook: the mean of the win fractions against every opponent met.
+    totals = matrix + matrix.T
+    played = totals > 0
+    rates = np.divide(matrix, totals, out=np.zeros_like(matrix, dtype=np.float64), where=played)
+    opponents = played.sum(axis=1)
+    scores: npt.NDArray[np.float64] = np.zeros(len(matrix))
+
+    np.divide(rates.sum(axis=1), opponents, out=scores, where=opponents > 0)
+
+    return scores
 
 
 def bradley_terry(
     matrix: npt.NDArray[np.floating],
-    tolerance: float = 1e-6,
-    limit: int = 100,
-) -> tuple[npt.NDArray[np.float64], int]:
+    smoothing: float,
+    tolerance: float,
+    limit: int,
+) -> tuple[npt.NDArray[np.float64], int, bool]:
     scores = np.ones(matrix.shape[0])
 
     converged, iterations = False, 0
 
     if not matrix.size:
-        return scores, iterations
+        return scores, iterations, True
 
     scores_new = scores.copy()
 
-    while not converged and iterations < limit:
-        iterations += 1
+    with np.errstate(all="ignore"):
+        while not converged and iterations < limit:
+            iterations += 1
 
-        with np.errstate(all="ignore"):
+            # Newman (2023), Eq. (12), one score at a time; smoothing as alpha in choix's mm_pairwise.
             for i in range(matrix.shape[0]):
                 sums = scores_new[i] + scores_new
 
                 numerator = np.sum(matrix[i] * scores_new / sums)
                 denominator = np.sum(matrix[:, i] / sums)
 
-                scores_new[i] = numerator / denominator
+                scores_new[i] = (numerator + smoothing) / (denominator + smoothing)
 
-            geometric_mean = np.exp(np.mean(np.log(scores_new)))
+            if not (np.isfinite(scores_new).all() and (scores_new > 0).all()):
+                raise ScoreRangeError(SCORES_OUT_OF_RANGE)
 
-            scores_new /= geometric_mean
+            scores_new /= np.mean(scores_new) if smoothing > 0 else np.exp(np.mean(np.log(scores_new)))
 
-        scores_new[:] = np.nan_to_num(scores_new, nan=tolerance, copy=False)
-
-        with np.errstate(all="ignore"):
             converged = bool(np.linalg.norm(scores_new - scores) < tolerance)
 
-        scores[:] = scores_new
+            scores[:] = scores_new
 
-    return scores, iterations
+    if smoothing > 0:
+        scores /= np.exp(np.mean(np.log(scores)))
+
+    return scores, iterations, converged
 
 
 def newman(
     win_matrix: npt.NDArray[np.floating],
     tie_matrix: npt.NDArray[np.floating],
-    v: float = 0.5,
-    tolerance: float = 1e-6,
-    limit: int = 100,
-) -> tuple[npt.NDArray[np.float64], float, int]:
-    with np.errstate(all="ignore"):
-        win_tie_half = np.nan_to_num(win_matrix + tie_matrix / 2, nan=tolerance, copy=False)
+    v: float,
+    tolerance: float,
+    limit: int,
+) -> tuple[npt.NDArray[np.float64], float, int, bool]:
+    win_tie_half = win_matrix + tie_matrix / 2
 
     scores = np.ones(win_matrix.shape[0])
 
     converged, iterations = False, 0
 
     if not win_matrix.size and not tie_matrix.size:
-        return scores, v, iterations
+        return scores, v, iterations, True
 
-    scores_new = scores.copy()
-    v_new = v
+    with np.errstate(all="ignore"):
+        while not converged and iterations < limit:
+            iterations += 1
 
-    while not converged and iterations < limit:
-        iterations += 1
+            scores_old = scores.copy()
 
-        v = np.nan_to_num(v_new, nan=tolerance)
+            loss_share = 1 / (1 + v)
+            tie_share = 1 - loss_share
 
-        broadcast_scores_t = scores[:, None].T
+            # Newman (2023), Eq. (38), updating each score in turn as Section 6 recommends.
+            for i in range(scores.size):
+                sqrt_scores = np.sqrt(scores)
+                sqrt_scores_outer = sqrt_scores * sqrt_scores[i]
+                sum_scores = scores + scores[i]
+                common_denominator = loss_share * sum_scores + 2 * tie_share * sqrt_scores_outer
 
-        with np.errstate(all="ignore"):
-            sqrt_scores_outer = np.sqrt(np.outer(scores, scores))
+                score_numerator = np.sum(
+                    win_tie_half[i] * (loss_share * scores + tie_share * sqrt_scores_outer) / common_denominator,
+                )
+                score_denominator = np.sum(
+                    win_tie_half[:, i] * (loss_share + tie_share * (sqrt_scores / sqrt_scores[i])) / common_denominator,
+                )
+                scores[i] = score_numerator / score_denominator
+
+                if not (np.isfinite(scores[i]) and scores[i] > 0):
+                    raise ScoreRangeError(SCORES_OUT_OF_RANGE)
+
+            # Newman (2023), Section 2: the geometric mean of the scores is 1.
+            scores /= np.exp(np.mean(np.log(scores)))
+
+            # Newman (2023), Eq. (40), applied once per cycle on the updated scores.
+            sqrt_scores = np.sqrt(scores)
+            sqrt_scores_outer = np.outer(sqrt_scores, sqrt_scores)
             sum_scores = np.add.outer(scores, scores)
-            sqrt_div_scores_outer_t = np.sqrt(np.divide.outer(scores, scores)).T
-            common_denominator = sum_scores + 2 * v * sqrt_scores_outer
+            common_denominator = loss_share * sum_scores + 2 * tie_share * sqrt_scores_outer
 
-        with np.errstate(all="ignore"):
-            scores_numerator = np.sum(
-                win_tie_half * (broadcast_scores_t + v * sqrt_scores_outer) / common_denominator,
-                axis=1,
-            )
-            scores_denominator = np.sum(
-                win_tie_half.T * (1 + v * sqrt_div_scores_outer_t) / common_denominator,
-                axis=1,
-            )
-            scores_new[:] = np.nan_to_num(scores_numerator / scores_denominator, nan=tolerance, copy=False)
-
-        with np.errstate(all="ignore"):
             v_numerator = np.sum(tie_matrix * sum_scores / common_denominator) / 2
             v_denominator = np.sum(win_matrix * sqrt_scores_outer / common_denominator) * 2
-            v_new = v_numerator / v_denominator
+            v = float(v_numerator / v_denominator)
 
-            converged = bool(np.linalg.norm(scores_new - scores) < tolerance)
+            converged = bool(np.max(np.abs(scores - scores_old)) < tolerance)
 
-        scores[:] = scores_new
+    return scores, v, iterations, converged
 
-    if np.isfinite(v_new):
-        v = v_new
 
-    return scores, v, iterations
+def _check_elo(
+    weights: npt.NDArray[np.float64],
+    initial: float,
+    base: float,
+    scale: float,
+    k: float,
+    win_weight: float,
+    tie_weight: float,
+) -> None:
+    for name, value in (("initial", initial), ("k", k)):
+        if not np.isfinite(value):
+            msg = f"{name} must be finite"
+            raise ValueError(msg)
+
+    for name, value in (("win_weight", win_weight), ("tie_weight", tie_weight)):
+        if not (np.isfinite(value) and value >= 0):
+            msg = f"{name} must be finite and non-negative"
+            raise ValueError(msg)
+
+    if not (np.isfinite(base) and base > 0):
+        msg = "base must be finite and positive"
+        raise ValueError(msg)
+
+    if not (np.isfinite(scale) and scale != 0):
+        msg = "scale must be finite and non-zero"
+        raise ValueError(msg)
+
+    points = max(abs(win_weight), abs(tie_weight)) + 1.0
+    bound = 0.0
+
+    with np.errstate(over="ignore"):
+        for weight in weights:
+            bound += weight * points
+
+        fits = np.isfinite(bound) and np.isfinite(abs(initial) + abs(k) * bound)
+
+    if not fits:
+        msg = "weights overflow when summed"
+        raise WeightError(msg)
 
 
 def elo(
@@ -202,29 +287,30 @@ def elo(
     winners: Collection[Winner],
     weights: Collection[float],
     total: int,
-    initial: float = 1000.0,
-    base: float = 10.0,
-    scale: float = 400.0,
-    k: float = 30.0,
-    win_weight: float = 1.0,
-    tie_weight: float = 0.5,
+    initial: float,
+    base: float,
+    scale: float,
+    k: float,
+    win_weight: float,
+    tie_weight: float,
 ) -> npt.NDArray[np.float64]:
     _check_lengths(xs, ys, winners, weights)
+    weights = np.asarray(weights, dtype=np.float64)
+    _check_elo(weights, initial, base, scale, k, win_weight, tie_weight)
 
     if len(xs) == 0:
         return np.ones(total) * initial
 
     scores = np.ones(total) * initial
 
-    with np.errstate(all="ignore"):
+    with np.errstate(over="ignore"):
         for x, y, w, weight in zip(xs, ys, winners, weights, strict=True):
-            q_x = np.nan_to_num(np.power(base, scores[x] / scale))
-            q_y = np.nan_to_num(np.power(base, scores[y] / scale))
+            if x == y:
+                continue
 
-            q = np.nan_to_num(q_x + q_y)
-
-            expected_x = np.nan_to_num(q_x / q)
-            expected_y = np.nan_to_num(q_y / q)
+            # Elo (1978): logistic expected score; the rating moves by k times actual minus expected.
+            expected_x = 1.0 / (1.0 + np.power(base, (scores[y] - scores[x]) / scale))
+            expected_y = 1.0 / (1.0 + np.power(base, (scores[x] - scores[y]) / scale))
 
             scored_x, scored_y = 0.0, 0.0
 
@@ -238,16 +324,18 @@ def elo(
             scores[x] += k * (scored_x - weight * expected_x)
             scores[y] += k * (scored_y - weight * expected_y)
 
-    return np.nan_to_num(scores, copy=False)
+    return scores
 
 
-def eigen(
+def power_method(
     matrix: npt.NDArray[np.floating],
-    tolerance: float = 1e-6,
-    limit: int = 100,
-) -> tuple[npt.NDArray[np.float64], int]:
+    tolerance: float,
+    limit: int,
+    *,
+    shift: bool,
+) -> tuple[npt.NDArray[np.float64], int, bool]:
     if not matrix.size:
-        return np.zeros(0), 0
+        return np.zeros(0), 0, True
 
     n = matrix.shape[0]
 
@@ -259,19 +347,27 @@ def eigen(
     while not converged and iterations < limit:
         iterations += 1
 
-        scores_new[:] = matrix.T @ scores
+        scores_new[:] = matrix @ scores
 
-        with np.errstate(all="ignore"):
-            scores_new /= np.linalg.norm(scores_new) or 1
+        if shift:
+            scores_new += scores
+        scores_new /= np.linalg.norm(scores_new) or 1
 
-        scores_new[:] = np.nan_to_num(scores_new, nan=tolerance, copy=False)
-
-        with np.errstate(all="ignore"):
-            converged = bool(np.linalg.norm(scores_new - scores) < tolerance)
+        converged = bool(np.linalg.norm(scores_new - scores) < tolerance)
 
         scores[:] = scores_new
 
-    return scores.astype(np.float64, copy=False), iterations
+    return scores.astype(np.float64, copy=False), iterations, converged
+
+
+def eigen(
+    matrix: npt.NDArray[np.floating],
+    tolerance: float,
+    limit: int,
+) -> tuple[npt.NDArray[np.float64], int, bool]:
+    # Bonacich (1987): the scores are the leading eigenvector of the matrix of wins.
+    # Meyer (2000), Section 8.3: A + I is primitive when A is irreducible, so the power method converges.
+    return power_method(matrix, tolerance, limit, shift=True)
 
 
 def pagerank_matrix(
@@ -283,14 +379,13 @@ def pagerank_matrix(
 
     p = 1 / int(matrix.shape[0])
 
-    _matrix = matrix.astype(np.float64, copy=False).T
+    _matrix = matrix.astype(np.float64).T
 
-    with np.errstate(all="ignore"):
-        _matrix[_matrix.sum(axis=1) == 0] = p
-        _matrix /= _matrix.sum(axis=1).reshape(-1, 1)
-        _matrix = np.nan_to_num(_matrix, copy=False)
+    # Brin and Page (1998), Section 2.1.1; dangling elements spread evenly, Langville and Meyer (2006), Section 4.5.
+    _matrix[_matrix.sum(axis=1) == 0] = p
+    _matrix /= _matrix.sum(axis=1).reshape(-1, 1)
 
-    return (damping * _matrix + (1 - damping) * p).astype(np.float64, copy=False)
+    return (damping * _matrix + (1 - damping) * p).T
 
 
 def pagerank(
@@ -298,11 +393,11 @@ def pagerank(
     damping: float,
     tolerance: float,
     limit: int,
-) -> tuple[npt.NDArray[np.float64], int]:
+) -> tuple[npt.NDArray[np.float64], int, bool]:
     _matrix = pagerank_matrix(matrix, damping)
 
-    scores, iterations = eigen(_matrix, tolerance=tolerance, limit=limit)
-    with np.errstate(all="ignore"):
-        scores /= scores.sum()
+    # Langville and Meyer (2006), Section 4.5: the Google matrix is primitive when damping < 1.
+    scores, iterations, converged = power_method(_matrix, tolerance, limit, shift=False)
+    scores /= scores.sum()
 
-    return scores, iterations
+    return scores, iterations, converged

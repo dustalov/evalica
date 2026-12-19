@@ -4,9 +4,13 @@ use ndarray::linalg::general_mat_vec_mul;
 use ndarray::{Array1, Array2, ArrayView2, Axis, ErrorKind, ScalarOperand, ShapeError, Zip};
 use num_traits::Float;
 
-use crate::utils::one_nan_to_num;
+use crate::Convergence;
+use crate::checks::{check_damping, check_tolerance};
+use crate::error::Error;
 
-/// Calculates the eigenvector of a matrix.
+/// Calculates the principal eigenvector of a matrix by power iteration of `matrix @ scores`.
+///
+/// An item is strong if it wins against strong items, so `matrix[[i, j]]` must be the wins of `i` over `j`.
 ///
 /// # Arguments
 ///
@@ -18,29 +22,46 @@ use crate::utils::one_nan_to_num;
 ///
 /// A tuple containing:
 /// * A 1D array of scores for each item.
-/// * The number of iterations performed.
+/// * How the iterations stopped.
 ///
 /// # Errors
 ///
-/// Returns an error if the matrix is not square or if numeric conversion fails.
+/// Returns an error if the tolerance is invalid or the matrix is not square.
 pub fn eigen<A: Float + ScalarOperand + DivAssign>(
     matrix: &ArrayView2<A>,
     tolerance: A,
     limit: usize,
-) -> Result<(Array1<A>, usize), ShapeError> {
+) -> Result<(Array1<A>, Convergence), Error> {
+    // Bonacich (1987): the scores are the leading eigenvector of the matrix of wins.
+    // Meyer (2000), Section 8.3: A + I is primitive when A is irreducible, so the power method converges.
+    power_method(matrix, tolerance, limit, true)
+}
+
+fn power_method<A: Float + ScalarOperand + DivAssign>(
+    matrix: &ArrayView2<A>,
+    tolerance: A,
+    limit: usize,
+    shift: bool,
+) -> Result<(Array1<A>, Convergence), Error> {
+    check_tolerance(tolerance)?;
+
     if !matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape));
+        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
     }
 
     let n = matrix.shape()[0];
 
     if n == 0 {
-        return Ok((Array1::zeros(0), 0));
+        return Ok((
+            Array1::zeros(0),
+            Convergence {
+                iterations: 0,
+                converged: true,
+            },
+        ));
     }
 
-    let n_as_a = A::from(n).ok_or_else(|| ShapeError::from_kind(ErrorKind::IncompatibleShape))?;
-    let matrix_t = matrix.t();
-    let matrix_t = matrix_t.as_standard_layout();
+    let n_as_a = A::from(n).ok_or(Error::ScoreRange)?;
 
     let mut scores = Array1::from_elem(n, A::one() / n_as_a);
     let mut scores_new = Array1::zeros(n);
@@ -52,7 +73,13 @@ pub fn eigen<A: Float + ScalarOperand + DivAssign>(
     while !converged && iterations < limit {
         iterations += 1;
 
-        general_mat_vec_mul(A::one(), &matrix_t, &scores, A::zero(), &mut scores_new);
+        general_mat_vec_mul(A::one(), matrix, &scores, A::zero(), &mut scores_new);
+
+        if shift {
+            Zip::from(&mut scores_new)
+                .and(&scores)
+                .for_each(|new, &old| *new = *new + old);
+        }
 
         let norm = scores_new.dot(&scores_new).sqrt();
 
@@ -63,16 +90,19 @@ pub fn eigen<A: Float + ScalarOperand + DivAssign>(
         Zip::from(&mut diff)
             .and(&mut scores_new)
             .and(&scores)
-            .for_each(|d, new, &old| {
-                *new = one_nan_to_num(*new, tolerance);
-                *d = *new - old;
-            });
+            .for_each(|d, &mut new, &old| *d = new - old);
         converged = diff.dot(&diff).sqrt() < tolerance;
 
         std::mem::swap(&mut scores, &mut scores_new);
     }
 
-    Ok((scores, iterations))
+    Ok((
+        scores,
+        Convergence {
+            iterations,
+            converged,
+        },
+    ))
 }
 
 fn pagerank_matrix(matrix: &ArrayView2<f64>, damping: f64) -> Array2<f64> {
@@ -82,6 +112,7 @@ fn pagerank_matrix(matrix: &ArrayView2<f64>, damping: f64) -> Array2<f64> {
 
     let p = 1.0 / matrix.shape()[0] as f64;
 
+    // Brin and Page (1998), Section 2.1.1; dangling elements spread evenly, Langville and Meyer (2006), Section 4.5.
     let sums = matrix.sum_axis(Axis(0));
     let mut matrix = matrix.to_owned();
 
@@ -93,8 +124,7 @@ fn pagerank_matrix(matrix: &ArrayView2<f64>, damping: f64) -> Array2<f64> {
 
     matrix *= damping;
     matrix += (1.0 - damping) * p;
-    // Transposed so that eigen's matrix.t() is contiguous.
-    matrix.reversed_axes()
+    matrix
 }
 
 /// Implements the `PageRank` algorithm.
@@ -112,28 +142,32 @@ fn pagerank_matrix(matrix: &ArrayView2<f64>, damping: f64) -> Array2<f64> {
 ///
 /// A tuple containing:
 /// * A 1D array of scores for each item.
-/// * The number of iterations performed.
+/// * How the iterations stopped.
 ///
 /// # Errors
 ///
-/// Returns an error if the input matrix is not square.
+/// Returns an error if the damping factor or the tolerance is invalid, or the input matrix is not square.
 pub fn pagerank(
     matrix: &ArrayView2<f64>,
     damping: f64,
     tolerance: f64,
     limit: usize,
-) -> Result<(Array1<f64>, usize), ShapeError> {
+) -> Result<(Array1<f64>, Convergence), Error> {
+    check_damping(damping)?;
+    check_tolerance(tolerance)?;
+
     if !matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape));
+        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
     }
 
     let pagerank_matrix = pagerank_matrix(matrix, damping);
 
-    let result = eigen(&pagerank_matrix.view(), tolerance, limit);
+    // Langville and Meyer (2006), Section 4.5: the Google matrix is primitive when damping < 1.
+    let result = power_method(&pagerank_matrix.view(), tolerance, limit, false);
 
-    result.map(|(mut scores, iterations)| {
+    result.map(|(mut scores, convergence)| {
         scores /= scores.sum();
-        (scores, iterations)
+        (scores, convergence)
     })
 }
 
@@ -143,7 +177,7 @@ mod tests {
     use ndarray::{ArrayView1, array};
 
     use crate::utils;
-    use crate::utils::{matrices, win_plus_tie_matrix};
+    use crate::utils::{matrices, weighted_matrix};
 
     use super::*;
 
@@ -159,21 +193,21 @@ mod tests {
         let (win_matrix, tie_matrix) =
             matrices(&xs, &ys, &winners, &weights, utils::fixtures::TOTAL).unwrap();
 
-        let matrix =
-            win_plus_tie_matrix(&win_matrix.view(), &tie_matrix.view(), 1.0, 0.5, tolerance);
+        let matrix = weighted_matrix(&win_matrix.view(), &tie_matrix.view(), 1.0, 0.5);
 
         let expected = array![
-            0.6955953825629276,
-            0.4177536241125358,
-            0.4195816294550065,
-            0.2806190746997716,
-            0.2946746755941242,
+            0.22660407004949282,
+            0.3454753633031655,
+            0.3460059349519019,
+            0.5935980672506849,
+            0.5976776692514637,
         ];
 
-        let (actual, iterations) = eigen(&matrix.view(), tolerance, 100).unwrap();
+        let (actual, convergence) = eigen(&matrix.view(), tolerance, 100).unwrap();
 
         assert_eq!(actual.len(), matrix.shape()[0]);
-        assert!(iterations > 0);
+        assert!(convergence.converged);
+        assert!(convergence.iterations > 0);
 
         for (left, right) in actual.iter().zip(expected.iter()) {
             assert_relative_eq!(left, right, epsilon = tolerance);
@@ -192,8 +226,7 @@ mod tests {
         let (win_matrix, tie_matrix) =
             matrices(&xs, &ys, &winners, &weights, utils::fixtures::TOTAL).unwrap();
 
-        let matrix =
-            win_plus_tie_matrix(&win_matrix.view(), &tie_matrix.view(), 1.0, 0.5, tolerance);
+        let matrix = weighted_matrix(&win_matrix.view(), &tie_matrix.view(), 1.0, 0.5);
 
         let expected = array![
             0.13280040999661397,
@@ -203,9 +236,10 @@ mod tests {
             0.2727975194456537,
         ];
 
-        let (actual, iterations) = pagerank(&matrix.view(), 0.85, tolerance, 100).unwrap();
+        let (actual, convergence) = pagerank(&matrix.view(), 0.85, tolerance, 100).unwrap();
 
-        assert!(iterations > 0);
+        assert!(convergence.converged);
+        assert!(convergence.iterations > 0);
 
         for (left, right) in actual.iter().zip(expected.iter()) {
             assert_relative_eq!(left, right, epsilon = tolerance);

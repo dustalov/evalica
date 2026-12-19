@@ -7,7 +7,7 @@ import numbers
 import os
 import sys
 import warnings
-from collections.abc import Collection, Hashable, Iterable
+from collections.abc import Callable, Collection, Hashable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from itertools import chain
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_check
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from scipy.stats import bootstrap as scipy_bootstrap
+from scipy.special import ndtr, ndtri
 
 __version__ = "0.5.0"
 """The version of Evalica."""
@@ -39,6 +39,18 @@ class LengthMismatchError(ValueError):
     """The dataset dimensions mismatched."""
 
 
+class WeightError(ValueError):
+    """The weights are negative, not finite, or overflow when summed."""
+
+
+class ScoresUndefinedError(ValueError):
+    """The scores do not exist for the given comparisons."""
+
+
+class ScoreRangeError(ScoresUndefinedError):
+    """The scores do not fit in floating-point numbers."""
+
+
 class SolverError(RuntimeError):
     """The requested solver is not available."""
 
@@ -51,6 +63,29 @@ class SolverError(RuntimeError):
 
         """
         super().__init__(f"The '{solver}' solver is not available")
+
+
+class SeparationError(ScoresUndefinedError):
+    """
+    The scores do not exist because the elements split into groups that never lose to later groups.
+
+    Attributes:
+        groups: The groups of elements, each never losing to the groups after it.
+
+    """
+
+    def __init__(self, groups: Sequence[Collection[Hashable]], hint: str) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            groups: The groups of elements, each never losing to the groups after it.
+            hint: The suggested remedy.
+
+        """
+        self.groups = [pd.Index(list(group)) for group in groups]
+        listing = " > ".join(str(group.tolist()) for group in self.groups)
+        super().__init__(f"the scores do not exist because each group never lost to a later one: {listing}; {hint}")
 
 
 class InsufficientRatingsError(ValueError):
@@ -109,6 +144,26 @@ class UnknownWinnerError(ValueError):
 
 class RustExtensionWarning(RuntimeWarning):
     """The Rust extension could not be imported."""
+
+
+class ConvergenceWarning(RuntimeWarning):
+    """An iterative method stopped at its iteration limit before converging."""
+
+    def __init__(self, method: str, limit: int) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            method: The method name.
+            limit: The maximum number of iterations.
+
+        """
+        super().__init__(f"{method} did not converge in {limit} iterations; increase limit")
+
+
+def _warn_unless_converged(method: str, limit: int, *, converged: bool) -> None:
+    if not converged:
+        warnings.warn(ConvergenceWarning(method, limit), stacklevel=3)
 
 
 try:
@@ -238,7 +293,9 @@ from ._alpha import (  # noqa: E402
     _as_unit_matrix,
     _custom_distance,
 )
+from ._pairwise import average_win_rate as average_win_rate_naive  # noqa: E402
 from ._pairwise import bradley_terry as bradley_terry_naive  # noqa: E402
+from ._pairwise import compared as compared_naive  # noqa: E402
 from ._pairwise import counting as counting_naive  # noqa: E402
 from ._pairwise import eigen as eigen_naive  # noqa: E402
 from ._pairwise import elo as elo_naive  # noqa: E402
@@ -246,6 +303,7 @@ from ._pairwise import matrices as matrices_naive  # noqa: E402
 from ._pairwise import newman as newman_naive  # noqa: E402
 from ._pairwise import pagerank as pagerank_naive  # noqa: E402
 from ._pairwise import pairwise_scores as pairwise_scores_naive  # noqa: E402
+from ._pairwise import separation as separation_naive  # noqa: E402
 
 WINNERS = list(Winner)
 """Known values of Winner."""
@@ -254,18 +312,17 @@ T = TypeVar("T", bound=Hashable)
 T_contra = TypeVar("T_contra", bound=Hashable, contravariant=True)
 
 
-def _check_finite(**values: float) -> None:
-    for name, value in values.items():
-        if not math.isfinite(value):
-            msg = f"{name} must be finite"
-            raise ValueError(msg)
-
-
 def _check_non_negative(**values: float) -> None:
     for name, value in values.items():
-        if value < 0:
-            msg = f"{name} must be non-negative"
+        if not (math.isfinite(value) and value >= 0):
+            msg = f"{name} must be finite and non-negative"
             raise ValueError(msg)
+
+
+def _check_tolerance(tolerance: float) -> None:
+    if not (math.isfinite(tolerance) and tolerance > 0):
+        msg = "tolerance must be finite and positive"
+        raise ValueError(msg)
 
 
 def _check_limit(limit: int) -> None:
@@ -284,9 +341,9 @@ def _wrap_weights(weights: Collection[float] | npt.NDArray[np.float64] | None, n
         msg = "weights must be one-dimensional"
         raise ValueError(msg)
 
-    if not np.isfinite(array).all():
-        msg = "weights must be finite"
-        raise ValueError(msg)
+    if not (np.isfinite(array).all() and (array >= 0).all()):
+        msg = "weights must be finite and non-negative"
+        raise WeightError(msg)
 
     return array
 
@@ -311,27 +368,23 @@ def _wrap_indices(indices: Collection[int], total: int) -> npt.NDArray[np.uintp]
         indexed: npt.NDArray[np.uintp] = _brzo.indices(indices, total)
         return indexed
 
-    array = np.asarray(indices if isinstance(indices, np.ndarray) else list(indices))
+    items = indices if isinstance(indices, np.ndarray) else list(indices)
+    array = np.asarray(items)
+
+    if array.size and array.dtype.kind not in "biu":
+        for item in array.tolist() if isinstance(items, np.ndarray) else items:
+            if not isinstance(item, numbers.Integral):
+                msg = "indices must be integers"
+                raise TypeError(msg)
+
+            if not 0 <= int(item) <= np.iinfo(np.uintp).max:
+                break
 
     if array.ndim != 1 or (array.size and (array.dtype.kind not in "biu" or array.min() < 0 or array.max() >= total)):
         msg = "index out of range"
         raise IndexError(msg)
 
     return array.astype(np.uintp, copy=False)
-
-
-def _make_matrix(
-    win_matrix: npt.NDArray[np.float64],
-    tie_matrix: npt.NDArray[np.float64],
-    win_weight: float = 1.0,
-    tie_weight: float = 0.5,
-    nan: float = 0.0,
-) -> npt.NDArray[np.float64]:
-    with np.errstate(all="ignore"):
-        return np.nan_to_num(
-            win_weight * np.nan_to_num(win_matrix, nan=nan) + tie_weight * np.nan_to_num(tie_matrix, nan=nan),
-            nan=nan,
-        )
 
 
 def indexing(
@@ -394,6 +447,62 @@ def _prepare(
     xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
 
     return xs_indexed, ys_indexed, _wrap_winners(winners), _wrap_weights(weights, len(xs_indexed)), index
+
+
+def _compared(
+    xs_indexed: npt.NDArray[np.uintp],
+    ys_indexed: npt.NDArray[np.uintp],
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
+    index: pd.Index,
+    win_weight: float,
+    tie_weight: float,
+    solver: SolverName,
+    hint: str | None = None,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    """
+    Build the weighted win and tie matrices of the elements compared with at least one other element.
+
+    Comparisons of an element with itself are ignored. If a hint is given, the scores exist only
+    when the graph of wins and ties is strongly connected, so a separated graph raises SeparationError with the hint.
+    """
+    if solver == "pyo3" and not PYO3_AVAILABLE:
+        raise SolverError(solver)
+
+    if solver == "pyo3":
+        win_matrix, tie_matrix, present = _brzo.compared(
+            xs=xs_indexed,
+            ys=ys_indexed,
+            winners=winners,
+            weights=weights,
+            total=len(index),
+            win_weight=win_weight,
+            tie_weight=tie_weight,
+        )
+    else:
+        win_matrix, tie_matrix, present = compared_naive(
+            xs_indexed,
+            ys_indexed,
+            winners,
+            weights,
+            len(index),
+            win_weight,
+            tie_weight,
+        )
+
+    if hint is not None:
+        matrix = win_matrix + tie_matrix
+        groups = _brzo.separation(matrix) if solver == "pyo3" else separation_naive(matrix)
+
+        if len(groups) > 1:
+            raise SeparationError([index[present][group] for group in groups], hint)
+
+    return win_matrix, tie_matrix, present
+
+
+def _scale(matrix: npt.NDArray[np.float64]) -> float:
+    """Return the largest entry; the iterative solvers divide the counts by it to never see large numbers."""
+    return float(np.max(matrix, initial=0.0)) or 1.0
 
 
 @dataclass(frozen=True)
@@ -481,6 +590,10 @@ class Result(Protocol):
     def index(self) -> pd.Index:
         """The index."""
 
+    @property
+    def absent(self) -> pd.Index:
+        """The elements without comparisons, which have no scores."""
+
 
 @runtime_checkable
 class RankingMethod(Protocol[T_contra]):
@@ -493,7 +606,10 @@ class RankingMethod(Protocol[T_contra]):
         winners: Collection[Winner],
         index: pd.Index | None = None,
         weights: Collection[float] | None = None,
-        **kwargs: Any,  # noqa: ANN401
+        *,
+        win_weight: float = ...,
+        tie_weight: float = ...,
+        solver: SolverName = ...,
     ) -> Result:
         """
         Compute the scores for the given pairwise comparison.
@@ -504,7 +620,9 @@ class RankingMethod(Protocol[T_contra]):
             winners: The winner elements.
             index: The index.
             weights: The example weights.
-            **kwargs: The additional keyword arguments.
+            win_weight: The win weight.
+            tie_weight: The tie weight.
+            solver: The solver.
 
         Returns:
             The ranking result.
@@ -521,6 +639,7 @@ class CountingResult:
     Attributes:
         scores: The element scores.
         index: The index.
+        absent: The elements without comparisons, which have no scores.
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
@@ -529,6 +648,7 @@ class CountingResult:
 
     scores: pd.Series[float]
     index: pd.Index
+    absent: pd.Index
     win_weight: float
     tie_weight: float
     solver: SolverName
@@ -543,7 +663,6 @@ def counting(
     win_weight: float = 1.0,
     tie_weight: float = 0.5,
     solver: SolverName = SOLVER,
-    **kwargs: object,  # noqa: ARG001
 ) -> CountingResult:
     """
     Count individual elements.
@@ -557,45 +676,37 @@ def counting(
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        **kwargs: The additional arguments.
 
     Returns:
         The counting result.
 
     """
-    _check_finite(win_weight=win_weight, tie_weight=tie_weight)
+    _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
-    scores: npt.NDArray[np.float64]
+    win_matrix, tie_matrix, present = _compared(
+        xs_indexed,
+        ys_indexed,
+        winners,
+        weights,
+        index,
+        win_weight,
+        tie_weight,
+        solver,
+    )
 
-    if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
+    matrix = win_matrix + tie_matrix
 
-        scores = _brzo.counting(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-            win_weight=win_weight,
-            tie_weight=tie_weight,
-        )
-    else:
-        scores = counting_naive(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-            win_weight=win_weight,
-            tie_weight=tie_weight,
-        )
+    scores = _brzo.counting(matrix=matrix) if solver == "pyo3" else counting_naive(matrix)
 
     return CountingResult(
-        scores=pd.Series(scores, index=index, name=counting.__name__).sort_values(ascending=False, kind="stable"),
+        scores=pd.Series(scores, index=index[present], name=counting.__name__).sort_values(
+            ascending=False,
+            kind="stable",
+        ),
         index=index,
+        absent=index[~present],
         win_weight=win_weight,
         tie_weight=tie_weight,
         solver=solver,
@@ -610,6 +721,7 @@ class AverageWinRateResult:
     Attributes:
         scores: The element scores.
         index: The index.
+        absent: The elements without comparisons, which have no scores.
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
@@ -618,6 +730,7 @@ class AverageWinRateResult:
 
     scores: pd.Series[float]
     index: pd.Index
+    absent: pd.Index
     win_weight: float
     tie_weight: float
     solver: SolverName
@@ -632,10 +745,13 @@ def average_win_rate(
     win_weight: float = 1.0,
     tie_weight: float = 0.5,
     solver: SolverName = SOLVER,
-    **kwargs: object,  # noqa: ARG001
 ) -> AverageWinRateResult:
     """
     Count pairwise win rates between the elements and average per element.
+
+    Quote:
+        LMSYS: Chatbot Arena: MLE Elo Rating. (2023).
+        <https://colab.research.google.com/drive/1KdwokPjirkTmpO_P1WByFNFiqxWQquwH>.
 
     Args:
         xs: The left-hand side elements.
@@ -646,61 +762,37 @@ def average_win_rate(
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        **kwargs: The additional arguments.
 
     Returns:
         The average win rate result.
 
     """
-    _check_finite(win_weight=win_weight, tie_weight=tie_weight)
+    _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
-    scores: npt.NDArray[np.float64]
+    win_matrix, tie_matrix, present = _compared(
+        xs_indexed,
+        ys_indexed,
+        winners,
+        weights,
+        index,
+        win_weight,
+        tie_weight,
+        solver,
+    )
 
-    if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
+    matrix = win_matrix + tie_matrix
 
-        scores = _brzo.average_win_rate(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-            win_weight=win_weight,
-            tie_weight=tie_weight,
-        )
-
-    else:
-        win_matrix_raw, tie_matrix_raw = matrices_naive(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-        )
-
-        matrix = _make_matrix(win_matrix_raw, tie_matrix_raw, win_weight, tie_weight)
-
-        with np.errstate(all="ignore"):
-            denominator = np.nan_to_num(matrix + matrix.T)
-
-            matrix /= denominator
-
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", "Mean of empty slice")
-
-            means: npt.NDArray[np.float64] = np.nanmean(matrix, axis=1)
-            scores = np.nan_to_num(means, copy=False)
+    scores = _brzo.average_win_rate(matrix=matrix) if solver == "pyo3" else average_win_rate_naive(matrix)
 
     return AverageWinRateResult(
-        scores=pd.Series(
-            scores,
-            index=index,
-            name=average_win_rate.__name__,
-        ).sort_values(ascending=False, kind="stable"),
+        scores=pd.Series(scores, index=index[present], name=average_win_rate.__name__).sort_values(
+            ascending=False,
+            kind="stable",
+        ),
         index=index,
+        absent=index[~present],
         win_weight=win_weight,
         tie_weight=tie_weight,
         solver=solver,
@@ -715,23 +807,27 @@ class BradleyTerryResult:
     Attributes:
         scores: The element scores.
         index: The index.
+        absent: The elements without comparisons, which have no scores.
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
         tolerance: The convergence tolerance.
         iterations: The actual number of iterations.
         limit: The maximum number of iterations.
+        smoothing: The smoothing pseudo-count.
 
     """
 
     scores: pd.Series[float]
     index: pd.Index
+    absent: pd.Index
     win_weight: float
     tie_weight: float
     solver: SolverName
     tolerance: float
     iterations: int
     limit: int
+    smoothing: float
 
 
 def bradley_terry(
@@ -745,7 +841,7 @@ def bradley_terry(
     solver: SolverName = SOLVER,
     tolerance: float = 1e-6,
     limit: int = 100,
-    **kwargs: object,  # noqa: ARG001
+    smoothing: float = 0.0,
 ) -> BradleyTerryResult:
     """
     Compute the Bradley-Terry scores for the given pairwise comparison.
@@ -771,60 +867,69 @@ def bradley_terry(
         solver: The solver.
         tolerance: The convergence tolerance.
         limit: The maximum number of iterations.
-        **kwargs: The additional arguments.
+        smoothing: The pseudo-count of wins and comparisons added to every element; if positive, scores always exist.
 
     Returns:
         The Bradley-Terry result.
 
     """
-    _check_finite(win_weight=win_weight, tie_weight=tie_weight)
+    _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
     _check_limit(limit)
+    _check_tolerance(tolerance)
+    _check_non_negative(smoothing=smoothing)
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+
+    win_matrix, tie_matrix, present = _compared(
+        xs_indexed,
+        ys_indexed,
+        winners,
+        weights,
+        index,
+        win_weight,
+        tie_weight,
+        solver,
+        "set smoothing > 0" if smoothing == 0 else None,
+    )
+
+    matrix = win_matrix + tie_matrix
+    scale = _scale(matrix)
+    matrix /= scale
+    smoothing_scaled = smoothing / scale
 
     scores: npt.NDArray[np.float64]
 
     if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
-
-        scores, iterations = _brzo.bradley_terry(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-            win_weight=win_weight,
-            tie_weight=tie_weight,
+        scores, iterations, converged = _brzo.bradley_terry(
+            matrix=matrix,
+            smoothing=smoothing_scaled,
             tolerance=tolerance,
             limit=limit,
         )
     else:
-        win_matrix_raw, tie_matrix_raw = matrices_naive(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-        )
-
-        matrix = _make_matrix(win_matrix_raw, tie_matrix_raw, win_weight, tie_weight, tolerance)
-
-        scores, iterations = bradley_terry_naive(
+        scores, iterations, converged = bradley_terry_naive(
             matrix=matrix,
+            smoothing=smoothing_scaled,
             tolerance=tolerance,
             limit=limit,
         )
 
+    _warn_unless_converged(bradley_terry.__name__, limit, converged=converged)
+
     return BradleyTerryResult(
-        scores=pd.Series(scores, index=index, name=bradley_terry.__name__).sort_values(ascending=False, kind="stable"),
+        scores=pd.Series(scores, index=index[present], name=bradley_terry.__name__).sort_values(
+            ascending=False,
+            kind="stable",
+        ),
         index=index,
+        absent=index[~present],
         win_weight=win_weight,
         tie_weight=tie_weight,
         solver=solver,
         tolerance=tolerance,
         iterations=iterations,
         limit=limit,
+        smoothing=smoothing,
     )
 
 
@@ -836,6 +941,7 @@ class NewmanResult:
     Attributes:
         scores: The element scores.
         index: The index.
+        absent: The elements without comparisons, which have no scores.
         v: The tie parameter.
         v_init: The initial tie parameter.
         win_weight: The win weight.
@@ -849,6 +955,7 @@ class NewmanResult:
 
     scores: pd.Series[float]
     index: pd.Index
+    absent: pd.Index
     v: float
     v_init: float
     win_weight: float
@@ -871,7 +978,6 @@ def newman(
     solver: SolverName = SOLVER,
     tolerance: float = 1e-6,
     limit: int = 100,
-    **kwargs: object,  # noqa: ARG001
 ) -> NewmanResult:
     """
     Compute the scores for the given pairwise comparison using the Newman's algorithm.
@@ -893,50 +999,49 @@ def newman(
         solver: The solver.
         tolerance: The convergence tolerance.
         limit: The maximum number of iterations.
-        **kwargs: The additional arguments.
 
     Returns:
         The Newman's result.
 
     """
-    _check_finite(win_weight=win_weight, tie_weight=tie_weight)
+    _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
     _check_limit(limit)
+    _check_tolerance(tolerance)
+    _check_non_negative(v_init=v_init)
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+
+    win_matrix, tie_matrix, present = _compared(
+        xs_indexed,
+        ys_indexed,
+        winners,
+        weights,
+        index,
+        win_weight,
+        tie_weight,
+        solver,
+        "use bradley_terry with smoothing > 0",
+    )
+
+    if tie_matrix.any() and not win_matrix.any():
+        msg = "the tie parameter does not exist because there are ties but no wins; use bradley_terry"
+        raise ScoresUndefinedError(msg)
+
+    scale = _scale(win_matrix + tie_matrix)
+    win_matrix, tie_matrix = win_matrix / scale, tie_matrix / scale
 
     scores: npt.NDArray[np.float64]
 
     if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
-
-        scores, v, iterations = _brzo.newman(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
+        scores, v, iterations, converged = _brzo.newman(
+            win_matrix=win_matrix,
+            tie_matrix=tie_matrix,
             v_init=v_init,
-            win_weight=win_weight,
-            tie_weight=tie_weight,
             tolerance=tolerance,
             limit=limit,
         )
-
     else:
-        win_matrix_raw, tie_matrix_raw = matrices_naive(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-        )
-
-        with np.errstate(all="ignore"):
-            win_matrix = np.nan_to_num(win_weight * np.nan_to_num(win_matrix_raw, nan=tolerance), nan=tolerance)
-            tie_matrix = np.nan_to_num(tie_weight * np.nan_to_num(tie_matrix_raw, nan=tolerance), nan=tolerance)
-
-        scores, v, iterations = newman_naive(
+        scores, v, iterations, converged = newman_naive(
             win_matrix=win_matrix,
             tie_matrix=tie_matrix,
             v=v_init,
@@ -944,9 +1049,15 @@ def newman(
             limit=limit,
         )
 
+    _warn_unless_converged(newman.__name__, limit, converged=converged)
+
     return NewmanResult(
-        scores=pd.Series(scores, index=index, name=newman.__name__).sort_values(ascending=False, kind="stable"),
+        scores=pd.Series(scores, index=index[present], name=newman.__name__).sort_values(
+            ascending=False,
+            kind="stable",
+        ),
         index=index,
+        absent=index[~present],
         v=v,
         v_init=v_init,
         win_weight=win_weight,
@@ -966,6 +1077,7 @@ class EloResult:
     Attributes:
         scores: The element scores.
         index: The index.
+        absent: The elements without comparisons, which have no scores.
         initial: The initial score of each element.
         base: The base of the exponent.
         scale: The scale factor.
@@ -978,6 +1090,7 @@ class EloResult:
 
     scores: pd.Series[float]
     index: pd.Index
+    absent: pd.Index
     initial: float
     base: float
     scale: float
@@ -1000,7 +1113,6 @@ def elo(
     win_weight: float = 1.0,
     tie_weight: float = 0.5,
     solver: SolverName = SOLVER,
-    **kwargs: object,  # noqa: ARG001
 ) -> EloResult:
     """
     Compute the Elo scores.
@@ -1021,17 +1133,12 @@ def elo(
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        **kwargs: The additional arguments.
 
     Returns:
         The Elo result.
 
     """
-    _check_finite(win_weight=win_weight, tie_weight=tie_weight)
-
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
-
-    scores: npt.NDArray[np.float64]
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -1065,9 +1172,18 @@ def elo(
             tie_weight=tie_weight,
         )
 
+    played = (xs_indexed != ys_indexed) & (weights > 0)
+    present = np.zeros(len(index), dtype=np.bool_)
+    present[xs_indexed[played]] = True
+    present[ys_indexed[played]] = True
+
     return EloResult(
-        scores=pd.Series(scores, index=index, name=elo.__name__).sort_values(ascending=False, kind="stable"),
+        scores=pd.Series(scores[present], index=index[present], name=elo.__name__).sort_values(
+            ascending=False,
+            kind="stable",
+        ),
         index=index,
+        absent=index[~present],
         initial=initial,
         base=base,
         scale=scale,
@@ -1086,6 +1202,7 @@ class EigenResult:
     Attributes:
         scores: The element scores.
         index: The index.
+        absent: The elements without comparisons, which have no scores.
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
@@ -1097,6 +1214,7 @@ class EigenResult:
 
     scores: pd.Series[float]
     index: pd.Index
+    absent: pd.Index
     win_weight: float
     tie_weight: float
     solver: SolverName
@@ -1116,10 +1234,14 @@ def eigen(
     solver: SolverName = SOLVER,
     tolerance: float = 1e-6,
     limit: int = 100,
-    **kwargs: object,  # noqa: ARG001
 ) -> EigenResult:
     """
     Compute the eigenvalue-based scores.
+
+    Quote:
+        Bonacich, P.: Power and Centrality: A Family of Measures.
+        American Journal of Sociology. 92, 1170–1182 (1987).
+        <https://doi.org/10.1086/228631>.
 
     Args:
         xs: The left-hand side elements.
@@ -1132,54 +1254,48 @@ def eigen(
         solver: The solver.
         tolerance: The convergence tolerance.
         limit: The maximum number of iterations.
-        **kwargs: The additional arguments.
 
     Returns:
         The eigenvalue result.
 
     """
-    _check_finite(win_weight=win_weight, tie_weight=tie_weight)
+    _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
     _check_limit(limit)
+    _check_tolerance(tolerance)
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+
+    win_matrix, tie_matrix, present = _compared(
+        xs_indexed,
+        ys_indexed,
+        winners,
+        weights,
+        index,
+        win_weight,
+        tie_weight,
+        solver,
+        "use pagerank, or bradley_terry with smoothing > 0",
+    )
+
+    matrix = win_matrix + tie_matrix
+    matrix /= _scale(matrix)
 
     scores: npt.NDArray[np.float64]
 
     if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
-
-        scores, iterations = _brzo.eigen(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-            win_weight=win_weight,
-            tie_weight=tie_weight,
-            tolerance=tolerance,
-            limit=limit,
-        )
+        scores, iterations, converged = _brzo.eigen(matrix=matrix, tolerance=tolerance, limit=limit)
     else:
-        win_matrix_raw, tie_matrix_raw = matrices_naive(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-        )
+        scores, iterations, converged = eigen_naive(matrix=matrix, tolerance=tolerance, limit=limit)
 
-        matrix = _make_matrix(win_matrix_raw, tie_matrix_raw, win_weight, tie_weight, tolerance)
-
-        scores, iterations = eigen_naive(
-            matrix=matrix,
-            tolerance=tolerance,
-            limit=limit,
-        )
+    _warn_unless_converged(eigen.__name__, limit, converged=converged)
 
     return EigenResult(
-        scores=pd.Series(scores, index=index, name=eigen.__name__).sort_values(ascending=False, kind="stable"),
+        scores=pd.Series(scores, index=index[present], name=eigen.__name__).sort_values(
+            ascending=False,
+            kind="stable",
+        ),
         index=index,
+        absent=index[~present],
         win_weight=win_weight,
         tie_weight=tie_weight,
         solver=solver,
@@ -1197,6 +1313,7 @@ class PageRankResult:
     Attributes:
         scores: The element scores.
         index: The index.
+        absent: The elements without comparisons, which have no scores.
         damping: The damping (alpha) factor.
         win_weight: The win weight.
         tie_weight: The tie weight.
@@ -1209,6 +1326,7 @@ class PageRankResult:
 
     scores: pd.Series[float]
     index: pd.Index
+    absent: pd.Index
     damping: float
     win_weight: float
     tie_weight: float
@@ -1230,7 +1348,6 @@ def pagerank(
     solver: SolverName = SOLVER,
     tolerance: float = 1e-6,
     limit: int = 100,
-    **kwargs: object,  # noqa: ARG001
 ) -> PageRankResult:
     """
     Compute the PageRank scores.
@@ -1252,15 +1369,14 @@ def pagerank(
         solver: The solver.
         tolerance: The convergence tolerance.
         limit: The maximum number of iterations.
-        **kwargs: The additional arguments.
 
     Returns:
         The PageRank result.
 
     """
-    _check_finite(win_weight=win_weight, tie_weight=tie_weight)
     _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
     _check_limit(limit)
+    _check_tolerance(tolerance)
 
     if not 0.0 <= damping <= 1.0:
         msg = "damping must be between 0 and 1"
@@ -1268,49 +1384,45 @@ def pagerank(
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
-    if (weights < 0).any():
-        msg = "weights must be non-negative"
-        raise ValueError(msg)
+    win_matrix, tie_matrix, present = _compared(
+        xs_indexed,
+        ys_indexed,
+        winners,
+        weights,
+        index,
+        win_weight,
+        tie_weight,
+        solver,
+    )
+
+    matrix = win_matrix + tie_matrix
 
     scores: npt.NDArray[np.float64]
 
     if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
-
-        scores, iterations = _brzo.pagerank(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
+        scores, iterations, converged = _brzo.pagerank(
+            matrix=matrix,
             damping=damping,
-            win_weight=win_weight,
-            tie_weight=tie_weight,
             tolerance=tolerance,
             limit=limit,
         )
     else:
-        win_matrix_raw, tie_matrix_raw = matrices_naive(
-            xs=xs_indexed,
-            ys=ys_indexed,
-            winners=winners,
-            weights=weights,
-            total=len(index),
-        )
-
-        matrix = _make_matrix(win_matrix_raw, tie_matrix_raw, win_weight, tie_weight, tolerance)
-
-        scores, iterations = pagerank_naive(
+        scores, iterations, converged = pagerank_naive(
             matrix=matrix,
             damping=damping,
             tolerance=tolerance,
             limit=limit,
         )
 
+    _warn_unless_converged(pagerank.__name__, limit, converged=converged)
+
     return PageRankResult(
-        scores=pd.Series(data=scores, index=index, name=pagerank.__name__).sort_values(ascending=False, kind="stable"),
+        scores=pd.Series(scores, index=index[present], name=pagerank.__name__).sort_values(
+            ascending=False,
+            kind="stable",
+        ),
         index=index,
+        absent=index[~present],
         damping=damping,
         win_weight=win_weight,
         tie_weight=tie_weight,
@@ -1388,7 +1500,8 @@ class BootstrapResult:
         low: Lower bounds of the confidence interval.
         high: Upper bounds of the confidence interval.
         stderr: Standard errors of the scores.
-        distribution: The full bootstrap distribution (resamples x elements).
+        missing: The share of resamples in which each element has no score.
+        distribution: The bootstrap draws (resamples x elements); a missing draw is NaN.
         index: The index of elements.
 
     """
@@ -1397,6 +1510,7 @@ class BootstrapResult:
     low: pd.Series[float]
     high: pd.Series[float]
     stderr: pd.Series[float]
+    missing: pd.Series[float]
     distribution: pd.DataFrame = field(repr=False)
     index: pd.Index
 
@@ -1412,28 +1526,37 @@ def bootstrap(
     tie_weight: float = 0.5,
     solver: SolverName = SOLVER,
     *,
+    clusters: Collection[Hashable] | None = None,
     n_resamples: int = 1000,
     confidence_level: float = 0.95,
-    bootstrap_method: Literal["percentile", "basic", "BCa"] = "BCa",
+    bootstrap_method: Literal["percentile", "basic", "BCa"] = "percentile",
     random_state: int | np.random.Generator | None = None,
     **kwargs: object,
 ) -> BootstrapResult:
     """
-    Compute weighted bootstrap confidence intervals for the given pairwise comparison.
+    Compute bootstrap confidence intervals for the given pairwise comparison.
+
+    Every resample draws the comparisons, or whole clusters of them, with replacement and refits
+    the method with the drawn counts as weights. When an element has no comparisons in a resample,
+    or the scores of a resample do not exist (ScoresUndefinedError), its draw is missing: it is NaN in
+    the distribution, counted in missing, and left out of the intervals; a warning counts the resamples
+    without any scores. BCa raises ValueError for an element whose correction is undefined. Scores defined up to a scale
+    (Bradley-Terry, Newman, eigen, PageRank) of such a resample are rescaled to match the full fit on the rest.
 
     Args:
+        method: The ranking method to use.
         xs: The left-hand side elements.
         ys: The right-hand side elements.
         winners: The winner elements.
         weights: The example weights.
-        method: The ranking method to use.
         index: The index.
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
+        clusters: The cluster of every comparison, such as its prompt or user; clusters are resampled whole.
         n_resamples: The number of resamples.
         confidence_level: The confidence level.
-        bootstrap_method: The bootstrap method (percentile, basic, or BCa).
+        bootstrap_method: The interval: percentile, basic, or BCa (only without clusters).
         random_state: The random state.
         **kwargs: The additional arguments for the ranking method.
 
@@ -1441,62 +1564,210 @@ def bootstrap(
         The bootstrap result.
 
     """
-    _, _, index = _indexing(xs, ys, index)
-
-    result = method(
-        xs=xs,
-        ys=ys,
-        winners=winners,
-        weights=weights,
-        index=index,
-        win_weight=win_weight,
-        tie_weight=tie_weight,
-        solver=solver,
-        **kwargs,
-    )
-
-    winners_array = _wrap_winners(winners)
     weights_array = _wrap_weights(weights, len(xs))
 
-    samples = (np.array(xs, dtype=object), np.array(ys, dtype=object), winners_array, weights_array)
+    if len(weights_array) != len(xs):
+        raise LengthMismatchError
 
-    def statistic(*data: npt.NDArray[np.generic]) -> npt.NDArray[np.floating[Any]]:
-        """Compute scores for a single bootstrap resample."""
-        xs_sample, ys_sample, winners_sample, weights_sample = data
+    groups = _clusters(clusters, len(xs))
+    n_groups = int(np.max(groups, initial=-1)) + 1
+    _check_bootstrap(n_groups, n_resamples, confidence_level, bootstrap_method, clustered=clusters is not None)
 
-        result_sample = method(
-            xs=xs_sample,
-            ys=ys_sample,
-            winners=winners_sample,
+    _, _, index = _indexing(xs, ys, index)
+
+    def fit(counts: npt.NDArray[np.float64]) -> Result:
+        return method(
+            xs=xs,
+            ys=ys,
+            winners=winners,
+            weights=weights_array * counts[groups],
             index=index,
-            weights=weights_sample,
             win_weight=win_weight,
             tie_weight=tie_weight,
             solver=solver,
             **kwargs,
         )
 
-        return result_sample.scores.reindex(result.scores.index).to_numpy(dtype=np.float64)
+    result = fit(np.ones(n_groups))
+    labels = result.scores.index
+    point = result.scores.to_numpy(dtype=np.float64)
+    norm = _SCALE_NORMS.get(type(result))
 
-    bootstrap_result = scipy_bootstrap(
-        data=samples,
-        statistic=statistic,
-        paired=True,
-        n_resamples=n_resamples,
-        confidence_level=confidence_level,
-        method=bootstrap_method,
-        random_state=random_state,
-        vectorized=False,
-    )
+    def draw(counts: npt.NDArray[np.float64]) -> npt.NDArray[np.floating[Any]]:
+        try:
+            scores: npt.NDArray[np.floating[Any]] = fit(counts).scores.reindex(labels).to_numpy(dtype=np.float64)
+        except ScoresUndefinedError:
+            return np.full(len(labels), np.nan)
+
+        shared = ~np.isnan(scores)
+
+        if norm is not None and shared.any() and not shared.all():
+            scores = scores * (norm(point[shared]) / norm(scores[shared]))
+
+        return scores
+
+    rng = np.random.default_rng(random_state)
+    resamples = rng.multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=n_resamples)
+    draws = np.array([draw(counts.astype(np.float64)) for counts in resamples]).reshape(n_resamples, len(labels))
+    undefined = int(np.isnan(draws).all(axis=1).sum()) if len(labels) else 0
+
+    if undefined:
+        warnings.warn(
+            f"{undefined} of {n_resamples} resamples have no scores and are left out, which can narrow the intervals",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    if bootstrap_method == "BCa":
+        jackknife = np.array([draw((np.arange(n_groups) != i).astype(np.float64)) for i in range(n_groups)])
+    else:
+        jackknife = np.empty((n_groups, len(labels)))
+
+    intervals = [
+        _interval(label, draws[:, j], point[j], jackknife[:, j], bootstrap_method, confidence_level)
+        for j, label in enumerate(labels)
+    ]
+    low, high, stderr = np.array(intervals, dtype=np.float64).reshape(len(labels), 3).T
 
     return BootstrapResult(
         result=result,
-        low=_float_series(bootstrap_result.confidence_interval.low, result.scores.index, "low"),
-        high=_float_series(bootstrap_result.confidence_interval.high, result.scores.index, "high"),
-        stderr=_float_series(bootstrap_result.standard_error, result.scores.index, "stderr"),
-        distribution=pd.DataFrame(bootstrap_result.bootstrap_distribution.T, columns=result.scores.index),
+        low=_float_series(low, labels, "low"),
+        high=_float_series(high, labels, "high"),
+        stderr=_float_series(stderr, labels, "stderr"),
+        missing=_float_series(np.isnan(draws).mean(axis=0), labels, "missing"),
+        distribution=pd.DataFrame(draws, columns=labels),
         index=index,
     )
+
+
+def _geometric_mean(scores: npt.NDArray[np.floating[Any]]) -> float:
+    return float(np.exp(np.mean(np.log(scores))))
+
+
+_SCALE_NORMS: dict[type, Callable[[npt.NDArray[np.floating[Any]]], float]] = {
+    BradleyTerryResult: _geometric_mean,
+    NewmanResult: _geometric_mean,
+    EigenResult: lambda scores: float(np.linalg.norm(scores)),
+    PageRankResult: lambda scores: float(np.sum(scores)),
+}
+
+
+def _check_bootstrap(
+    n_groups: int,
+    n_resamples: int,
+    confidence_level: float,
+    bootstrap_method: str,
+    *,
+    clustered: bool,
+) -> None:
+    """Reject the bootstrap settings that cannot give an interval."""
+    if n_groups < 2:  # noqa: PLR2004
+        msg = "bootstrap needs at least two comparisons, or two clusters"
+        raise ValueError(msg)
+
+    if n_resamples < 1:
+        msg = "n_resamples must be positive"
+        raise ValueError(msg)
+
+    if not 0 < confidence_level < 1:
+        msg = "confidence_level must be between 0 and 1"
+        raise ValueError(msg)
+
+    if bootstrap_method not in {"percentile", "basic", "BCa"}:
+        msg = f"bootstrap_method must be percentile, basic, or BCa, not {bootstrap_method!r}"
+        raise ValueError(msg)
+
+    if bootstrap_method == "BCa" and clustered:
+        msg = "BCa is not available with clusters; use percentile or basic"
+        raise ValueError(msg)
+
+
+def _clusters(clusters: Collection[Hashable] | None, n: int) -> npt.NDArray[np.int64]:
+    """Map every comparison to the code of its cluster; without clusters, every comparison is its own."""
+    if clusters is None:
+        return np.arange(n, dtype=np.int64)
+
+    if len(clusters) != n:
+        msg = "clusters must have one entry per comparison"
+        raise LengthMismatchError(msg)
+
+    codes, _ = pd.factorize(pd.Series(list(clusters), dtype=object))
+
+    if (codes < 0).any():
+        msg = "clusters must not be missing"
+        raise ValueError(msg)
+
+    return codes.astype(np.int64)
+
+
+def _interval(
+    label: Hashable,
+    draws: npt.NDArray[np.float64],
+    point: float,
+    jackknife: npt.NDArray[np.float64],
+    bootstrap_method: str,
+    confidence_level: float,
+) -> tuple[float, float, float]:
+    """Compute the interval and the standard error of one element from its draws without the missing ones."""
+    draws = draws[~np.isnan(draws)]
+
+    if len(draws) == 0:
+        msg = f"no resample has a score for {label!r}; increase n_resamples or use smoothing"
+        raise ScoresUndefinedError(msg)
+
+    stderr = float(draws.std(ddof=1)) if len(draws) > 1 else 0.0
+    tail = (1 - confidence_level) / 2
+    levels = np.array([tail, 1 - tail])
+
+    if bootstrap_method == "BCa":
+        levels = _bca_levels(label, draws, point, jackknife, levels)
+
+    low, high = np.quantile(draws, levels)
+
+    if bootstrap_method == "basic":
+        low, high = 2 * point - high, 2 * point - low
+
+    return float(low), float(high), stderr
+
+
+def _bca_levels(
+    label: Hashable,
+    draws: npt.NDArray[np.float64],
+    point: float,
+    jackknife: npt.NDArray[np.float64],
+    levels: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """Adjust the percentile levels for bias and acceleration (Efron, 1987), as in scipy.stats.bootstrap."""
+    below = (np.sum(draws < point) + np.sum(draws <= point)) / (2 * len(draws))
+
+    if not 0 < below < 1:
+        msg = f"BCa is undefined for {label!r}: every resample lies on one side of the estimate; use percentile"
+        raise ValueError(msg)
+
+    if np.isnan(jackknife).any():
+        msg = f"BCa is undefined for {label!r}: a leave-one-out fit has no score for it; use percentile"
+        raise ValueError(msg)
+
+    deviations = jackknife.mean() - jackknife
+    spread = float(np.sum(deviations**2))
+
+    if spread == 0:
+        msg = f"BCa is undefined for {label!r}: every leave-one-out fit gives the same score; use percentile"
+        raise ValueError(msg)
+
+    acceleration = float(np.sum(deviations**3)) / (6 * spread**1.5)
+    bias = ndtri(below)
+    z = bias + ndtri(levels)
+    denominator = 1 - acceleration * z
+
+    if not (denominator > 0).all():
+        msg = (
+            f"BCa is undefined for {label!r}: the acceleration {acceleration:.3g} is too large "
+            "for this confidence level; use percentile"
+        )
+        raise ValueError(msg)
+
+    return np.asarray(ndtr(bias + z / denominator), dtype=np.float64)
 
 
 def _float_series(values: npt.ArrayLike, index: pd.Index, name: str) -> pd.Series[float]:
@@ -1546,6 +1817,15 @@ def _alpha_inputs(
             if not isinstance(label, numbers.Real):
                 raise NonNumericRatingsError(distance, label)
 
+        for label in labels:
+            if not math.isfinite(label):
+                msg = f"The '{distance}' distance requires finite ratings, got {label!r}"
+                raise ValueError(msg)
+
+            if distance == "ratio" and label < 0:
+                msg = f"The 'ratio' distance requires non-negative ratings, got {label!r}"
+                raise ValueError(msg)
+
         return codes, labels, np.asarray(labels, dtype=np.float64)
 
     return codes, labels, np.arange(len(labels), dtype=np.float64)
@@ -1583,9 +1863,6 @@ def alpha(
             _alpha, observed, expected = _brzo.alpha(codes, numeric_values, distance_matrix)
         else:
             _alpha, observed, expected = _brzo.alpha(codes, numeric_values, distance)
-
-        if expected == 0.0:
-            _alpha = 1.0 if observed == 0.0 else 0.0
     else:
         _alpha, observed, expected = _alpha_naive(codes, unique_values, distance)
 
@@ -1702,6 +1979,7 @@ __all__ = [
     "AverageWinRateResult",
     "BootstrapResult",
     "BradleyTerryResult",
+    "ConvergenceWarning",
     "CountingResult",
     "DistanceFunc",
     "DistanceName",
@@ -1717,10 +1995,14 @@ __all__ = [
     "Result",
     "RustExtensionWarning",
     "ScoreDimensionError",
+    "ScoreRangeError",
+    "ScoresUndefinedError",
+    "SeparationError",
     "SolverError",
     "SolverName",
     "UnknownDistanceError",
     "UnknownWinnerError",
+    "WeightError",
     "Winner",
     "__version__",
     "alpha",

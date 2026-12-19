@@ -1,12 +1,14 @@
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::Hash;
-use std::num::FpCategory;
 use std::ops::AddAssign;
 
-use ndarray::{Array, Array2, ArrayView1, ArrayView2, Axis, Dimension, ErrorKind, ShapeError, Zip};
+use ndarray::{Array2, ArrayView1, ArrayView2, Axis, ErrorKind, ShapeError, Zip};
 use num_traits::{Float, Num};
 
 use crate::Winner;
+use crate::checks::{check_non_negative, is_non_negative};
+use crate::error::Error;
 
 /// Checks if all the given arrays have the same length.
 #[macro_export]
@@ -14,7 +16,7 @@ macro_rules! check_lengths {
     ($first:expr, $($rest:expr),+) => {
         $(
             if $first != $rest {
-                return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape));
+                return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
             }
         )*
     };
@@ -33,7 +35,7 @@ macro_rules! check_total {
             .unwrap_or(0);
 
         if max_value >= $total {
-            return Err(ShapeError::from_kind(ErrorKind::OutOfBounds));
+            return Err(ShapeError::from_kind(ErrorKind::OutOfBounds).into());
         }
     }};
 }
@@ -59,68 +61,6 @@ pub fn index<I: Eq + Hash + Clone>(xs: &ArrayView1<I>, ys: &ArrayView1<I>) -> Ha
     }
 
     index
-}
-
-/// Replaces NaN values with a specified number, and infinite values with the max/min value of the type.
-///
-/// # Arguments
-///
-/// * `x` - The float value to check.
-/// * `nan` - The value to replace NaN with.
-///
-/// # Returns
-///
-/// The original value if it's not NaN or infinite, otherwise the replacement value.
-pub fn one_nan_to_num<A: Float>(x: A, nan: A) -> A {
-    match x.classify() {
-        FpCategory::Nan => nan,
-        FpCategory::Infinite => {
-            if x.is_sign_positive() {
-                A::max_value()
-            } else {
-                A::min_value()
-            }
-        }
-        FpCategory::Zero | FpCategory::Subnormal | FpCategory::Normal => x,
-    }
-}
-
-/// Replaces NaN values in an array with a specified number.
-///
-/// # Arguments
-///
-/// * `xs` - The array to modify in-place.
-/// * `nan` - The value to replace NaN with.
-pub fn nan_to_num<A: Float, D: Dimension>(xs: &mut Array<A, D>, nan: A) {
-    xs.map_inplace(|x| *x = one_nan_to_num(*x, nan));
-}
-
-/// Calculates the mean of an array, ignoring NaN values.
-///
-/// # Arguments
-///
-/// * `xs` - The array to calculate the mean of.
-///
-/// # Returns
-///
-/// The mean of the array, ignoring NaN values.
-#[must_use]
-pub fn nan_mean<A: Float + AddAssign>(xs: &ArrayView1<A>) -> A {
-    let mut sum = A::zero();
-    let mut count = A::zero();
-
-    for &value in xs.iter() {
-        if !value.is_nan() {
-            sum += value;
-            count += A::one();
-        }
-    }
-
-    if count > A::zero() {
-        sum / count
-    } else {
-        A::zero()
-    }
 }
 
 /// Creates the win and tie matrices from the pairwise comparison data.
@@ -181,7 +121,7 @@ where
     Ok((wins, ties))
 }
 
-/// Creates a combined win+tie matrix from separate win and tie matrices.
+/// Combines the win and tie matrices with the given weights.
 ///
 /// # Arguments
 ///
@@ -189,22 +129,19 @@ where
 /// * `tie_matrix` - The matrix of ties.
 /// * `win_weight` - The weight to apply to wins.
 /// * `tie_weight` - The weight to apply to ties.
-/// * `nan` - The value to replace NaN with.
 ///
 /// # Returns
 ///
 /// A combined win+tie matrix.
-pub fn win_plus_tie_matrix<A: Float>(
+pub fn weighted_matrix<A: Float>(
     win_matrix: &ArrayView2<A>,
     tie_matrix: &ArrayView2<A>,
     win_weight: A,
     tie_weight: A,
-    nan: A,
 ) -> Array2<A> {
-    Zip::from(win_matrix).and(tie_matrix).map_collect(|&w, &t| {
-        let val = one_nan_to_num(w, nan) * win_weight + one_nan_to_num(t, nan) * tie_weight;
-        one_nan_to_num(val, nan)
-    })
+    Zip::from(win_matrix)
+        .and(tie_matrix)
+        .map_collect(|&w, &t| w * win_weight + t * tie_weight)
 }
 
 /// Calculates the pairwise scores from a 1D array of scores.
@@ -217,18 +154,140 @@ pub fn win_plus_tie_matrix<A: Float>(
 ///
 /// # Returns
 ///
-/// A 2D array of pairwise scores.
-#[must_use]
-pub fn pairwise_scores<A: Float>(scores: &ArrayView1<A>) -> Array2<A> {
+/// A 2D array of pairwise scores; two zero scores give 0.5.
+///
+/// # Errors
+///
+/// Returns an error if a score is not finite or negative.
+pub fn pairwise_scores<A: Float>(scores: &ArrayView1<A>) -> Result<Array2<A>, Error> {
+    if scores.iter().any(|&s| !(s.is_finite() && s > A::zero())) {
+        return Err(Error::Value(
+            "scores must be finite and positive".to_owned(),
+        ));
+    }
+
     let n = scores.len();
     let mut pairwise = Array2::zeros((n, n));
 
     Zip::from(&mut pairwise)
         .and_broadcast(scores.view().insert_axis(Axis(1)))
         .and_broadcast(scores)
-        .for_each(|p, &x, &y| *p = one_nan_to_num(x / (x + y), A::zero()));
+        .for_each(|p, &x, &y| {
+            let m = x.max(y);
+            *p = (x / m) / ((x / m) + (y / m));
+        });
 
-    pairwise
+    Ok(pairwise)
+}
+
+/// The weighted win and tie matrices of the elements compared with at least one other element.
+#[derive(Debug)]
+pub struct Compared {
+    /// The weighted wins between the present elements.
+    pub wins: Array2<f64>,
+    /// The weighted ties between the present elements.
+    pub ties: Array2<f64>,
+    /// Whether every element of the index is present.
+    pub present: Vec<bool>,
+}
+
+/// Builds the weighted win and tie matrices of the elements compared with at least one other element.
+///
+/// Comparisons of an element with itself are ignored.
+///
+/// # Errors
+///
+/// Returns an error if the inputs mismatch, a weight is negative or not finite, or the weights overflow when summed.
+#[allow(clippy::too_many_arguments)]
+pub fn compared(
+    xs: &ArrayView1<usize>,
+    ys: &ArrayView1<usize>,
+    winners: &ArrayView1<Winner>,
+    weights: &ArrayView1<f64>,
+    total: usize,
+    win_weight: f64,
+    tie_weight: f64,
+) -> Result<Compared, Error> {
+    check_non_negative("win_weight", win_weight)?;
+    check_non_negative("tie_weight", tie_weight)?;
+
+    if !weights.iter().all(|&weight| is_non_negative(weight)) {
+        return Err(Error::InvalidWeight);
+    }
+
+    let (mut wins, mut ties) = matrices(xs, ys, winners, weights, total)?;
+
+    wins.diag_mut().fill(0.0);
+    ties.diag_mut().fill(0.0);
+    wins.mapv_inplace(|w| win_weight * w);
+    ties.mapv_inplace(|t| tie_weight * t);
+
+    let mut present = vec![false; total];
+
+    for ((i, j), &w) in wins.indexed_iter() {
+        if w > 0.0 || ties[[i, j]] > 0.0 {
+            present[i] = true;
+            present[j] = true;
+        }
+    }
+
+    let kept: Vec<usize> = (0..total).filter(|&i| present[i]).collect();
+    let wins = wins.select(Axis(0), &kept).select(Axis(1), &kept);
+    let ties = ties.select(Axis(0), &kept).select(Axis(1), &kept);
+    let matrix = &wins + &ties;
+
+    let finite = |axis| matrix.sum_axis(axis).iter().all(|x| x.is_finite());
+
+    if !finite(Axis(0)) || !finite(Axis(1)) {
+        return Err(Error::WeightOverflow);
+    }
+
+    Ok(Compared {
+        wins,
+        ties,
+        present,
+    })
+}
+
+/// Splits the elements into the strongly connected groups of the graph where `i → j` when `matrix[[i, j]] > 0`.
+///
+/// A group comes before every group it reaches, so the first group won against the rest;
+/// groups that do not reach each other come by their smallest element. The scores of
+/// Bradley–Terry, Newman, and the eigenvector method exist only when there is one group.
+#[must_use]
+pub fn separation(matrix: &ArrayView2<f64>) -> Vec<Vec<usize>> {
+    let n = matrix.nrows();
+    // Warshall (1962), A Theorem on Boolean Matrices: reach[[i, j]] when j can be reached from i.
+    let mut reach = Array2::from_shape_fn((n, n), |(i, j)| i == j || matrix[[i, j]] > 0.0);
+
+    for k in 0..n {
+        for i in 0..n {
+            if reach[[i, k]] {
+                for j in 0..n {
+                    if reach[[k, j]] {
+                        reach[[i, j]] = true;
+                    }
+                }
+            }
+        }
+    }
+
+    let leaders: Vec<usize> = (0..n)
+        .map(|i| {
+            (0..n)
+                .find(|&j| reach[[i, j]] && reach[[j, i]])
+                .unwrap_or(i)
+        })
+        .collect();
+    let heads: Vec<usize> = (0..n).filter(|&i| leaders[i] == i).collect();
+    let reached = |head: usize| heads.iter().filter(|&&other| reach[[head, other]]).count();
+    let mut order = heads.clone();
+    order.sort_by_key(|&head| (Reverse(reached(head)), head));
+
+    order
+        .into_iter()
+        .map(|head| (0..n).filter(|&i| leaders[i] == head).collect())
+        .collect()
 }
 
 #[cfg(test)]
@@ -263,8 +322,8 @@ pub mod fixtures {
 
 #[cfg(test)]
 mod tests {
-    use super::{Array2, Winner, index, matrices, pairwise_scores};
-    use ndarray::{Array1, array};
+    use super::{Array2, Error, Winner, compared, index, matrices, pairwise_scores, separation};
+    use ndarray::{Array1, ArrayView1, array};
 
     #[test]
     fn test_index() {
@@ -332,12 +391,83 @@ mod tests {
 
     #[test]
     fn test_pairwise_scores() {
-        let scores = array![0.0, 1.0, 3.0];
+        let scores = array![1.0, 1.0, 3.0];
 
-        let expected = array![[0.00, 0.00, 0.00], [1.00, 0.50, 0.25], [1.00, 0.75, 0.50]];
+        let expected = array![[0.50, 0.50, 0.25], [0.50, 0.50, 0.25], [0.75, 0.75, 0.50]];
 
-        let actual = pairwise_scores(&scores.view());
+        let actual = pairwise_scores(&scores.view()).unwrap();
 
         assert_eq!(actual, expected);
+        assert!(pairwise_scores(&array![f64::NAN].view()).is_err());
+        assert!(pairwise_scores(&array![-1.0].view()).is_err());
+        assert!(pairwise_scores(&array![0.0].view()).is_err());
+    }
+
+    #[test]
+    fn test_compared_drops_absent() {
+        let xs = array![0, 1, 2];
+        let ys = array![1, 0, 3];
+        let winners = array![Winner::X, Winner::X, Winner::Draw];
+        let weights = array![1.0, 1.0, 1.0];
+
+        let result = compared(
+            &xs.view(),
+            &ys.view(),
+            &winners.view(),
+            &weights.view(),
+            4,
+            1.0,
+            0.0,
+        )
+        .unwrap();
+
+        assert_eq!(result.present, vec![true, true, false, false]);
+        assert_eq!(result.wins, array![[0.0, 1.0], [1.0, 0.0]]);
+    }
+
+    #[test]
+    fn test_compared_errors() {
+        let xs = array![0, 0];
+        let ys = array![1, 1];
+        let winners = array![Winner::X, Winner::X];
+
+        let overflow = compared(
+            &xs.view(),
+            &ys.view(),
+            &winners.view(),
+            &ArrayView1::from(&[1e308, 1e308]),
+            2,
+            1.0,
+            0.5,
+        );
+        assert!(matches!(overflow, Err(Error::WeightOverflow)));
+
+        let negative = compared(
+            &xs.view(),
+            &ys.view(),
+            &winners.view(),
+            &ArrayView1::from(&[1.0, -1.0]),
+            2,
+            1.0,
+            0.5,
+        );
+        assert!(matches!(negative, Err(Error::InvalidWeight)));
+    }
+
+    #[test]
+    fn test_separation() {
+        let chain = array![
+            [0.0, 1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.0],
+        ];
+        assert_eq!(
+            separation(&chain.view()),
+            vec![vec![2], vec![0, 1], vec![3]]
+        );
+
+        let cycle = array![[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        assert_eq!(separation(&cycle.view()), vec![vec![0, 1, 2]]);
     }
 }

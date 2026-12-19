@@ -1,8 +1,8 @@
-use ndarray::{ArrayView1, ErrorKind, ShapeError};
+use ndarray::ArrayView1;
 use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyArrayLike1, PyArrayLike2, PyArrayMethods, PyReadonlyArray1,
 };
-use pyo3::exceptions::PyIndexError;
+use pyo3::exceptions::{PyIndexError, PyOverflowError, PyValueError};
 use pyo3::import_exception;
 use pyo3::prelude::*;
 
@@ -11,13 +11,19 @@ use crate::alpha;
 use crate::bradley_terry::{bradley_terry, newman};
 use crate::counting::{average_win_rate, counting};
 use crate::elo::elo;
+use crate::error::Error;
 use crate::linalg::{eigen, pagerank};
-use crate::utils::{matrices, nan_to_num, pairwise_scores, win_plus_tie_matrix};
+use crate::utils::{compared, separation};
+use crate::utils::{matrices, pairwise_scores};
 
 import_exception!(evalica, LengthMismatchError);
 import_exception!(evalica, InsufficientRatingsError);
 import_exception!(evalica, UnknownDistanceError);
 import_exception!(evalica, UnknownWinnerError);
+import_exception!(evalica, WeightError);
+import_exception!(evalica, ScoreRangeError);
+import_exception!(evalica, ScoresUndefinedError);
+import_exception!(evalica, SeparationError);
 
 fn indices<'py>(indices: &Bound<'py, PyAny>) -> PyResult<PyReadonlyArray1<'py, usize>> {
     if let Ok(array) = indices.cast::<PyArray1<usize>>() {
@@ -27,7 +33,7 @@ fn indices<'py>(indices: &Bound<'py, PyAny>) -> PyResult<PyReadonlyArray1<'py, u
     indices
         .extract::<Vec<usize>>()
         .map(|vec| vec.into_pyarray(indices.py()).readonly())
-        .map_err(|_| PyIndexError::new_err("index out of range"))
+        .map_err(|error| index_error(indices.py(), error))
 }
 
 #[pyfunction(name = "indices")]
@@ -37,25 +43,45 @@ fn indices_pyo3<'py>(
 ) -> PyResult<Bound<'py, PyArray1<usize>>> {
     let vec: Vec<usize> = indices
         .extract()
-        .map_err(|_| PyIndexError::new_err("index out of range"))?;
+        .map_err(|error| index_error(indices.py(), error))?;
 
     if vec.iter().any(|&index| index >= total) {
-        return Err(PyIndexError::new_err("index out of range"));
+        return Err(Error::IndexOutOfRange.into());
     }
 
     Ok(vec.into_pyarray(indices.py()))
 }
 
-fn shape_error(error: &ShapeError) -> PyErr {
-    if error.kind() == ErrorKind::OutOfBounds {
-        PyIndexError::new_err("index out of range")
+impl From<Error> for PyErr {
+    fn from(error: Error) -> Self {
+        let message = error.to_string();
+
+        match error {
+            Error::LengthMismatch => LengthMismatchError::new_err(message),
+            Error::IndexOutOfRange => PyIndexError::new_err(message),
+            Error::UnknownWinner => UnknownWinnerError::new_err(message),
+            Error::UnknownDistance(distance) => UnknownDistanceError::new_err(distance),
+            Error::InsufficientRatings => InsufficientRatingsError::new_err(()),
+            Error::InvalidWeight | Error::WeightOverflow => WeightError::new_err(message),
+            Error::ScoreRange => ScoreRangeError::new_err(message),
+            Error::TiesWithoutWins => ScoresUndefinedError::new_err(message),
+            Error::Separated { groups, hint } => SeparationError::new_err((groups, hint)),
+            Error::Value(_) => PyValueError::new_err(message),
+        }
+    }
+}
+
+/// A negative index fails to convert with `OverflowError`; it is out of range like any other.
+fn index_error(py: Python<'_>, error: PyErr) -> PyErr {
+    if error.is_instance_of::<PyOverflowError>(py) {
+        Error::IndexOutOfRange.into()
     } else {
-        LengthMismatchError::new_err("mismatching input shapes")
+        error
     }
 }
 
 fn winners_view<'a>(winners: &'a PyArrayLike1<'_, u8>) -> PyResult<ArrayView1<'a, Winner>> {
-    Winner::view_from(&winners.as_array()).map_err(UnknownWinnerError::new_err)
+    Ok(Winner::view_from(&winners.as_array())?)
 }
 
 #[pyfunction(name = "matrices")]
@@ -84,8 +110,50 @@ fn matrices_pyo3<'py>(
             wins.into_pyarray(py).unbind(),
             ties.into_pyarray(py).unbind(),
         )),
-        Err(error) => Err(shape_error(&error)),
+        Err(error) => Err(Error::from(error).into()),
     }
+}
+
+#[pyfunction(name = "compared")]
+#[allow(clippy::too_many_arguments)]
+fn compared_pyo3<'py>(
+    py: Python<'py>,
+    xs: &Bound<'py, PyAny>,
+    ys: &Bound<'py, PyAny>,
+    winners: &Bound<'py, PyAny>,
+    weights: &Bound<'py, PyAny>,
+    total: usize,
+    win_weight: f64,
+    tie_weight: f64,
+) -> PyResult<(Py<PyArray2<f64>>, Py<PyArray2<f64>>, Py<PyArray1<bool>>)> {
+    let xs = indices(xs)?;
+    let ys = indices(ys)?;
+    let winners: PyArrayLike1<'py, u8> = winners.extract()?;
+    let winners = winners_view(&winners)?;
+    let weights: PyArrayLike1<'py, f64> = weights.extract()?;
+
+    let result = compared(
+        &xs.as_array(),
+        &ys.as_array(),
+        &winners,
+        &weights.as_array(),
+        total,
+        win_weight,
+        tie_weight,
+    )?;
+
+    Ok((
+        result.wins.into_pyarray(py).unbind(),
+        result.ties.into_pyarray(py).unbind(),
+        result.present.into_pyarray(py).unbind(),
+    ))
+}
+
+#[pyfunction(name = "separation")]
+fn separation_pyo3<'py>(matrix: &Bound<'py, PyAny>) -> PyResult<Vec<Vec<usize>>> {
+    let matrix: PyArrayLike2<'py, f64> = matrix.extract()?;
+
+    Ok(separation(&matrix.as_array()))
 }
 
 #[pyfunction(name = "pairwise_scores")]
@@ -94,169 +162,80 @@ fn pairwise_scores_pyo3<'py>(
     scores: &Bound<'py, PyAny>,
 ) -> PyResult<Py<PyArray2<f64>>> {
     let scores: PyArrayLike1<'py, f64> = scores.extract()?;
-    let pairwise = pairwise_scores(&scores.as_array());
+    let pairwise = pairwise_scores(&scores.as_array())?;
 
     Ok(pairwise.into_pyarray(py).unbind())
 }
 
 #[pyfunction(name = "counting")]
-fn counting_pyo3<'py>(
-    py: Python<'py>,
-    xs: &Bound<'py, PyAny>,
-    ys: &Bound<'py, PyAny>,
-    winners: &Bound<'py, PyAny>,
-    weights: &Bound<'py, PyAny>,
-    total: usize,
-    win_weight: f64,
-    tie_weight: f64,
-) -> PyResult<Py<PyArray1<f64>>> {
-    let xs = indices(xs)?;
-    let ys = indices(ys)?;
-    let winners: PyArrayLike1<'py, u8> = winners.extract()?;
-    let winners = winners_view(&winners)?;
-    let weights: PyArrayLike1<'py, f64> = weights.extract()?;
+fn counting_pyo3<'py>(py: Python<'py>, matrix: &Bound<'py, PyAny>) -> PyResult<Py<PyArray1<f64>>> {
+    let matrix: PyArrayLike2<'py, f64> = matrix.extract()?;
 
-    counting(
-        &xs.as_array(),
-        &ys.as_array(),
-        &winners,
-        &weights.as_array(),
-        total,
-        win_weight,
-        tie_weight,
-    )
-    .map_or_else(
-        |error| Err(shape_error(&error)),
-        |scores| Ok(scores.into_pyarray(py).unbind()),
-    )
+    match counting(&matrix.as_array()) {
+        Ok(scores) => Ok(scores.into_pyarray(py).unbind()),
+        Err(error) => Err(Error::from(error).into()),
+    }
 }
 
 #[pyfunction(name = "average_win_rate")]
 fn average_win_rate_pyo3<'py>(
     py: Python<'py>,
-    xs: &Bound<'py, PyAny>,
-    ys: &Bound<'py, PyAny>,
-    winners: &Bound<'py, PyAny>,
-    weights: &Bound<'py, PyAny>,
-    total: usize,
-    win_weight: f64,
-    tie_weight: f64,
+    matrix: &Bound<'py, PyAny>,
 ) -> PyResult<Py<PyArray1<f64>>> {
-    let xs = indices(xs)?;
-    let ys = indices(ys)?;
-    let winners: PyArrayLike1<'py, u8> = winners.extract()?;
-    let winners = winners_view(&winners)?;
-    let weights: PyArrayLike1<'py, f64> = weights.extract()?;
+    let matrix: PyArrayLike2<'py, f64> = matrix.extract()?;
 
-    average_win_rate(
-        &xs.as_array(),
-        &ys.as_array(),
-        &winners,
-        &weights.as_array(),
-        total,
-        win_weight,
-        tie_weight,
-    )
-    .map_or_else(
-        |error| Err(shape_error(&error)),
-        |scores| Ok(scores.into_pyarray(py).unbind()),
-    )
+    match average_win_rate(&matrix.as_array()) {
+        Ok(scores) => Ok(scores.into_pyarray(py).unbind()),
+        Err(error) => Err(Error::from(error).into()),
+    }
 }
 
 #[pyfunction(name = "bradley_terry")]
 fn bradley_terry_pyo3<'py>(
     py: Python<'py>,
-    xs: &Bound<'py, PyAny>,
-    ys: &Bound<'py, PyAny>,
-    winners: &Bound<'py, PyAny>,
-    weights: &Bound<'py, PyAny>,
-    total: usize,
-    win_weight: f64,
-    tie_weight: f64,
+    matrix: &Bound<'py, PyAny>,
+    smoothing: f64,
     tolerance: f64,
     limit: usize,
-) -> PyResult<(Py<PyArray1<f64>>, usize)> {
-    let xs = indices(xs)?;
-    let ys = indices(ys)?;
-    let winners: PyArrayLike1<'py, u8> = winners.extract()?;
-    let winners = winners_view(&winners)?;
-    let weights: PyArrayLike1<'py, f64> = weights.extract()?;
+) -> PyResult<(Py<PyArray1<f64>>, usize, bool)> {
+    let matrix: PyArrayLike2<'py, f64> = matrix.extract()?;
 
-    match matrices(
-        &xs.as_array(),
-        &ys.as_array(),
-        &winners,
-        &weights.as_array(),
-        total,
-    ) {
-        Ok((win_matrix, tie_matrix)) => {
-            let matrix = win_plus_tie_matrix(
-                &win_matrix.view(),
-                &tie_matrix.view(),
-                win_weight,
-                tie_weight,
-                tolerance,
-            );
-
-            match bradley_terry(&matrix.view(), tolerance, limit) {
-                Ok((scores, iterations)) => Ok((scores.into_pyarray(py).unbind(), iterations)),
-                Err(error) => Err(shape_error(&error)),
-            }
-        }
-        Err(error) => Err(shape_error(&error)),
+    match bradley_terry(&matrix.as_array(), smoothing, tolerance, limit) {
+        Ok((scores, stop)) => Ok((
+            scores.into_pyarray(py).unbind(),
+            stop.iterations,
+            stop.converged,
+        )),
+        Err(error) => Err(error.into()),
     }
 }
 
 #[pyfunction(name = "newman")]
 fn newman_pyo3<'py>(
     py: Python<'py>,
-    xs: &Bound<'py, PyAny>,
-    ys: &Bound<'py, PyAny>,
-    winners: &Bound<'py, PyAny>,
-    weights: &Bound<'py, PyAny>,
-    total: usize,
+    win_matrix: &Bound<'py, PyAny>,
+    tie_matrix: &Bound<'py, PyAny>,
     v_init: f64,
-    win_weight: f64,
-    tie_weight: f64,
     tolerance: f64,
     limit: usize,
-) -> PyResult<(Py<PyArray1<f64>>, f64, usize)> {
-    let xs = indices(xs)?;
-    let ys = indices(ys)?;
-    let winners: PyArrayLike1<'py, u8> = winners.extract()?;
-    let winners = winners_view(&winners)?;
-    let weights: PyArrayLike1<'py, f64> = weights.extract()?;
+) -> PyResult<(Py<PyArray1<f64>>, f64, usize, bool)> {
+    let win_matrix: PyArrayLike2<'py, f64> = win_matrix.extract()?;
+    let tie_matrix: PyArrayLike2<'py, f64> = tie_matrix.extract()?;
 
-    match matrices(
-        &xs.as_array(),
-        &ys.as_array(),
-        &winners,
-        &weights.as_array(),
-        total,
+    match newman(
+        &win_matrix.as_array(),
+        &tie_matrix.as_array(),
+        v_init,
+        tolerance,
+        limit,
     ) {
-        Ok((mut win_matrix, mut tie_matrix)) => {
-            nan_to_num(&mut win_matrix, tolerance);
-            win_matrix *= win_weight;
-            nan_to_num(&mut win_matrix, tolerance);
-
-            nan_to_num(&mut tie_matrix, tolerance);
-            tie_matrix *= tie_weight;
-            nan_to_num(&mut tie_matrix, tolerance);
-
-            match newman(
-                &win_matrix.view(),
-                &tie_matrix.view(),
-                v_init,
-                tolerance,
-                limit,
-            ) {
-                Ok((scores, v, iterations)) => {
-                    Ok((scores.into_pyarray(py).unbind(), v, iterations))
-                }
-                Err(error) => Err(shape_error(&error)),
-            }
-        }
-        Err(error) => Err(shape_error(&error)),
+        Ok((scores, v, stop)) => Ok((
+            scores.into_pyarray(py).unbind(),
+            v,
+            stop.iterations,
+            stop.converged,
+        )),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -295,7 +274,7 @@ fn elo_pyo3<'py>(
         tie_weight,
     )
     .map_or_else(
-        |error| Err(shape_error(&error)),
+        |error| Err(error.into()),
         |scores| Ok(scores.into_pyarray(py).unbind()),
     )
 }
@@ -303,89 +282,39 @@ fn elo_pyo3<'py>(
 #[pyfunction(name = "eigen")]
 fn eigen_pyo3<'py>(
     py: Python<'py>,
-    xs: &Bound<'py, PyAny>,
-    ys: &Bound<'py, PyAny>,
-    winners: &Bound<'py, PyAny>,
-    weights: &Bound<'py, PyAny>,
-    total: usize,
-    win_weight: f64,
-    tie_weight: f64,
+    matrix: &Bound<'py, PyAny>,
     tolerance: f64,
     limit: usize,
-) -> PyResult<(Py<PyArray1<f64>>, usize)> {
-    let xs = indices(xs)?;
-    let ys = indices(ys)?;
-    let winners: PyArrayLike1<'py, u8> = winners.extract()?;
-    let winners = winners_view(&winners)?;
-    let weights: PyArrayLike1<'py, f64> = weights.extract()?;
+) -> PyResult<(Py<PyArray1<f64>>, usize, bool)> {
+    let matrix: PyArrayLike2<'py, f64> = matrix.extract()?;
 
-    match matrices(
-        &xs.as_array(),
-        &ys.as_array(),
-        &winners,
-        &weights.as_array(),
-        total,
-    ) {
-        Ok((win_matrix, tie_matrix)) => {
-            let matrix = win_plus_tie_matrix(
-                &win_matrix.view(),
-                &tie_matrix.view(),
-                win_weight,
-                tie_weight,
-                tolerance,
-            );
-
-            match eigen(&matrix.view(), tolerance, limit) {
-                Ok((scores, iterations)) => Ok((scores.into_pyarray(py).unbind(), iterations)),
-                Err(error) => Err(shape_error(&error)),
-            }
-        }
-        Err(error) => Err(shape_error(&error)),
+    match eigen(&matrix.as_array(), tolerance, limit) {
+        Ok((scores, stop)) => Ok((
+            scores.into_pyarray(py).unbind(),
+            stop.iterations,
+            stop.converged,
+        )),
+        Err(error) => Err(error.into()),
     }
 }
 
 #[pyfunction(name = "pagerank")]
 fn pagerank_pyo3<'py>(
     py: Python<'py>,
-    xs: &Bound<'py, PyAny>,
-    ys: &Bound<'py, PyAny>,
-    winners: &Bound<'py, PyAny>,
-    weights: &Bound<'py, PyAny>,
-    total: usize,
+    matrix: &Bound<'py, PyAny>,
     damping: f64,
-    win_weight: f64,
-    tie_weight: f64,
     tolerance: f64,
     limit: usize,
-) -> PyResult<(Py<PyArray1<f64>>, usize)> {
-    let xs = indices(xs)?;
-    let ys = indices(ys)?;
-    let winners: PyArrayLike1<'py, u8> = winners.extract()?;
-    let winners = winners_view(&winners)?;
-    let weights: PyArrayLike1<'py, f64> = weights.extract()?;
+) -> PyResult<(Py<PyArray1<f64>>, usize, bool)> {
+    let matrix: PyArrayLike2<'py, f64> = matrix.extract()?;
 
-    match matrices(
-        &xs.as_array(),
-        &ys.as_array(),
-        &winners,
-        &weights.as_array(),
-        total,
-    ) {
-        Ok((win_matrix, tie_matrix)) => {
-            let matrix = win_plus_tie_matrix(
-                &win_matrix.view(),
-                &tie_matrix.view(),
-                win_weight,
-                tie_weight,
-                tolerance,
-            );
-
-            match pagerank(&matrix.view(), damping, tolerance, limit) {
-                Ok((scores, iterations)) => Ok((scores.into_pyarray(py).unbind(), iterations)),
-                Err(error) => Err(shape_error(&error)),
-            }
-        }
-        Err(error) => Err(shape_error(&error)),
+    match pagerank(&matrix.as_array(), damping, tolerance, limit) {
+        Ok((scores, stop)) => Ok((
+            scores.into_pyarray(py).unbind(),
+            stop.iterations,
+            stop.converged,
+        )),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -398,7 +327,7 @@ fn alpha_distance_from_py<'py>(
         let array_view = matrix.as_array();
 
         if array_view.nrows() != unique_slice.len() || array_view.ncols() != unique_slice.len() {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            return Err(PyValueError::new_err(format!(
                 "Distance matrix must be {}x{}, got {}x{}",
                 unique_slice.len(),
                 unique_slice.len(),
@@ -417,7 +346,7 @@ fn alpha_distance_from_py<'py>(
         let array_view = matrix.as_array();
 
         if array_view.nrows() != unique_slice.len() || array_view.ncols() != unique_slice.len() {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(format!(
+            return Err(PyValueError::new_err(format!(
                 "Distance matrix must be {}x{}, got {}x{}",
                 unique_slice.len(),
                 unique_slice.len(),
@@ -430,10 +359,7 @@ fn alpha_distance_from_py<'py>(
     }
 
     let distance_str: String = distance.extract()?;
-    match alpha::Distance::parse(&distance_str) {
-        Ok(d) => Ok(d),
-        Err(msg) => Err(UnknownDistanceError::new_err(msg)),
-    }
+    Ok(alpha::Distance::parse(&distance_str)?)
 }
 
 #[pyfunction(name = "alpha")]
@@ -447,22 +373,17 @@ fn alpha_pyo3<'py>(
     let unique_values: PyArrayLike1<'py, f64> = unique_values.extract()?;
     let codes_array = codes.as_array();
     let unique_values_array = unique_values.as_array();
-    let unique_slice = unique_values_array.as_slice().ok_or_else(|| {
-        PyErr::new::<pyo3::exceptions::PyValueError, _>("unique_values must be contiguous")
-    })?;
+    let unique_slice = unique_values_array
+        .as_slice()
+        .ok_or_else(|| PyValueError::new_err("unique_values must be contiguous"))?;
 
     let distance_enum = alpha_distance_from_py(py, distance, unique_slice)?;
 
-    match alpha::alpha_from_factorized(&codes_array, unique_slice, distance_enum) {
-        Ok((alpha_value, observed, expected)) => Ok((alpha_value, observed, expected)),
-        Err(msg) => {
-            if msg.contains("No units have at least 2 ratings") {
-                Err(InsufficientRatingsError::new_err(()))
-            } else {
-                Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(msg))
-            }
-        }
-    }
+    Ok(alpha::alpha_from_factorized(
+        &codes_array,
+        unique_slice,
+        distance_enum,
+    )?)
 }
 
 #[pyfunction(name = "alpha_bootstrap")]
@@ -479,14 +400,14 @@ fn alpha_bootstrap_pyo3<'py>(
     let unique_values: PyArrayLike1<'py, f64> = unique_values.extract()?;
     let codes_array = codes.as_array();
     let unique_values_array = unique_values.as_array();
-    let unique_slice = unique_values_array.as_slice().ok_or_else(|| {
-        PyErr::new::<pyo3::exceptions::PyValueError, _>("unique_values must be contiguous")
-    })?;
+    let unique_slice = unique_values_array
+        .as_slice()
+        .ok_or_else(|| PyValueError::new_err("unique_values must be contiguous"))?;
 
     let distance_enum = alpha_distance_from_py(py, distance, unique_slice)?;
 
     if n_resamples <= 0 {
-        return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+        return Err(PyValueError::new_err(
             "n_resamples must be a positive integer",
         ));
     }
@@ -494,7 +415,7 @@ fn alpha_bootstrap_pyo3<'py>(
 
     let random_seed = match random_state {
         Some(value) if value < 0 => {
-            return Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
+            return Err(PyValueError::new_err(
                 "random_state must be a non-negative integer or None",
             ));
         }
@@ -515,7 +436,7 @@ fn alpha_bootstrap_pyo3<'py>(
             result.expected,
             result.distribution.into_pyarray(py).unbind(),
         )),
-        Err(msg) => Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(msg)),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -524,9 +445,9 @@ fn alpha_bootstrap_pyo3<'py>(
 mod brzo {
     #[pymodule_export]
     use super::{
-        alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bradley_terry_pyo3, counting_pyo3,
-        eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3, pagerank_pyo3,
-        pairwise_scores_pyo3,
+        alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bradley_terry_pyo3, compared_pyo3,
+        counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3,
+        pagerank_pyo3, pairwise_scores_pyo3, separation_pyo3,
     };
 
     /// The version of Evalica Brzo module.
