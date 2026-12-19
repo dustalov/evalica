@@ -521,19 +521,16 @@ fn alpha_bootstrap_pyo3<'py>(
 
 #[pymodule]
 #[pyo3(name = "_brzo")]
-fn brzo(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
-    m.add_function(wrap_pyfunction!(indices_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(matrices_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(pairwise_scores_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(counting_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(average_win_rate_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(bradley_terry_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(newman_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(elo_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(eigen_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(pagerank_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(alpha_pyo3, m)?)?;
-    m.add_function(wrap_pyfunction!(alpha_bootstrap_pyo3, m)?)?;
-    Ok(())
+mod brzo {
+    #[pymodule_export]
+    use super::{
+        alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bradley_terry_pyo3, counting_pyo3,
+        eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3, pagerank_pyo3,
+        pairwise_scores_pyo3,
+    };
+
+    /// The version of Evalica Brzo module.
+    #[pymodule_export]
+    #[allow(non_upper_case_globals)]
+    const __version__: &str = env!("CARGO_PKG_VERSION");
 }

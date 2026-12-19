@@ -308,7 +308,8 @@ def _wrap_winners(winners: Collection[Winner] | npt.NDArray[Any]) -> npt.NDArray
 
 def _wrap_indices(indices: Collection[int], total: int) -> npt.NDArray[np.uintp]:
     if PYO3_AVAILABLE and isinstance(indices, list):
-        return _brzo.indices(indices, total)
+        indexed: npt.NDArray[np.uintp] = _brzo.indices(indices, total)
+        return indexed
 
     array = np.asarray(indices if isinstance(indices, np.ndarray) else list(indices))
 
@@ -566,6 +567,8 @@ def counting(
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
+    scores: npt.NDArray[np.float64]
+
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
             raise SolverError(solver)
@@ -653,6 +656,8 @@ def average_win_rate(
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
+    scores: npt.NDArray[np.float64]
+
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
             raise SolverError(solver)
@@ -686,7 +691,8 @@ def average_win_rate(
         with warnings.catch_warnings():
             warnings.filterwarnings("ignore", "Mean of empty slice")
 
-            scores = np.nan_to_num(np.nanmean(matrix, axis=1), copy=False)
+            means: npt.NDArray[np.float64] = np.nanmean(matrix, axis=1)
+            scores = np.nan_to_num(means, copy=False)
 
     return AverageWinRateResult(
         scores=pd.Series(
@@ -775,6 +781,8 @@ def bradley_terry(
     _check_limit(limit)
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+
+    scores: npt.NDArray[np.float64]
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -895,6 +903,8 @@ def newman(
     _check_limit(limit)
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+
+    scores: npt.NDArray[np.float64]
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -1021,6 +1031,8 @@ def elo(
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
+    scores: npt.NDArray[np.float64]
+
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
             raise SolverError(solver)
@@ -1130,6 +1142,8 @@ def eigen(
     _check_limit(limit)
 
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+
+    scores: npt.NDArray[np.float64]
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -1258,6 +1272,8 @@ def pagerank(
         msg = "weights must be non-negative"
         raise ValueError(msg)
 
+    scores: npt.NDArray[np.float64]
+
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
             raise SolverError(solver)
@@ -1341,7 +1357,8 @@ def pairwise_scores(
         if not PYO3_AVAILABLE:
             raise SolverError(solver)
 
-        return _brzo.pairwise_scores(scores)
+        pairwise: npt.NDArray[np.float64] = _brzo.pairwise_scores(scores)
+        return pairwise
 
     return pairwise_scores_naive(scores)
 

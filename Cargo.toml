@@ -27,6 +27,7 @@ getrandom = { version = "0.4.1", features = ["wasm_js"] }
 
 [features]
 python = ["dep:pyo3", "dep:numpy"]
+stubs = ["python", "pyo3/experimental-inspect"]
 wasm = ["dep:wasm-bindgen"]
 
 [dev-dependencies]
