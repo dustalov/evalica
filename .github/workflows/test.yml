@@ -190,6 +190,11 @@ jobs:
     - name: Check Rust extension stubs
       run: python3 -m mypy.stubtest evalica._brzo
     - if: matrix.primary
+      name: Check that the Rust extension stubs are generated
+      run: |
+        scripts/stubs.sh
+        git diff --exit-code python/evalica/_brzo.pyi
+    - if: matrix.primary
       name: Lint with Ruff
       run: |
         ruff check

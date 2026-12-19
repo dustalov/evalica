@@ -149,6 +149,10 @@ ignore = [
 "python/evalica/__init__.py" = [
     "RUF002",  # ambiguous-unicode-character-docstring
 ]
+"python/evalica/_brzo.pyi" = [
+    "ANN401",  # any-type: rust-numpy gives the arrays no type hints
+    "E501",    # line-too-long: the formatter keeps the generated signature on one line
+]
 "docs/conf.py" = [
     "A001",    # builtin-variable-shadowing
     "INP001",  # implicit-namespace-package
