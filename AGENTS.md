@@ -11,7 +11,7 @@ Read [DESIGN.md](DESIGN.md) first: it sets the rules. This file lists only what 
 
 ## Checks and errors
 
-- A check lives in both the Python reference (`python/evalica/`) and the Rust core (`src/support.rs` or the method's file); the WebAssembly functions in `src/wasm.rs` rely on the core. Add every new check to the `ERRORS` table in `python/evalica/test_contracts.py`, which runs it against every solver.
+- A check lives in both the Python reference (`python/evalica/`) and the Rust core (`src/support.rs` or the method's file); the WebAssembly functions in `src/wasm.rs` rely on the core. Add every new check to the `ERRORS` table in `python/evalica/test_contracts.py`, which runs it against every solver, and to `test_checks` in `src/wasm.rs`.
 - A new error needs a variant and `name()` in `src/error.rs`, a Python class in `python/evalica/__init__.py` (and `__all__`), its mapping in `src/python.rs`, and an entry in `docs/errors.md`.
 - A new option on a method must reach `src/wasm.rs` with the same default.
 
