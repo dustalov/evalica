@@ -12,7 +12,7 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import pytest
-from hypothesis import assume, example, given
+from hypothesis import assume, example, given, reject
 from hypothesis.extra._array_helpers import array_shapes
 from hypothesis.extra.numpy import arrays
 from hypothesis.extra.pandas import series
@@ -801,10 +801,10 @@ def test_bootstrap_error(comparison: Comparison, method: evalica.RankingMethod[s
     error_comparison = Comparison(
         xs=comparison.xs[:1],
         ys=comparison.ys[:1],
-        winners=comparison.winners[:1],
+        winners=[evalica.Winner.Draw] * len(comparison.xs[:1]),
     )
 
-    with pytest.raises(ValueError, match=r"each sample in `data` must contain two or more observations along `axis`."):
+    with pytest.raises(ValueError, match="at least two comparisons"):
         evalica.bootstrap(
             method,
             error_comparison.xs,
@@ -816,31 +816,160 @@ def test_bootstrap_error(comparison: Comparison, method: evalica.RankingMethod[s
 
 
 @given(comparison=comparisons())
-@pytest.mark.parametrize("method", [evalica.counting, evalica.bradley_terry])
-def test_bootstrap(comparison: Comparison, method: evalica.RankingMethod[str]) -> None:
+@pytest.mark.parametrize("bootstrap_method", ["percentile", "basic", "BCa"])
+@pytest.mark.parametrize("method", PARITY_METHODS.values(), ids=PARITY_METHODS.keys())
+@pytest.mark.filterwarnings("ignore:.*resamples have no scores:UserWarning")
+def test_bootstrap(
+    comparison: Comparison,
+    method: evalica.RankingMethod[str],
+    bootstrap_method: Literal["percentile", "basic", "BCa"],
+) -> None:
     assume(len(comparison.xs) >= 2)
 
     n_resamples = 5
 
-    with np.errstate(all="ignore"), warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-
+    try:
         result = evalica.bootstrap(
             method,
             comparison.xs,
             comparison.ys,
             comparison.winners,
             n_resamples=n_resamples,
+            bootstrap_method=bootstrap_method,
             random_state=42,
         )
+    except evalica.ConvergenceWarning:
+        reject()
+    except ValueError as error:
+        if str(error).startswith(("BCa is undefined", "no resample has a score")):
+            return
+
+        with pytest.raises(type(error)):
+            method(comparison.xs, comparison.ys, comparison.winners)
+        return
+
+    labels = result.result.scores.index
+
+    for interval in (result.low, result.high, result.stderr, result.missing):
+        assert_array_equal(interval.index, labels)
 
     assert_array_equal(result.index, result.result.index)
-    assert_array_equal(result.low.index, result.result.scores.index)
-    assert_array_equal(result.high.index, result.result.scores.index)
-    assert_array_equal(result.stderr.index, result.result.scores.index)
-    assert_array_equal(result.distribution.columns, result.result.scores.index)
+    assert_array_equal(result.distribution.columns, labels)
+    assert result.distribution.shape == (n_resamples, len(labels))
 
-    assert len(result.distribution) == n_resamples
+    assert ((result.missing >= 0) & (result.missing <= 1)).all()
+    assert_array_equal(result.missing, result.distribution.isna().mean())
+
+    assert (result.missing < 1).all()
+    assert np.isfinite(result.low).all()
+    assert np.isfinite(result.high).all()
+    assert (result.low <= result.high + 1e-9 * result.high.abs()).all()
+    assert (result.stderr >= 0).all()
+
+
+@pytest.mark.parametrize("bootstrap_method", ["percentile", "basic"])
+def test_bootstrap_missing_draws(bootstrap_method: Literal["percentile", "basic"]) -> None:
+    xs = ["a", "b", "c", "a", "b"]
+    ys = ["b", "c", "a", "b", "c"]
+    winners = [evalica.Winner.X, evalica.Winner.X, evalica.Winner.X, evalica.Winner.Y, evalica.Winner.Y]
+
+    with pytest.warns(UserWarning, match="resamples have no scores and are left out"):
+        result = evalica.bootstrap(
+            evalica.bradley_terry,
+            xs,
+            ys,
+            winners,
+            n_resamples=200,
+            bootstrap_method=bootstrap_method,
+            random_state=0,
+        )
+
+    assert (result.missing > 0).all()
+    assert (result.missing < 1).all()
+    assert np.isfinite(result.low).all()
+    assert np.isfinite(result.high).all()
+
+
+def test_bootstrap_bca_undefined() -> None:
+    xs = ["a", "b", "c", "a", "b"]
+    ys = ["b", "c", "a", "b", "c"]
+    winners = [evalica.Winner.X, evalica.Winner.X, evalica.Winner.X, evalica.Winner.Y, evalica.Winner.Y]
+
+    with (
+        pytest.warns(UserWarning, match="resamples have no scores"),
+        pytest.raises(ValueError, match="a leave-one-out fit has no score"),
+    ):
+        evalica.bootstrap(evalica.bradley_terry, xs, ys, winners, n_resamples=200, bootstrap_method="BCa")
+
+    with pytest.raises(ValueError, match="every resample lies on one side"):
+        evalica._bca_levels("a", np.ones(10), 2.0, np.arange(3.0), np.array([0.025, 0.975]))  # noqa: SLF001
+
+    with pytest.raises(ValueError, match="every leave-one-out fit gives the same score"):
+        evalica._bca_levels("a", np.arange(10.0), 5.0, np.ones(3), np.array([0.025, 0.975]))  # noqa: SLF001
+
+    draws, jackknife = np.r_[1.0, np.full(1999, 3.0)], np.r_[np.zeros(49), 10.0]
+
+    with pytest.raises(ValueError, match=r"acceleration -0\.162 is too large"):
+        evalica._bca_levels("a", draws, 2.0, jackknife, np.array([5e-6, 1 - 5e-6]))  # noqa: SLF001
+
+
+def test_bootstrap_clusters() -> None:
+    xs = ["a", "b", "c", "a", "b", "c"]
+    ys = ["b", "c", "a", "b", "c", "a"]
+    winners = [evalica.Winner.X] * 6
+    clusters = ["p1", "p1", "p1", "p2", "p2", "p2"]
+
+    result = evalica.bootstrap(evalica.counting, xs, ys, winners, clusters=clusters, n_resamples=50, random_state=0)
+
+    assert set(np.unique(result.distribution.to_numpy())) <= {0.0, 1.0, 2.0}
+
+    with pytest.raises(ValueError, match="BCa is not available with clusters"):
+        evalica.bootstrap(evalica.counting, xs, ys, winners, clusters=clusters, bootstrap_method="BCa")
+
+    with pytest.raises(evalica.LengthMismatchError):
+        evalica.bootstrap(evalica.counting, xs, ys, winners, clusters=clusters[:-1])
+
+    with pytest.raises(ValueError, match="at least two comparisons, or two clusters"):
+        evalica.bootstrap(evalica.counting, xs, ys, winners, clusters=["p"] * 6)
+
+    with pytest.raises(ValueError, match="clusters must not be missing"):
+        evalica.bootstrap(evalica.counting, xs, ys, winners, clusters=[*clusters[:-1], None])
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "error", "match"),
+    [
+        ({"weights": [1.0] * 5}, evalica.LengthMismatchError, None),
+        ({"n_resamples": 0}, ValueError, "n_resamples must be positive"),
+        ({"confidence_level": 1.0}, ValueError, "confidence_level must be between 0 and 1"),
+        ({"bootstrap_method": "normal"}, ValueError, "bootstrap_method must be percentile, basic, or BCa"),
+    ],
+)
+def test_bootstrap_errors(kwargs: dict[str, Any], error: type[Exception], match: str | None) -> None:
+    xs = ["a", "b", "c", "a", "b", "c"]
+    ys = ["b", "c", "a", "b", "c", "a"]
+    winners = [evalica.Winner.X] * 6
+
+    with pytest.raises(error, match=match):
+        evalica.bootstrap(evalica.counting, xs, ys, winners, **kwargs)
+
+
+def test_bootstrap_no_scores() -> None:
+    with (
+        pytest.warns(UserWarning, match="1 of 1 resamples have no scores"),
+        pytest.raises(
+            evalica.ScoresUndefinedError,
+            match="no resample has a score for 'a'",
+        ),
+    ):
+        evalica.bootstrap(
+            evalica.bradley_terry,
+            ["a", "b"],
+            ["b", "a"],
+            [evalica.Winner.X, evalica.Winner.X],
+            n_resamples=1,
+            random_state=3,
+        )
 
 
 @given(comparison=comparisons())
@@ -852,7 +981,7 @@ def test_bootstrap_weights_error(comparison: Comparison) -> None:
         weights=comparison.weights[:1] if comparison.weights is not None else None,
     )
 
-    with pytest.raises(ValueError, match=r"each sample in `data` must contain two or more observations along `axis`."):
+    with pytest.raises(ValueError, match="at least two comparisons"):
         evalica.bootstrap(
             evalica.counting,
             error_comparison.xs,

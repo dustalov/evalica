@@ -7,7 +7,7 @@ import numbers
 import os
 import sys
 import warnings
-from collections.abc import Collection, Hashable, Iterable, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from itertools import chain
@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_check
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from scipy.stats import bootstrap as scipy_bootstrap
+from scipy.special import ndtr, ndtri
 
 __version__ = "0.5.0"
 """The version of Evalica."""
@@ -1500,7 +1500,8 @@ class BootstrapResult:
         low: Lower bounds of the confidence interval.
         high: Upper bounds of the confidence interval.
         stderr: Standard errors of the scores.
-        distribution: The full bootstrap distribution (resamples x elements).
+        missing: The share of resamples in which each element has no score.
+        distribution: The bootstrap draws (resamples x elements); a missing draw is NaN.
         index: The index of elements.
 
     """
@@ -1509,6 +1510,7 @@ class BootstrapResult:
     low: pd.Series[float]
     high: pd.Series[float]
     stderr: pd.Series[float]
+    missing: pd.Series[float]
     distribution: pd.DataFrame = field(repr=False)
     index: pd.Index
 
@@ -1524,28 +1526,37 @@ def bootstrap(
     tie_weight: float = 0.5,
     solver: SolverName = SOLVER,
     *,
+    clusters: Collection[Hashable] | None = None,
     n_resamples: int = 1000,
     confidence_level: float = 0.95,
-    bootstrap_method: Literal["percentile", "basic", "BCa"] = "BCa",
+    bootstrap_method: Literal["percentile", "basic", "BCa"] = "percentile",
     random_state: int | np.random.Generator | None = None,
     **kwargs: object,
 ) -> BootstrapResult:
     """
-    Compute weighted bootstrap confidence intervals for the given pairwise comparison.
+    Compute bootstrap confidence intervals for the given pairwise comparison.
+
+    Every resample draws the comparisons, or whole clusters of them, with replacement and refits
+    the method with the drawn counts as weights. When an element has no comparisons in a resample,
+    or the scores of a resample do not exist (ScoresUndefinedError), its draw is missing: it is NaN in
+    the distribution, counted in missing, and left out of the intervals; a warning counts the resamples
+    without any scores. BCa raises ValueError for an element whose correction is undefined. Scores defined up to a scale
+    (Bradley-Terry, Newman, eigen, PageRank) of such a resample are rescaled to match the full fit on the rest.
 
     Args:
+        method: The ranking method to use.
         xs: The left-hand side elements.
         ys: The right-hand side elements.
         winners: The winner elements.
         weights: The example weights.
-        method: The ranking method to use.
         index: The index.
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
+        clusters: The cluster of every comparison, such as its prompt or user; clusters are resampled whole.
         n_resamples: The number of resamples.
         confidence_level: The confidence level.
-        bootstrap_method: The bootstrap method (percentile, basic, or BCa).
+        bootstrap_method: The interval: percentile, basic, or BCa (only without clusters).
         random_state: The random state.
         **kwargs: The additional arguments for the ranking method.
 
@@ -1553,62 +1564,210 @@ def bootstrap(
         The bootstrap result.
 
     """
-    _, _, index = _indexing(xs, ys, index)
-
-    result = method(
-        xs=xs,
-        ys=ys,
-        winners=winners,
-        weights=weights,
-        index=index,
-        win_weight=win_weight,
-        tie_weight=tie_weight,
-        solver=solver,
-        **kwargs,
-    )
-
-    winners_array = _wrap_winners(winners)
     weights_array = _wrap_weights(weights, len(xs))
 
-    samples = (np.array(xs, dtype=object), np.array(ys, dtype=object), winners_array, weights_array)
+    if len(weights_array) != len(xs):
+        raise LengthMismatchError
 
-    def statistic(*data: npt.NDArray[np.generic]) -> npt.NDArray[np.floating[Any]]:
-        """Compute scores for a single bootstrap resample."""
-        xs_sample, ys_sample, winners_sample, weights_sample = data
+    groups = _clusters(clusters, len(xs))
+    n_groups = int(np.max(groups, initial=-1)) + 1
+    _check_bootstrap(n_groups, n_resamples, confidence_level, bootstrap_method, clustered=clusters is not None)
 
-        result_sample = method(
-            xs=xs_sample,
-            ys=ys_sample,
-            winners=winners_sample,
+    _, _, index = _indexing(xs, ys, index)
+
+    def fit(counts: npt.NDArray[np.float64]) -> Result:
+        return method(
+            xs=xs,
+            ys=ys,
+            winners=winners,
+            weights=weights_array * counts[groups],
             index=index,
-            weights=weights_sample,
             win_weight=win_weight,
             tie_weight=tie_weight,
             solver=solver,
             **kwargs,
         )
 
-        return result_sample.scores.reindex(result.scores.index).to_numpy(dtype=np.float64)
+    result = fit(np.ones(n_groups))
+    labels = result.scores.index
+    point = result.scores.to_numpy(dtype=np.float64)
+    norm = _SCALE_NORMS.get(type(result))
 
-    bootstrap_result = scipy_bootstrap(
-        data=samples,
-        statistic=statistic,
-        paired=True,
-        n_resamples=n_resamples,
-        confidence_level=confidence_level,
-        method=bootstrap_method,
-        random_state=random_state,
-        vectorized=False,
-    )
+    def draw(counts: npt.NDArray[np.float64]) -> npt.NDArray[np.floating[Any]]:
+        try:
+            scores = fit(counts).scores.reindex(labels).to_numpy(dtype=np.float64)
+        except ScoresUndefinedError:
+            return np.full(len(labels), np.nan)
+
+        shared = ~np.isnan(scores)
+
+        if norm is not None and shared.any() and not shared.all():
+            scores = scores * (norm(point[shared]) / norm(scores[shared]))
+
+        return scores
+
+    rng = np.random.default_rng(random_state)
+    resamples = rng.multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=n_resamples)
+    draws = np.array([draw(counts.astype(np.float64)) for counts in resamples]).reshape(n_resamples, len(labels))
+    undefined = int(np.isnan(draws).all(axis=1).sum()) if len(labels) else 0
+
+    if undefined:
+        warnings.warn(
+            f"{undefined} of {n_resamples} resamples have no scores and are left out, which can narrow the intervals",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    if bootstrap_method == "BCa":
+        jackknife = np.array([draw((np.arange(n_groups) != i).astype(np.float64)) for i in range(n_groups)])
+    else:
+        jackknife = np.empty((n_groups, len(labels)))
+
+    intervals = [
+        _interval(label, draws[:, j], point[j], jackknife[:, j], bootstrap_method, confidence_level)
+        for j, label in enumerate(labels)
+    ]
+    low, high, stderr = np.array(intervals, dtype=np.float64).reshape(len(labels), 3).T
 
     return BootstrapResult(
         result=result,
-        low=_float_series(bootstrap_result.confidence_interval.low, result.scores.index, "low"),
-        high=_float_series(bootstrap_result.confidence_interval.high, result.scores.index, "high"),
-        stderr=_float_series(bootstrap_result.standard_error, result.scores.index, "stderr"),
-        distribution=pd.DataFrame(bootstrap_result.bootstrap_distribution.T, columns=result.scores.index),
+        low=_float_series(low, labels, "low"),
+        high=_float_series(high, labels, "high"),
+        stderr=_float_series(stderr, labels, "stderr"),
+        missing=_float_series(np.isnan(draws).mean(axis=0), labels, "missing"),
+        distribution=pd.DataFrame(draws, columns=labels),
         index=index,
     )
+
+
+def _geometric_mean(scores: npt.NDArray[np.floating[Any]]) -> float:
+    return float(np.exp(np.mean(np.log(scores))))
+
+
+_SCALE_NORMS: dict[type, Callable[[npt.NDArray[np.floating[Any]]], float]] = {
+    BradleyTerryResult: _geometric_mean,
+    NewmanResult: _geometric_mean,
+    EigenResult: lambda scores: float(np.linalg.norm(scores)),
+    PageRankResult: lambda scores: float(np.sum(scores)),
+}
+
+
+def _check_bootstrap(
+    n_groups: int,
+    n_resamples: int,
+    confidence_level: float,
+    bootstrap_method: str,
+    *,
+    clustered: bool,
+) -> None:
+    """Reject the bootstrap settings that cannot give an interval."""
+    if n_groups < 2:  # noqa: PLR2004
+        msg = "bootstrap needs at least two comparisons, or two clusters"
+        raise ValueError(msg)
+
+    if n_resamples < 1:
+        msg = "n_resamples must be positive"
+        raise ValueError(msg)
+
+    if not 0 < confidence_level < 1:
+        msg = "confidence_level must be between 0 and 1"
+        raise ValueError(msg)
+
+    if bootstrap_method not in {"percentile", "basic", "BCa"}:
+        msg = f"bootstrap_method must be percentile, basic, or BCa, not {bootstrap_method!r}"
+        raise ValueError(msg)
+
+    if bootstrap_method == "BCa" and clustered:
+        msg = "BCa is not available with clusters; use percentile or basic"
+        raise ValueError(msg)
+
+
+def _clusters(clusters: Collection[Hashable] | None, n: int) -> npt.NDArray[np.int64]:
+    """Map every comparison to the code of its cluster; without clusters, every comparison is its own."""
+    if clusters is None:
+        return np.arange(n, dtype=np.int64)
+
+    if len(clusters) != n:
+        msg = "clusters must have one entry per comparison"
+        raise LengthMismatchError(msg)
+
+    codes, _ = pd.factorize(pd.Series(list(clusters), dtype=object))
+
+    if (codes < 0).any():
+        msg = "clusters must not be missing"
+        raise ValueError(msg)
+
+    return codes.astype(np.int64)
+
+
+def _interval(
+    label: Hashable,
+    draws: npt.NDArray[np.float64],
+    point: float,
+    jackknife: npt.NDArray[np.float64],
+    bootstrap_method: str,
+    confidence_level: float,
+) -> tuple[float, float, float]:
+    """Compute the interval and the standard error of one element from its draws without the missing ones."""
+    draws = draws[~np.isnan(draws)]
+
+    if len(draws) == 0:
+        msg = f"no resample has a score for {label!r}; increase n_resamples or use smoothing"
+        raise ScoresUndefinedError(msg)
+
+    stderr = float(draws.std(ddof=1)) if len(draws) > 1 else 0.0
+    tail = (1 - confidence_level) / 2
+    levels = np.array([tail, 1 - tail])
+
+    if bootstrap_method == "BCa":
+        levels = _bca_levels(label, draws, point, jackknife, levels)
+
+    low, high = np.quantile(draws, levels)
+
+    if bootstrap_method == "basic":
+        low, high = 2 * point - high, 2 * point - low
+
+    return float(low), float(high), stderr
+
+
+def _bca_levels(
+    label: Hashable,
+    draws: npt.NDArray[np.float64],
+    point: float,
+    jackknife: npt.NDArray[np.float64],
+    levels: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """Adjust the percentile levels for bias and acceleration (Efron, 1987), as in scipy.stats.bootstrap."""
+    below = (np.sum(draws < point) + np.sum(draws <= point)) / (2 * len(draws))
+
+    if not 0 < below < 1:
+        msg = f"BCa is undefined for {label!r}: every resample lies on one side of the estimate; use percentile"
+        raise ValueError(msg)
+
+    if np.isnan(jackknife).any():
+        msg = f"BCa is undefined for {label!r}: a leave-one-out fit has no score for it; use percentile"
+        raise ValueError(msg)
+
+    deviations = jackknife.mean() - jackknife
+    spread = float(np.sum(deviations**2))
+
+    if spread == 0:
+        msg = f"BCa is undefined for {label!r}: every leave-one-out fit gives the same score; use percentile"
+        raise ValueError(msg)
+
+    acceleration = float(np.sum(deviations**3)) / (6 * spread**1.5)
+    bias = ndtri(below)
+    z = bias + ndtri(levels)
+    denominator = 1 - acceleration * z
+
+    if not (denominator > 0).all():
+        msg = (
+            f"BCa is undefined for {label!r}: the acceleration {acceleration:.3g} is too large "
+            "for this confidence level; use percentile"
+        )
+        raise ValueError(msg)
+
+    return np.asarray(ndtr(bias + z / denominator), dtype=np.float64)
 
 
 def _float_series(values: npt.ArrayLike, index: pd.Index, name: str) -> pd.Series[float]:
