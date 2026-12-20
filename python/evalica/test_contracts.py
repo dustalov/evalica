@@ -9,7 +9,7 @@ import hypothesis.strategies as st
 import numpy as np
 import pandas as pd
 import pytest
-from hypothesis import assume, given, reject
+from hypothesis import assume, example, given, reject
 from scipy.sparse.csgraph import connected_components
 
 import evalica
@@ -305,6 +305,12 @@ def _outcome(function: Callable[..., Any], arguments: tuple[Any, ...]) -> Any:  
     weights=st.lists(st.sampled_from([0.0, 1.0, 2.0, 1e308]), min_size=30, max_size=30),
     win_weight=st.sampled_from([0.0, 0.5, 1.0]),
     tie_weight=st.sampled_from([0.0, 0.5, 1.0]),
+)
+@example(
+    data=Games(["a", "a"], ["b", "b"], [Winner.X, Winner.X], [1.0, 1.0]),
+    weights=[1e308] * 30,
+    win_weight=1.0,
+    tie_weight=0.0,
 )
 def test_compared_solver_parity(data: Games, weights: list[float], win_weight: float, tie_weight: float) -> None:
     _skip_unavailable("pyo3")
