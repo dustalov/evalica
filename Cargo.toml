@@ -12,7 +12,7 @@ include = ["/src/**/*.rs", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md
 
 [lib]
 name = "evalica"
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ndarray = { version = "^0.17.2", default-features = false }
