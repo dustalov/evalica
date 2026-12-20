@@ -4,9 +4,8 @@ Read [DESIGN.md](DESIGN.md) first: it sets the rules. This file lists only what 
 
 ## Building and testing
 
-- After changing `src/`, rebuild the extension with `uv sync --all-extras --reinstall-package evalica`; otherwise Python tests run the old binary.
-- Run `pytest` twice: as is, and with `EVALICA_NIJE_BRZO=1` for the pure-Python reference. Both must pass.
-- Every check in `.github/workflows/test.yml` must pass, not only the linters and tests you know. `scripts/check.sh` runs the ones that need no network. The ones most often forgotten: `cargo check --target wasm32-unknown-unknown --features wasm`, `python3 -m mypy.stubtest evalica._brzo`, `ty check`, `sphinx-build -W`, and 100% coverage under `pytest --cov`.
+- Run Python commands through `uv run`: it rebuilds the extension after a change in `src/`. A bare `pytest` runs the old binary.
+- `make check` runs every check of the CI, and the workflows call the same targets; every target must pass, not only the linters and tests you know. Run one with `make <target>`, all past a failure with `make -k`. The targets most often forgotten: `wasm`, `stubs`, `types`, `naive` (the pure-Python reference under `EVALICA_NIJE_BRZO=1`) and `coverage` (100%). `docs` and `meta` need the network.
 - After changing a PyO3 function, regenerate `python/evalica/_brzo.pyi` with `uv run scripts/stubs.sh`; don't edit it by hand. Its arrays are `Any`, as rust-numpy gives no type hints; don't add Python types to the Rust code.
 
 ## Checks and errors

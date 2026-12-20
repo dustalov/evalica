@@ -109,6 +109,9 @@ python-source = "python"
 module-name = "evalica._brzo"
 exclude = [{ path = "python/evalica/test_*.py", format = "wheel" }]
 
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { file = "Cargo.toml" }, { file = "Cargo.lock" }, { file = "src/**/*.rs" }]
+
 [tool.mypy]
 ignore_missing_imports = true
 strict = true
