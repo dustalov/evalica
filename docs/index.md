@@ -116,8 +116,8 @@ Every language gives the same numbers. Python takes any labels; Rust and JavaScr
 
 | Question | Function | Case Study |
 |---|---|---|
-| Which model wins the most votes? | `bradley_terry`, `elo`, `newman`, `eigen`, `pagerank`, `counting`, `average_win_rate` | [Chatbot Arena](case-studies/arena.ipynb) |
-| Which ranks are settled, and which models are tied? | `leaderboard`, `rank_intervals`, `bradley_terry_covariance`, `bootstrap` | [SWE-bench](case-studies/swe-bench.ipynb), [Agent Arena](case-studies/agent-arena.ipynb), [AlpacaEval](case-studies/alpaca-eval.ipynb), [Chatbot Arena](case-studies/arena.ipynb) |
+| Which model wins the most votes? | `bradley_terry`, `elo`, `newman`, `eigen`, `pagerank`, `counting`, `average_win_rate` | [WebDev Arena](case-studies/arena.ipynb) |
+| Which ranks are settled, and which models are tied? | `leaderboard`, `rank_intervals`, `bradley_terry_covariance`, `bootstrap` | [SWE-bench](case-studies/swe-bench.ipynb), [Agent Arena](case-studies/agent-arena.ipynb), [AlpacaEval](case-studies/alpaca-eval.ipynb), [WebDev Arena](case-studies/arena.ipynb) |
 | How do I rank models across several benchmarks or signals? | `table_pairs` | [Agent Arena](case-studies/agent-arena.ipynb) |
 | Do my annotators agree beyond chance? | `alpha`, `alpha_bootstrap` | [MT-Bench](case-studies/mt-bench.ipynb) |
 | Can an LLM judge replace the annotators? | `judge_check` | [MT-Bench](case-studies/mt-bench.ipynb) |
