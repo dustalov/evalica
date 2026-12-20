@@ -4,7 +4,7 @@ All the pairwise methods take the same input: who was compared with whom, and wh
 
 | Method | What it assumes | Order of votes matters | Intervals | Use it for |
 |---|---|:---:|---|---|
-| `bradley_terry` | P(i beats j) = sᵢ / (sᵢ + sⱼ) | no | closed form, or bootstrap | the default |
+| `bradley_terry` | P(i beats j) = s{sub}`i` / (s{sub}`i` + s{sub}`j`) | no | closed form, or bootstrap | the default |
 | `newman` | Bradley–Terry with a tie parameter | no | bootstrap | data with many ties |
 | `elo` | ratings drift as games are played | yes | bootstrap | streams of games, where recency matters |
 | `counting` | nothing: the number of wins | no | bootstrap | a baseline |
