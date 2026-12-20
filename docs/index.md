@@ -122,12 +122,13 @@ Every function and option is shown on public data. The case studies use data fro
 | How should ties count? | `win_weight`, `tie_weight`, `newman` | [Tutorial](tutorial.ipynb) | most comparisons of SWE-bench results are ties |
 | When is Elo right? | `elo` with `k`, `base` and `scale` | [WebDev Arena](case-studies/arena.ipynb) | the votes come in a known order, which we can shuffle |
 | Which ranks are settled, and which models are tied? | `leaderboard`, `rank_intervals`, `bradley_terry_covariance`, `bootstrap` | [SWE-bench](case-studies/swe-bench.ipynb), [WebDev Arena](case-studies/arena.ipynb), [Agent Arena](case-studies/agent-arena.ipynb) | per-item scores, votes, and votes from returning users |
+| What if some results are missing? | the `missing` column of `leaderboard` | [SWE-bench](case-studies/swe-bench.ipynb), [Puzzling-Bench](case-studies/puzzling-bench.ipynb) | a model without results on some issues; calls that failed on the hardest puzzles |
 | How much does scoring every model on the same items help? | `leaderboard` | [SWE-bench](case-studies/swe-bench.ipynb), [AlpacaEval 2.0](case-studies/alpaca-eval.ipynb) (2024) | every model answered the same items; AlpacaEval publishes the unpaired errors to compare with |
 | What if the items or votes are related? | the `cluster` column, `clusters` | [SWE-bench](case-studies/swe-bench.ipynb), [Agent Arena](case-studies/agent-arena.ipynb), [AlpacaEval 2.0](case-studies/alpaca-eval.ipynb) (2024) | 12 repositories, users with many votes, and 5 sources, too few for clustering |
 | How do I score a ratio of sums, such as a cost per solved issue? | the `numerator` and `denominator` columns | [SWE-bench](case-studies/swe-bench.ipynb) | the results include costs |
 | How do I rank models across several benchmarks or signals? | `table_pairs` with `weights` | [Agent Arena](case-studies/agent-arena.ipynb), [Open LLM Leaderboard](case-studies/open-llm-leaderboard.ipynb) (2025) | nine signals of one arena; 450 models on six benchmarks whose scores spread very differently |
-| Do my annotators agree beyond chance? | `alpha`, `alpha_bootstrap`, the four distances | [Same Words](case-studies/raters.ipynb), [MT-Bench](case-studies/mt-bench.ipynb) (2023), [Alpha](alpha.md) | crowd workers and experts; Krippendorff's own example gives all four distances |
-| Can an LLM judge replace the annotators? | `judge_check` with `epsilon` | [Same Words](case-studies/raters.ipynb), [MT-Bench](case-studies/mt-bench.ipynb) (2023) | crowd workers, `epsilon=0.1`, and experts, `epsilon=0.2` |
+| Do my annotators agree beyond chance? | `alpha`, `alpha_bootstrap`, the four distances | [Same Words](case-studies/raters.ipynb), [Puzzling-Bench](case-studies/puzzling-bench.ipynb), [MT-Bench](case-studies/mt-bench.ipynb) (2023), [Alpha](alpha.md) | crowd workers and experts; three LLM judges and four people on the same answers; Krippendorff's own example gives all four distances |
+| Can an LLM judge replace the annotators? | `judge_check` with `epsilon` | [Same Words](case-studies/raters.ipynb), [Puzzling-Bench](case-studies/puzzling-bench.ipynb), [MT-Bench](case-studies/mt-bench.ipynb) (2023) | crowd workers, `epsilon=0.1`, and experts, `epsilon=0.2`; three judges tested on one human audit |
 | How do I correct a judge with a few human labels? | `leaderboard(..., human=...)` | [Same Words](case-studies/raters.ipynb), [MT-Bench](case-studies/mt-bench.ipynb) (2023) | one quantity with a biased judge; six models judged by GPT-4 and by people, where GPT-4 favours itself |
 | What can no interval fix? | | [AlpacaEval 2.0](case-studies/alpaca-eval.ipynb) (2024) | the judge prefers longer answers and can be gamed |
 
@@ -167,6 +168,7 @@ tutorial
 case-studies/arena
 case-studies/swe-bench
 case-studies/agent-arena
+case-studies/puzzling-bench
 case-studies/raters
 case-studies/mt-bench
 case-studies/alpaca-eval
