@@ -4,7 +4,7 @@ A leaderboard is a set of estimates. This page explains what Evalica's intervals
 
 ## Score Intervals and Rank Intervals
 
-`low` and `high` bound a model's score. `rank_low` and `rank_high` bound its place in the leaderboard. Two models can have overlapping score intervals and still be clearly apart, because their scores are correlated when they share items; the rank intervals look at the differences directly ([Mogstad et al., 2024](https://doi.org/10.1093/restud/rdad006)). On [AlpacaEval](case-studies/alpaca-eval.ipynb), the per-item scores settle 48 pairs of models where the published standard errors alone settle 41. A model is clearly better than another when their difference stays positive in confidence intervals for all the differences at once; `rank_low` is one plus the number of models clearly better than it.
+`low` and `high` bound a model's score. `rank_low` and `rank_high` bound its place in the leaderboard. Two models can have overlapping score intervals and still be clearly apart, because their scores are correlated when they share items; the rank intervals look at the differences directly ([Mogstad et al., 2024](https://doi.org/10.1093/restud/rdad006)). On [SWE-bench](case-studies/swe-bench.ipynb), the per-item results settle 25 pairs of models where the standard errors alone settle 12. A model is clearly better than another when their difference stays positive in confidence intervals for all the differences at once; `rank_low` is one plus the number of models clearly better than it.
 
 `tied_with_leader` marks the models whose rank interval includes 1. Report them as a group, not as first, second and third.
 
@@ -28,9 +28,9 @@ Clustered intervals need many clusters. With fewer than about 30, they come out 
 
 ## Judges
 
-An LLM judge is cheap and biased: it can prefer longer answers or answers from its own family ([Zheng et al., 2023](https://arxiv.org/abs/2306.05685)). Pass human scores on a random subset of the items as `human` to `leaderboard`, and the scores are corrected with prediction-powered inference ([Angelopoulos et al., 2023](https://arxiv.org/abs/2311.01453)): they are unbiased whatever the judge, and a better judge gives narrower intervals. The subset must be random. Labelling only the hard items breaks the guarantee, and no code can detect that. Intervals measure sampling noise for a given judge, not whether the judge is right: the [AlpacaEval](case-studies/alpaca-eval.ipynb) case study shows a length-controlled score reversing a gap that the intervals call settled.
+An LLM judge is cheap and biased: it can prefer longer answers or answers from its own family ([Zheng et al., 2023](https://arxiv.org/abs/2306.05685)). Pass human scores on a random subset of the items as `human` to `leaderboard`, and the scores are corrected with prediction-powered inference ([Angelopoulos et al., 2023](https://arxiv.org/abs/2311.01453)): they are unbiased whatever the judge, and a better judge gives narrower intervals. The subset must be random. Labelling only the hard items breaks the guarantee, and no code can detect that. Intervals measure sampling noise for a given judge, not whether the judge is right: in the [Same Words](case-studies/raters.ipynb) case study, people prefer the longer answer 61.8% of the time, and the interval of an AI rater alone, from 37.3% to 53.6%, excludes them.
 
-Before trusting a judge at all, check that the humans agree with each other (`alpha`) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [MT-Bench](case-studies/mt-bench.ipynb) case study does both.
+Before trusting a judge at all, check that the humans agree with each other (`alpha`) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [Same Words](case-studies/raters.ipynb) case study does both.
 
 ## What to Report
 

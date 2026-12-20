@@ -97,4 +97,4 @@ When an LLM judge produces the scores:
 - `judge_check` tests whether the judge can replace them; it needs items labelled by at least two humans.
 - `leaderboard(judge_scores, human=human_scores)` corrects the judge with human scores on a random subset of the items. The subset must be random: labelling only hard or disputed items breaks the correction.
 
-The [MT-Bench case study](case-studies/mt-bench.ipynb) runs all three on GPT-4 and expert judgements.
+The [Same Words, Different Judgments case study](case-studies/raters.ipynb) runs all three on people and AI raters.

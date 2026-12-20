@@ -26,7 +26,16 @@
 
 ```
 
-The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Strings are categorical labels, so `interval` and `ratio` need numbers; convert strings with `pd.to_numeric` first.
+The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose it by what the labels are: `nominal` for categories, `ordinal` for ranks, `interval` for scores with equal steps, and `ratio` for amounts with a true zero, such as counts or durations. These data are the example of [Krippendorff (2011)](https://repository.upenn.edu/asc_papers/43), which gives alpha with all four distances:
+
+```pycon
+>>> distances = ["nominal", "ordinal", "interval", "ratio"]
+>>> {distance: round(alpha(data, distance=distance).alpha, 3) for distance in distances}
+{'nominal': 0.743, 'ordinal': 0.815, 'interval': 0.849, 'ratio': 0.797}
+
+```
+
+Strings are categorical labels, so `interval` and `ratio` need numbers; convert strings with `pd.to_numeric` first.
 
 ```{eval-rst}
 .. autofunction:: evalica.alpha
