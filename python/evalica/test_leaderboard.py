@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import warnings
 from typing import TYPE_CHECKING
 
 import hypothesis.strategies as st
@@ -24,6 +25,15 @@ def score_sets(draw: st.DrawFn) -> tuple[pd.Series[float], npt.NDArray[np.float6
     values = draw(arrays(np.float64, n, elements=st.floats(-10, 10), unique=True))
     stderr = draw(arrays(np.float64, n, elements=st.floats(0.01, 3)))
     return pd.Series(values, index=[f"m{i}" for i in range(n)]), stderr
+
+
+def _table(rng: np.random.Generator, n_items: int = 400, models: int = 4) -> pd.DataFrame:
+    rows = [
+        (f"m{m}", f"i{i}", float(rng.random() < 0.4 + 0.05 * m), f"c{i // 10}")
+        for m in range(models)
+        for i in range(n_items)
+    ]
+    return pd.DataFrame(rows, columns=["model", "item", "score", "cluster"])
 
 
 @given(data=score_sets(), simultaneous=st.booleans())
@@ -170,6 +180,165 @@ def test_rank_intervals_needs_series() -> None:
         evalica.rank_intervals([1.0, 0.0], stderr=[1.0, 1.0])  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
 
 
+def test_leaderboard_matches_inspect_stderr() -> None:
+    df = _table(np.random.default_rng(0)).drop(columns="cluster")
+    board = evalica.leaderboard(df, random_state=0)
+
+    grouped = df.groupby("model")["score"]
+    expected: pd.Series[float] = grouped.std(ddof=1) / np.sqrt(grouped.size())
+
+    np.testing.assert_allclose(board.scores.sort_index(), grouped.mean(), rtol=1e-12)
+    np.testing.assert_allclose(((board.high - board.low) / (2 * Z)).sort_index(), expected, rtol=1e-12)
+
+
+def test_leaderboard_clustered_is_cr1() -> None:
+    df = _table(np.random.default_rng(1))
+    board = evalica.leaderboard(df, random_state=0)
+
+    for model, rows in df.groupby("model"):
+        residuals = rows["score"] - rows["score"].mean()
+        sums = residuals.groupby(rows["cluster"]).sum()
+        clusters, n = len(sums), len(rows)
+        expected = np.sqrt(clusters / (clusters - 1) * (sums**2).sum()) / n
+
+        assert (board.high[model] - board.low[model]) / (2 * Z) == pytest.approx(expected, rel=1e-12)
+
+
+def test_leaderboard_samples_are_averaged() -> None:
+    df = _table(np.random.default_rng(2)).drop(columns="cluster")
+    doubled = pd.concat([df.assign(sample=0), df.assign(sample=1, score=1 - df["score"])])
+    averaged = df.assign(score=0.5)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        board = evalica.leaderboard(doubled, random_state=0)
+
+    np.testing.assert_allclose(board.scores, 0.5)
+    assert board.scores.index.isin(averaged["model"]).all()
+
+
+def test_leaderboard_ratio_with_unit_denominators_is_mean() -> None:
+    df = _table(np.random.default_rng(3))
+    ratio = df.rename(columns={"score": "numerator"}).assign(denominator=1.0)
+
+    pd.testing.assert_frame_equal(
+        evalica.leaderboard(df, random_state=0).to_frame(),
+        evalica.leaderboard(ratio, random_state=0).to_frame(),
+    )
+
+
+def test_leaderboard_ratio_matches_bootstrap() -> None:
+    rng = np.random.default_rng(4)
+    words = rng.integers(5, 40, size=600).astype(np.float64)
+    rows = [
+        (f"m{m}", i, rng.binomial(int(words[i]), 0.1 + 0.02 * m), words[i]) for m in range(3) for i in range(len(words))
+    ]
+    df = pd.DataFrame(rows, columns=["model", "item", "numerator", "denominator"])
+    board = evalica.leaderboard(df, random_state=0)
+
+    wide = df.pivot_table(index="item", columns="model", values=["numerator", "denominator"])
+    resamples = rng.integers(0, len(words), size=(2000, len(words)))
+    numerator = wide["numerator"].to_numpy()[resamples].sum(axis=1)
+    denominator = wide["denominator"].to_numpy()[resamples].sum(axis=1)
+    bootstrap_se = pd.Series((numerator / denominator).std(axis=0, ddof=1), index=wide["numerator"].columns)
+
+    np.testing.assert_allclose(
+        ((board.high - board.low) / (2 * Z)).sort_index(),
+        bootstrap_se.sort_index(),
+        rtol=0.1,
+    )
+
+
+def test_leaderboard_ragged() -> None:
+    df = _table(np.random.default_rng(5)).drop(columns="cluster")
+    ragged = df[~((df["model"] == "m0") & (df["item"].str[1:].astype(int) % 4 == 0))]
+
+    board = evalica.leaderboard(ragged, random_state=0)
+
+    assert board.missing["m0"] == pytest.approx(0.25)
+    assert (board.missing.drop("m0") == 0).all()
+
+    m0 = ragged.loc[ragged["model"] == "m0", "score"]
+    assert board.scores["m0"] == pytest.approx(m0.mean())
+    residuals = m0 - m0.mean()
+    expected = np.sqrt(len(m0) / (len(m0) - 1) * (residuals**2).sum()) / len(m0)
+    assert (board.high["m0"] - board.low["m0"]) / (2 * Z) == pytest.approx(expected, rel=1e-12)
+
+
+def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
+    rng = np.random.default_rng(7)
+    full = pd.DataFrame({"model": "a", "item": range(60), "cluster": np.arange(60) // 2, "score": rng.random(60)})
+    part = pd.DataFrame({"model": "b", "item": range(20), "cluster": np.arange(20) // 2, "score": rng.random(20)})
+
+    with pytest.warns(UserWarning, match=r"only 10 clusters for \['b'\]"):
+        board = evalica.leaderboard(pd.concat([full, part]), random_state=0)
+
+    sums = (part["score"] - part["score"].mean()).groupby(part["cluster"]).sum()
+    expected = np.sqrt(10 / 9 * (sums**2).sum()) / len(part)
+    assert (board.high["b"] - board.low["b"]) / (2 * Z) == pytest.approx(expected, rel=1e-12)
+
+
+def test_leaderboard_warns_on_few_items() -> None:
+    df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster")
+
+    with pytest.warns(UserWarning, match="only 50 items"):
+        evalica.leaderboard(df)
+
+
+@pytest.mark.parametrize(
+    ("frame", "match"),
+    [
+        (pd.DataFrame({"model": ["a"], "item": [1]}), "either score or numerator"),
+        (pd.DataFrame({"model": ["a", "a"], "item": [1, 1], "score": [1.0, 0.0]}), "sample column"),
+        (pd.DataFrame({"model": ["a", "a"], "item": [1, 2], "score": [1.0, np.inf]}), "finite"),
+        (pd.DataFrame({"model": ["a", "b"], "item": [1, 1], "score": [1.0, 0.0]}), "at least two items"),
+        (
+            pd.DataFrame({"model": ["a", "b"], "item": [1, 1], "score": [1.0, 0.0], "cluster": ["x", "y"]}),
+            "one cluster",
+        ),
+        (
+            pd.DataFrame({"model": ["a", "a", "b"], "item": [1, 2, 1], "score": [1.0, 0.0, 1.0]}),
+            r"at least two items: \['b'\]",
+        ),
+        (
+            pd.DataFrame({"model": ["a", "a"], "item": [1, 2], "numerator": [1.0, 0.0], "denominator": [0.0, 0.0]}),
+            "positive sum of denominators",
+        ),
+        (
+            pd.DataFrame({"model": ["a", "a", "b"], "item": [1, 2, 1], "score": [1.0, 0.0, np.nan]}),
+            r"at least two items: \['b'\]",
+        ),
+        (
+            pd.DataFrame(
+                {"model": ["a", "a", "b"], "item": [1, 2, 1], "score": [1.0, 0.0, np.nan], "cluster": ["x", "y", "z"]},
+            ),
+            "one cluster",
+        ),
+        (
+            pd.DataFrame(
+                {
+                    "model": ["a", "a", "b", "b"],
+                    "item": [1, 2, 1, 3],
+                    "score": [1.0, 0.0, 1.0, 0.0],
+                    "cluster": ["x", "y", "x", "x"],
+                },
+            ),
+            r"at least two clusters: \['b'\]",
+        ),
+        (
+            pd.DataFrame({"model": ["a", "a"], "item": [1, 2], "score": [1.0, 0.0], "cluster": ["x", None]}),
+            "clusters must not be missing",
+        ),
+    ],
+)
+def test_leaderboard_errors(frame: pd.DataFrame, match: str) -> None:
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+
+        with pytest.raises(ValueError, match=match):
+            evalica.leaderboard(frame)
+
+
 def test_bradley_terry_covariance_matches_bootstrap() -> None:
     rng = np.random.default_rng(0)
     strengths = np.linspace(-1, 1, 5)
@@ -185,3 +354,117 @@ def test_bradley_terry_covariance_matches_bootstrap() -> None:
     draws = draws.sub(draws.mean(axis=1), axis=0)
 
     np.testing.assert_allclose(np.sqrt(np.diag(cov)), draws.std()[cov.index], rtol=0.15)
+
+
+def _judged(
+    seed: int,
+    models: int = 3,
+    items: int = 800,
+    accuracy: float = 0.85,
+) -> tuple[pd.DataFrame, pd.DataFrame, npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    rng = np.random.default_rng(seed)
+    truth = rng.random((models, items)) < np.linspace(0.5, 0.7, models)[:, np.newaxis]
+    judge = np.where(rng.random((models, items)) < accuracy, truth, ~truth).astype(np.float64)
+    labelled = rng.random(items) < 0.2
+    judge_rows = [(f"m{m}", i, judge[m, i]) for m in range(models) for i in range(items)]
+    human_rows = [(f"m{m}", i, float(truth[m, i])) for m in range(models) for i in range(items) if labelled[i]]
+    columns = ["model", "item", "score"]
+    return (
+        pd.DataFrame(judge_rows, columns=columns),
+        pd.DataFrame(human_rows, columns=columns),
+        truth.astype(np.float64),
+        labelled,
+    )
+
+
+def test_useless_judge_falls_back_to_humans() -> None:
+    judge, human, _, _ = _judged(3, accuracy=0.5)
+    constant = judge.assign(score=1.0)
+
+    board = evalica.leaderboard(constant, human=human, random_state=0)
+    means = human.groupby("model")["score"].mean()
+
+    np.testing.assert_allclose(board.scores.sort_index(), means.sort_index(), rtol=1e-12)
+
+
+def test_perfect_judge_matches_judge_alone() -> None:
+    judge, _, _, _ = _judged(4)
+    human = judge[judge["item"] % 5 == 0]
+
+    corrected = evalica.leaderboard(judge, human=human, random_state=0)
+    alone = evalica.leaderboard(judge, random_state=0)
+
+    np.testing.assert_allclose(corrected.scores.sort_index(), alone.scores.sort_index(), atol=1e-3)
+    np.testing.assert_allclose(
+        (corrected.high - corrected.low).sort_index(),
+        (alone.high - alone.low).sort_index(),
+        rtol=1e-2,
+    )
+
+
+def test_corrected_coverage() -> None:
+    hits = 0
+
+    for seed in range(200):
+        judge, human, _, _ = _judged(100 + seed, models=1, items=600, accuracy=0.8)
+        board = evalica.leaderboard(judge, human=human, random_state=0)
+        hits += board.low.iloc[0] <= 0.5 <= board.high.iloc[0]
+
+    assert 0.9 <= hits / 200 <= 0.99
+
+
+@pytest.mark.parametrize(
+    ("human", "match"),
+    [
+        (pd.DataFrame({"model": ["zz", "zz"], "item": [0, 1], "score": [1.0, 0.0]}), "judge score"),
+        (pd.DataFrame({"model": ["m0", "m0"], "item": [0, 99999], "score": [1.0, 0.0]}), "judge score"),
+        (
+            pd.DataFrame({"model": ["m0", "m0"], "item": [0, 1], "score": [1.0, 0.0]}),
+            r"human scores on at least two items: \['m1'",
+        ),
+        (
+            pd.DataFrame({"model": ["m0", "m0"], "item": [0, 1], "numerator": [1.0, 0.0], "denominator": [1.0, 1.0]}),
+            "human needs the score column",
+        ),
+        (
+            pd.DataFrame({"model": ["m0", "m0"], "item": [0, 1], "score": [1.0, 0.0], "cluster": ["x", "y"]}),
+            "the clusters come from scores",
+        ),
+    ],
+)
+def test_corrected_errors(human: pd.DataFrame, match: str) -> None:
+    judge, _, _, _ = _judged(5)
+
+    with pytest.raises(ValueError, match=match):
+        evalica.leaderboard(judge, human=human)
+
+
+def test_leaderboard_needs_a_data_frame() -> None:
+    with pytest.raises(TypeError, match="pandas DataFrame"):
+        evalica.leaderboard([1.0, 0.0])  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
+
+
+def test_corrected_needs_scores() -> None:
+    judge, human, _, _ = _judged(5)
+    ratio = judge.rename(columns={"score": "numerator"}).assign(denominator=1.0)
+
+    with pytest.raises(ValueError, match="judge-corrected scores need the score column"):
+        evalica.leaderboard(ratio, human=human)
+
+
+def test_corrected_needs_every_judge_score() -> None:
+    judge, human, _, _ = _judged(5)
+    first = human.iloc[0]
+    judge.loc[(judge["model"] == first["model"]) & (judge["item"] == first["item"]), "score"] = np.nan
+
+    with pytest.raises(ValueError, match="every human score needs a judge score"):
+        evalica.leaderboard(judge, human=human)
+
+
+def test_corrected_needs_the_same_clusters() -> None:
+    judge, _, _, _ = _judged(5)
+    judge = judge.assign(cluster=judge["item"] // 2)
+    human = pd.DataFrame({"model": ["m0", "m0"], "item": [0, 1], "score": [1.0, 0.0], "cluster": [0, 1]})
+
+    with pytest.raises(ValueError, match="another cluster"):
+        evalica.leaderboard(judge, human=human)
