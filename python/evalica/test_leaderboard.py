@@ -617,7 +617,7 @@ def test_next_pairs_bring_new_elements() -> None:
     pairs = evalica.next_pairs(board, top=1, index=pd.Index(["a", "b", "c"]), size=20, random_state=0)
 
     assert set(pairs.x) | set(pairs.y) == {"a", "c"}
-    assert evalica.next_pairs(board, top=3, index=pd.Index(["a", "b", "c"]), size=20, random_state=0).empty
+    assert evalica.next_pairs(board, top=3, index=["a", "b", "c"], size=20, random_state=0).empty
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])

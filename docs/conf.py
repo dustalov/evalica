@@ -70,6 +70,12 @@ intersphinx_mapping = {
 
 myst_enable_extensions = ["colon_fence"]
 
+nitpicky = True
+nitpick_ignore = [
+    *[("py:class", f"evalica.{name}") for name in ("T", "T_contra", "T_distance_contra")],
+    ("py:class", "Basis"),
+]
+
 nbsphinx_execute = "always"
 nbsphinx_timeout = 600
 
@@ -92,10 +98,16 @@ os.environ.setdefault("PLOTLY_RENDERER", "notebook")
 pio.renderers.default = os.environ["PLOTLY_RENDERER"]
 
 
-def resolve_numpy(app: Sphinx, env: BuildEnvironment, node: pending_xref, contnode: TextElement) -> reference | None:
-    """Resolve NumPy names that annotations reference as py:class but NumPy documents as data or attributes."""
+ALIASES = {"np.": "numpy.", "npt.": "numpy.typing.", "pd.": "pandas."}
+
+
+def resolve_aliases(app: Sphinx, env: BuildEnvironment, node: pending_xref, contnode: TextElement) -> reference | None:
+    """Resolve the module aliases in unevaluated annotations, and NumPy names that NumPy documents as data."""
     target = node.get("reftarget", "")
-    if node.get("reftype") != "class" or not target.startswith("numpy."):
+    for alias, module in ALIASES.items():
+        if target.startswith(alias):
+            target = node["reftarget"] = module + target.removeprefix(alias)
+    if node.get("reftype") != "class" or not target.startswith(("numpy.", "pandas.")):
         return None
     node["reftarget"] = target.replace("numpy._typing._array_like.", "numpy.typing.")
     node["reftype"] = "obj"
@@ -103,4 +115,4 @@ def resolve_numpy(app: Sphinx, env: BuildEnvironment, node: pending_xref, contno
 
 
 def setup(app: Sphinx) -> None:
-    app.connect("missing-reference", resolve_numpy)
+    app.connect("missing-reference", resolve_aliases)

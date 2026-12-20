@@ -14,7 +14,7 @@ from scipy.special import ndtri
 from . import PYO3_AVAILABLE, SOLVER, SolverError, _brzo
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Collection, Hashable, Iterator
 
     from . import SolverName
 
@@ -227,7 +227,7 @@ def next_pairs(
     board: Leaderboard,
     *,
     top: int,
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     size: int = 1,
     random_state: int | np.random.Generator | None = None,
     solver: SolverName = SOLVER,
@@ -266,7 +266,10 @@ def next_pairs(
 
     """
     labels = board.rank_low.index
-    index = labels if index is None else pd.Index(index)
+    if index is None:
+        index = labels
+    elif not isinstance(index, pd.Index):
+        index = pd.Index(list(index))
     _check_index(index, labels)
     _check_positive("top", top)
     _check_positive("size", size)
