@@ -118,8 +118,8 @@ Every function and option is shown on public data. The case studies use data fro
 
 | Question | Functions and options | Shown in | Why this data |
 |---|---|---|---|
-| Which model wins the most votes? | `bradley_terry`, `newman`, `eigen`, `pagerank` with `damping`, `counting`, `average_win_rate`, `pairwise_frame`; `solver` | [Tutorial](tutorial.ipynb) (2026), [WebDev Arena](case-studies/arena.ipynb) (2026) | real 2026 votes, where some models met only a few times |
-| How should ties count? | `win_weight`, `tie_weight`, `newman` | [Tutorial](tutorial.ipynb) (2026) | most comparisons of SWE-bench results are ties |
+| Which model wins the most votes? | `bradley_terry`, `newman`, `eigen`, `pagerank` with `damping`, `counting`, `average_win_rate`, `pairwise_frame`; `solver` | [Tutorial](tutorial.ipynb), [WebDev Arena](case-studies/arena.ipynb) (2026) | real 2026 votes, where some models met only a few times |
+| How should ties count? | `win_weight`, `tie_weight`, `newman` | [Tutorial](tutorial.ipynb) | most comparisons of SWE-bench results are ties |
 | When is Elo right? | `elo` with `k`, `base` and `scale` | [WebDev Arena](case-studies/arena.ipynb) (2026) | the votes come in a known order, which we can shuffle |
 | Which ranks are settled, and which models are tied? | `leaderboard`, `rank_intervals`, `bradley_terry_covariance`, `bootstrap` | [SWE-bench](case-studies/swe-bench.ipynb) (2026), [WebDev Arena](case-studies/arena.ipynb) (2026), [Agent Arena](case-studies/agent-arena.ipynb) (2026) | per-item scores, votes, and votes from returning users |
 | What if some results are missing? | the `missing` column of `leaderboard` | [SWE-bench](case-studies/swe-bench.ipynb) (2026), [Puzzling-Bench](case-studies/puzzling-bench.ipynb) (2026) | a model without results on some issues; calls that failed on the hardest puzzles |
