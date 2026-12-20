@@ -8,9 +8,9 @@ use pyo3::prelude::*;
 
 use crate::Winner;
 use crate::alpha;
+use crate::bradley_terry::bradley_terry_covariance;
 use crate::bradley_terry::{bradley_terry, newman};
 use crate::counting::{average_win_rate, counting};
-use crate::covariance::bradley_terry_covariance;
 use crate::elo::elo;
 use crate::error::Error;
 use crate::leaderboard::{Ranks, clearly_better, rank_draws};

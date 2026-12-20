@@ -1,7 +1,7 @@
 use crate::Winner;
 use crate::alpha::{self, Distance};
+use crate::bradley_terry::bradley_terry_covariance;
 use crate::checks::check_confidence_level;
-use crate::covariance::bradley_terry_covariance;
 use crate::error::Error;
 use crate::leaderboard::{rank_covariance, rank_draws};
 use crate::method::{

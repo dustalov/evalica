@@ -57,7 +57,7 @@ fn main() -> Result<(), evalica::error::Error> {
 }
 ```
 
-`method::Method` ranks the comparisons with any method as Python does, dropping the elements that were never compared, and `method::bootstrap` refits it on resamples. `covariance::bradley_terry_covariance` gives the covariance of the Bradley–Terry log-scores, and `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::error::Error>`. The crate runs the same examples as doctests. The full API is on [docs.rs](https://docs.rs/evalica).
+`method::Method` ranks the comparisons with any method as Python does, dropping the elements that were never compared, and `method::bootstrap` refits it on resamples. `bradley_terry::bradley_terry_covariance` gives the covariance of the Bradley–Terry log-scores, and `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::error::Error>`. The crate runs the same examples as doctests. The full API is on [docs.rs](https://docs.rs/evalica).
 
 ## JavaScript
 

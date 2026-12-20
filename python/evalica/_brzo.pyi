@@ -31,11 +31,7 @@ The version of Evalica Brzo module.
 
 def alpha(codes: Any, unique_values: Any, distance: Any) -> tuple[float, float, float]: ...
 def alpha_bootstrap(
-    codes: Any,
-    unique_values: Any,
-    distance: Any,
-    n_resamples: SupportsIndex,
-    random_state: SupportsIndex | None = None,
+    codes: Any, unique_values: Any, distance: Any, n_resamples: SupportsIndex, random_state: SupportsIndex | None = None
 ) -> tuple[float, float, float, Incomplete]: ...
 def average_win_rate(matrix: Any) -> Incomplete: ...
 def bootstrap(
@@ -97,9 +93,7 @@ def compared(
 ) -> tuple[Incomplete, Incomplete, Incomplete]: ...
 def counting(matrix: Any) -> Incomplete: ...
 def eigen(
-    matrix: Any,
-    tolerance: SupportsFloat | SupportsIndex,
-    limit: SupportsIndex,
+    matrix: Any, tolerance: SupportsFloat | SupportsIndex, limit: SupportsIndex
 ) -> tuple[Incomplete, int, bool]: ...
 def elo(
     xs: Any,
@@ -124,16 +118,10 @@ def newman(
     limit: SupportsIndex,
 ) -> tuple[Incomplete, float, int, bool]: ...
 def pagerank(
-    matrix: Any,
-    damping: SupportsFloat | SupportsIndex,
-    tolerance: SupportsFloat | SupportsIndex,
-    limit: SupportsIndex,
+    matrix: Any, damping: SupportsFloat | SupportsIndex, tolerance: SupportsFloat | SupportsIndex, limit: SupportsIndex
 ) -> tuple[Incomplete, int, bool]: ...
 def pairwise_scores(scores: Any) -> Incomplete: ...
 def rank_draws(
-    scores: Any,
-    draws: Any,
-    confidence_level: SupportsFloat | SupportsIndex,
-    simultaneous: bool,
+    scores: Any, draws: Any, confidence_level: SupportsFloat | SupportsIndex, simultaneous: bool
 ) -> tuple[tuple[Incomplete, Incomplete, Incomplete], Incomplete, Incomplete, Incomplete]: ...
 def separation(matrix: Any) -> list[list[int]]: ...
