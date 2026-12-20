@@ -1,6 +1,9 @@
 import os
+import tempfile
+from pathlib import Path
 
 import evalica
+import nbconvert.preprocessors
 import pandas as pd
 import plotly.io as pio
 from docutils.nodes import TextElement, reference
@@ -8,6 +11,8 @@ from sphinx.addnodes import pending_xref
 from sphinx.application import Sphinx
 from sphinx.environment import BuildEnvironment
 from sphinx.ext.intersphinx import missing_reference
+from traitlets import default
+from traitlets.config import Config
 
 project = "Evalica"
 author = "Dmitry Ustalov"
@@ -67,6 +72,16 @@ myst_enable_extensions = ["colon_fence"]
 
 nbsphinx_execute = "always"
 nbsphinx_timeout = 600
+
+
+# nbsphinx gives the kernel manager no configuration; use IPC as in the Jupyter step of the Tests workflow
+class ExecutePreprocessor(nbconvert.preprocessors.ExecutePreprocessor):
+    @default("config")
+    def _config_default(self) -> Config:
+        return Config(KernelManager={"transport": "ipc", "ip": str(Path(tempfile.mkdtemp()) / "kernel")})
+
+
+nbconvert.preprocessors.ExecutePreprocessor = ExecutePreprocessor  # type: ignore[misc]  # ty: ignore[invalid-assignment]
 
 # pandas 3.x removed Series.__class_getitem__, so pd.Series[float] is not subscriptable
 # at runtime. Inject it so get_type_hints() can evaluate dataclass field annotations.
