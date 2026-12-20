@@ -1035,13 +1035,16 @@ def bradley_terry_covariance(
     if smoothing > 0:
         scores = np.exp(log_scores)
         information[np.diag_indices_from(information)] += smoothing / scale * scores / scores.mean()
+        bread = np.linalg.inv(information)
+    else:
+        mean = np.full_like(information, 1 / max(len(labels), 1))
+        bread = np.linalg.inv(information + mean) - mean  # Gutman & Xiao (2004), doi:10.2298/BMAT0429015G
 
     contributions = np.zeros((n_clusters, len(labels)))
     _, group = np.unique(group, return_inverse=True)
     np.add.at(contributions, (group, x), residual)
     np.add.at(contributions, (group, y), -residual)
 
-    bread = np.linalg.pinv(information, hermitian=True)
     meat = n_clusters / max(n_clusters - 1, 1) * contributions.T @ contributions
     centre = np.eye(len(labels)) - 1 / max(len(labels), 1)
     cov = centre @ bread @ meat @ bread @ centre
