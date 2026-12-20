@@ -233,7 +233,7 @@ jobs:
         evalica --input=codings.csv alpha --distance=ordinal
     - if: matrix.smoke
       name: Lint Jupyter with Mypy
-      run: nbqa mypy *.ipynb docs/*.ipynb
+      run: nbqa mypy *.ipynb docs/*.ipynb docs/case-studies/*.ipynb
     - if: matrix.smoke
       name: Run Jupyter
       run: |

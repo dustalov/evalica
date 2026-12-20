@@ -39,3 +39,13 @@ Evalica is used for high-stakes decision making, so correctness comes first: we 
 15. **Small footprint.** Few dependencies in every language: add one only when writing it ourselves would hurt correctness or clarity. Nothing whose runtime or setup cost outweighs the gain on Evalica's typically small inputs, or that does not build for every platform the core serves.
 
 16. **Comments cite, never narrate.** Every formula and non-trivial computation carries an inline comment with its reference: the paper, equation or reference implementation it follows. Comments exist only for that, and for what the code cannot say, such as a safety invariant; explanations go in the docs.
+
+## How it is documented
+
+17. **Real work on real data.** Every feature is shown solving a real task on a public dataset that anyone can download, pinned to a version, with its source and licence. Toy data is only for showing what a function takes and returns.
+
+18. **Reproduce first, then add.** A case study first reproduces a published number, then shows what Evalica adds to it. When the numbers differ, the docs say by how much and why.
+
+19. **Honest and short.** Say what a method assumes, where it breaks and what Evalica does not do. Every claim is either cited or computed when the docs are built. Plain words, short sentences, runnable code; no marketing.
+
+20. **Every language tells the same story.** An example appears in every language that has the feature, side by side, with the same data and the same answer. Where a language lacks a feature, the docs say so plainly instead of leaving it out silently.

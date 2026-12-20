@@ -20,3 +20,10 @@ Read [DESIGN.md](DESIGN.md) first: it sets the rules. This file lists only what 
 - The property tests generate weights near 1e308. An algebraically equal rewrite can overflow where the original does not, so keep the reference's order of operations in Rust.
 - Tests fail on any `RuntimeWarning`; fix the cause, never silence it.
 - The `*-golden.csv` files are expected outputs. When a test against them fails, the code is wrong until shown otherwise. Change an expected value only after checking it against its source, and say which source in the change.
+
+## Documentation
+
+- The case studies are notebooks in `docs/case-studies/`; Read the Docs runs them on every build, so the build needs the network. They download public data at a pinned revision, keep only the needed columns, and store nothing in git. Every number in their prose is printed by a cell above it; check the prose after a rerun.
+- Code shown in several languages goes in a sphinx-design `tab-set` with the sync keys `python`, `rust` and `javascript`, on the same data with the same output.
+- Rust examples are doctests in `src/lib.rs`. Check JavaScript examples with Node against a `wasm-bindgen --target nodejs` build. Check `pycon` blocks in Markdown with `python -m doctest docs/<page>.md`, with a blank line before the closing fence.
+- If a sandbox forbids the Jupyter kernel to open ports, run the notebooks in-process with IPython instead of skipping them.

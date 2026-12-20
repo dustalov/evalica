@@ -61,11 +61,16 @@ dev = [
 ]
 docs = [
     "furo",
+    "huggingface-hub",
     "ipykernel",
     "myst-parser",
     "nbsphinx",
     "plotly",
+    "pyarrow",
+    "pyyaml",
+    "requests",
     "sphinx",
+    "sphinx-design",
 ]
 gradio = [
     "gradio",
@@ -168,7 +173,9 @@ ignore = [
 ]
 "*.ipynb" = [
     "B018",    # useless-expression
+    "PLR2004", # magic-value-comparison
     "RUF001",  # ambiguous-unicode-character-string
+    "T201",    # print
 ]
 "test_*.py" = [
     "PLR2004",  # magic-value-comparison

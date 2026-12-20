@@ -45,7 +45,7 @@ Read the table by rows:
 - `rank_low` and `rank_high` bound the rank. Here, any of the top three models could be first; only model-d is clearly last.
 - `tied_with_leader` marks the models that cannot be told apart from the first one. Report them together.
 
-The rank intervals hold for all the models at once, so reading the whole table is safe. Pass `simultaneous=False` when you care about one model only.
+The rank intervals hold for all the models at once, so reading the whole table is safe. Pass `simultaneous=False` when you care about one model only. [Reading a Leaderboard](uncertainty.md) explains the intervals and their limits; the [SWE-bench case study](case-studies/swe-bench.ipynb) does this on real results.
 
 ## 3. Tell Evalica How the Items Depend on Each Other
 
@@ -83,11 +83,11 @@ c -0.697 -0.983 -0.412         3          3             False      0.0
 
 ```
 
-When many comparisons share a prompt or a user, pass `clusters=` to `bradley_terry_covariance`. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`.
+When many comparisons share a prompt or a user, pass `clusters=` to `bradley_terry_covariance`. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`. The [Chatbot Arena case study](case-studies/arena.ipynb) does this on 136,000 votes.
 
 ## 5. Combine Benchmarks
 
-To rank models across benchmarks that not every model ran, turn the table into pairwise comparisons with `table_pairs` and fit any pairwise method. Check with `scipy.stats.kendalltau` whether another weighting of the benchmarks changes the order. To list the pairs that flip between two leaderboards `a` and `b`, take `a.better & b.better.T`: only the pairs that are clearly apart in both count.
+To rank models across benchmarks that not every model ran, turn the table into pairwise comparisons with `table_pairs` and fit any pairwise method. Check with `scipy.stats.kendalltau` whether another weighting of the benchmarks changes the order. To list the pairs that flip between two leaderboards `a` and `b`, take `a.better & b.better.T`: only the pairs that are clearly apart in both count. The [Open LLM Leaderboard case study](case-studies/open-llm-leaderboard.ipynb) does this on six benchmarks.
 
 ## 6. Check the Judge
 
@@ -96,3 +96,5 @@ When an LLM judge produces the scores:
 - `alpha` shows whether the human annotators agree beyond chance in the first place; statsmodels has Cohen's and Fleiss' kappa.
 - `judge_check` tests whether the judge can replace them; it needs items labelled by at least two humans.
 - `leaderboard(judge_scores, human=human_scores)` corrects the judge with human scores on a random subset of the items. The subset must be random: labelling only hard or disputed items breaks the correction.
+
+The [MT-Bench case study](case-studies/mt-bench.ipynb) runs all three on GPT-4 and expert judgements.
