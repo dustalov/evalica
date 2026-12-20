@@ -254,7 +254,9 @@ jobs:
         echo '{"type": "commonjs"}' > pkg/node/package.json
         cp js/package.json js/README.md LICENSE pkg/
         npm pkg set version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')" --prefix pkg
-    - run: npm publish --dry-run --access public
+    - run: |
+        TAG=$(node -p "require('./package.json').version.includes('-') ? 'next' : 'latest'")
+        npm publish --dry-run --access public --tag "$TAG"
       working-directory: pkg
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -281,5 +283,13 @@ jobs:
         node-version: 24
         registry-url: https://registry.npmjs.org
         package-manager-cache: false
-    - run: npm publish --access public
+    - run: |
+        VERSION=$(node -p "require('./package.json').version")
+        PUBLISHED=$(npm view evalica versions --json)
+        if node -e 'process.exit([].concat(JSON.parse(process.argv[1])).includes(process.argv[2]) ? 0 : 1)' "$PUBLISHED" "$VERSION"; then
+          echo "evalica@$VERSION is already on npm"
+          exit 0
+        fi
+        TAG=$(node -p "require('./package.json').version.includes('-') ? 'next' : 'latest'")
+        npm publish --access public --tag "$TAG"
       working-directory: pkg
