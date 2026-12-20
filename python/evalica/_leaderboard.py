@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
@@ -10,8 +11,12 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import ndtri
 
+from . import PYO3_AVAILABLE, SOLVER, SolverError, _brzo
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    from . import SolverName
 
 Basis = Literal["covariance", "draws", "summaries"]
 
@@ -42,6 +47,7 @@ class Leaderboard:
         basis: The source of the uncertainty: a covariance, bootstrap draws, or summaries.
             Summaries are per-element standard errors without pairing and clustering;
             per-item data give tighter and safer answers.
+        solver: The solver used.
 
     """
 
@@ -56,6 +62,7 @@ class Leaderboard:
     confidence_level: float
     simultaneous: bool
     basis: Basis
+    solver: SolverName
 
     def to_frame(self) -> pd.DataFrame:
         """
@@ -88,6 +95,7 @@ def rank_intervals(
     simultaneous: bool = True,
     n_simulations: int = 10_000,
     random_state: int | np.random.Generator | None = None,
+    solver: SolverName = SOLVER,
 ) -> Leaderboard:
     """
     Turn scores and their uncertainty into a leaderboard with rank intervals.
@@ -115,6 +123,7 @@ def rank_intervals(
             or for each element alone.
         n_simulations: The number of normal draws for cov and stderr.
         random_state: The random state for cov and stderr.
+        solver: The solver.
 
     Returns:
         The leaderboard.
@@ -123,11 +132,14 @@ def rank_intervals(
     scores = _scores(scores)
     _check_level(confidence_level)
 
+    if solver == "pyo3" and not PYO3_AVAILABLE:
+        raise SolverError(solver)
+
     if sum(value is not None for value in (cov, draws, stderr)) != 1:
         msg = "pass exactly one of cov, draws, or stderr"
         raise ValueError(msg)
 
-    point = scores.to_numpy(dtype=np.float64)
+    point = scores.to_numpy().astype(np.float64)
     basis: Basis
 
     if draws is None:
@@ -156,21 +168,37 @@ def rank_intervals(
         pair_variance = variance[:, np.newaxis] + variance[np.newaxis, :] - 2 * covariance
         low, high = point - margin, point + margin
         missing = np.zeros(len(point))
+        better, n_better, n_worse = _clearly_better(
+            point,
+            deviations,
+            pair_variance,
+            confidence_level,
+            simultaneous=simultaneous,
+            solver=solver,
+        )
     else:
         samples = _draws(draws, scores.index)
-        deviations = samples - point
-        low, high = _percentiles(samples, confidence_level)
-        missing = np.isnan(samples).mean(axis=0)
         basis = "draws"
-        pair_variance = None
 
-    better, n_better, n_worse = _clearly_better(
-        point.astype(np.float64),
-        deviations,
-        pair_variance,
-        confidence_level,
-        simultaneous=simultaneous,
-    )
+        if solver == "pyo3":
+            (better, n_better, n_worse), low, high, missing = _brzo.rank_draws(
+                point,
+                samples,
+                confidence_level,
+                simultaneous,
+            )
+            n_better, n_worse = n_better.astype(np.int64), n_worse.astype(np.int64)
+        else:
+            low, high = _percentiles(samples, confidence_level)
+            missing = np.isnan(samples).mean(axis=0)
+            better, n_better, n_worse = _clearly_better(
+                point,
+                samples - point,
+                None,
+                confidence_level,
+                simultaneous=simultaneous,
+                solver=solver,
+            )
 
     rank_low = 1 + n_better
     order = np.argsort(-point, kind="stable")
@@ -191,6 +219,7 @@ def rank_intervals(
         confidence_level=confidence_level,
         simultaneous=simultaneous,
         basis=basis,
+        solver=solver,
     )
 
 
@@ -202,6 +231,7 @@ def leaderboard(
     simultaneous: bool = True,
     n_simulations: int = 10_000,
     random_state: int | np.random.Generator | None = None,
+    solver: SolverName = SOLVER,
 ) -> Leaderboard:
     """
     Rank the models by their mean score on the items, with rank intervals.
@@ -235,6 +265,7 @@ def leaderboard(
         simultaneous: Whether the ranks hold for all the models at once (default), or for each model alone.
         n_simulations: The number of normal draws for the rank intervals.
         random_state: The random state.
+        solver: The solver.
 
     Returns:
         The leaderboard; missing is the share of the items without a score for each model.
@@ -277,6 +308,7 @@ def leaderboard(
         simultaneous=simultaneous,
         n_simulations=n_simulations,
         random_state=random_state,
+        solver=solver,
     )
 
     counts = numerator.notna().sum(axis=1).to_numpy()
@@ -527,8 +559,19 @@ def _clearly_better(
     confidence_level: float,
     *,
     simultaneous: bool,
+    solver: SolverName,
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.int64], npt.NDArray[np.int64]]:
     """Return which element is clearly better than which, and for each element the numbers of better and worse."""
+    if solver == "pyo3":
+        better, n_better, n_worse = _brzo.clearly_better(
+            point,
+            deviations,
+            pair_variance,
+            confidence_level,
+            simultaneous,
+        )
+        return better, n_better.astype(np.int64), n_worse.astype(np.int64)
+
     n = len(point)
     rows, cols = np.nonzero(~np.eye(n, dtype=np.bool_))
     delta = point[rows] - point[cols]
@@ -576,24 +619,28 @@ def _pair_stderr(
     rows: npt.NDArray[np.intp],
     cols: npt.NDArray[np.intp],
 ) -> npt.NDArray[np.float64]:
-    """Standard deviation of every pairwise difference over the draws where both elements are present."""
-    count = np.zeros(len(rows))
-    total = np.zeros(len(rows))
+    """
+    Standard deviation of every pairwise difference over the draws where both elements are present.
 
-    for block in _differences(deviations, rows, cols):
-        present = ~np.isnan(block)
-        count += present.sum(axis=0)
-        total += np.where(present, block, 0.0).sum(axis=0)
+    The sums are exactly rounded (Shewchuk, 1997), as in the Rust core, so that both decide alike;
+    a difference that never varies has the standard deviation 0 exactly, whatever the rounding of its mean.
+    """
+    se = np.full(len(rows), np.nan)
 
-    mean = np.divide(total, count, out=np.zeros(len(rows)), where=count > 0)
-    squares = np.zeros(len(rows))
+    for p, (row, col) in enumerate(zip(rows, cols, strict=True)):
+        difference = deviations[:, row] - deviations[:, col]
+        difference = difference[~np.isnan(difference)]
 
-    for block in _differences(deviations, rows, cols):
-        squares += (np.where(np.isnan(block), 0.0, block - mean) ** 2).sum(axis=0)
+        if len(difference) < 2:  # noqa: PLR2004
+            continue
 
-    se: npt.NDArray[np.float64] = np.sqrt(
-        np.divide(squares, count - 1, out=np.full(len(rows), np.nan), where=count > 1),
-    )
+        if difference.min() == difference.max():
+            se[p] = 0.0
+            continue
+
+        mean = math.fsum(difference) / len(difference)
+        se[p] = math.sqrt(math.fsum((difference - mean) ** 2) / (len(difference) - 1))
+
     return se
 
 

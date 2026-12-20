@@ -290,6 +290,99 @@ pub fn separation(matrix: &ArrayView2<f64>) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// The exactly rounded sum of finite values, as Python's `math.fsum` computes it.
+///
+/// Shewchuk, J.R.: Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates.
+/// Discrete & Computational Geometry 18(3), 305--363 (1997). <https://doi.org/10.1007/PL00009321>
+#[must_use]
+#[allow(clippy::float_cmp)]
+pub fn fsum(values: impl IntoIterator<Item = f64>) -> f64 {
+    let mut partials: Vec<f64> = Vec::new();
+
+    for mut x in values {
+        let mut i = 0;
+
+        for j in 0..partials.len() {
+            let mut y = partials[j];
+
+            if x.abs() < y.abs() {
+                std::mem::swap(&mut x, &mut y);
+            }
+
+            let hi = x + y;
+            let lo = y - (hi - x);
+
+            if lo != 0.0 {
+                partials[i] = lo;
+                i += 1;
+            }
+
+            x = hi;
+        }
+
+        partials.truncate(i);
+        partials.push(x);
+    }
+
+    let Some(mut hi) = partials.pop() else {
+        return 0.0;
+    };
+    let mut lo = 0.0;
+
+    while let Some(y) = partials.pop() {
+        let x = hi;
+        hi = x + y;
+        lo = y - (hi - x);
+
+        if lo != 0.0 {
+            break;
+        }
+    }
+
+    if partials
+        .last()
+        .is_some_and(|&next| (lo < 0.0 && next < 0.0) || (lo > 0.0 && next > 0.0))
+    {
+        let y = lo * 2.0;
+        let x = hi + y;
+
+        if y == x - hi {
+            hi = x;
+        }
+    }
+
+    hi
+}
+
+/// The `q`-quantile of sorted values, as `numpy.quantile` computes it, interpolating from the nearer end.
+///
+/// Hyndman, R.J., Fan, Y.: Sample Quantiles in Statistical Packages.
+/// The American Statistician 50(4), 361--365 (1996), definition 7. <https://doi.org/10.1080/00031305.1996.10473566>
+///
+/// # Panics
+///
+/// Panics if `sorted` is empty.
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::suboptimal_flops
+)]
+pub fn quantile(sorted: &[f64], q: f64) -> f64 {
+    let index = (sorted.len() - 1) as f64 * q;
+    let lo = (index.floor() as usize).min(sorted.len() - 1);
+    let hi = (lo + 1).min(sorted.len() - 1);
+    let gamma = index - lo as f64;
+    let (a, b) = (sorted[lo], sorted[hi]);
+    let difference = b - a;
+
+    if gamma >= 0.5 {
+        b - difference * (1.0 - gamma)
+    } else {
+        a + difference * gamma
+    }
+}
+
 #[cfg(test)]
 pub mod fixtures {
     use crate::Winner;
@@ -322,7 +415,30 @@ pub mod fixtures {
 
 #[cfg(test)]
 mod tests {
-    use super::{Array2, Error, Winner, compared, index, matrices, pairwise_scores, separation};
+    use super::{
+        Array2, Error, Winner, compared, fsum, index, matrices, pairwise_scores, quantile,
+        separation,
+    };
+
+    #[test]
+    fn test_fsum() {
+        assert_eq!(fsum([0.1; 10]), 1.0);
+        assert_eq!(
+            fsum([1e100, 1.0, -1e100, 1e-100, 1e50, -1.0, -1e50]),
+            1e-100
+        );
+        assert_eq!(fsum([1.0, 1e-16, 1e-16]), 1.0000000000000002);
+        assert_eq!(fsum([]), 0.0);
+    }
+
+    #[test]
+    fn test_quantile() {
+        let sorted = [1.0, 2.0, 4.0, 8.0];
+        assert_eq!(quantile(&sorted, 0.0), 1.0);
+        assert_eq!(quantile(&sorted, 0.5), 3.0);
+        assert_eq!(quantile(&sorted, 0.9), 6.800000000000001);
+        assert_eq!(quantile(&sorted, 1.0), 8.0);
+    }
     use ndarray::{Array1, ArrayView1, array};
 
     #[test]

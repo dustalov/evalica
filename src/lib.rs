@@ -57,6 +57,8 @@ pub mod counting;
 pub mod elo;
 /// Defines the errors of every binding.
 pub mod error;
+/// Implements rank intervals.
+pub mod leaderboard;
 /// Implements linear algebra-based rating methods.
 pub mod linalg;
 #[cfg(feature = "python")]

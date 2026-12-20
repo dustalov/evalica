@@ -14,7 +14,9 @@
 //! [boot-algo]: https://www.asc.upenn.edu/sites/default/files/2021-03/Algorithm%20for%20Bootstrapping%20a%20Distribution%20of%20Alpha.pdf
 //! [hayes-macros]: https://afhayes.com/spss-sas-and-r-macros-and-code.html
 
+use crate::checks::check_confidence_level;
 use crate::error::Error;
+use crate::utils::quantile;
 
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis, Zip};
 use rand::rngs::StdRng;
@@ -503,32 +505,11 @@ pub fn alpha_bootstrap_from_factorized(
     })
 }
 
-/// Checks that the confidence level is strictly between 0 and 1.
-///
-/// # Errors
-///
-/// Returns an error if the confidence level is outside (0, 1) or not a number.
-pub fn check_confidence_level(confidence_level: f64) -> Result<(), Error> {
-    if confidence_level > 0.0 && confidence_level < 1.0 {
-        Ok(())
-    } else {
-        Err(Error::Value(
-            "confidence_level must be in (0, 1)".to_owned(),
-        ))
-    }
-}
-
 /// The equal-tailed percentile interval of a bootstrap distribution.
 ///
 /// # Errors
 ///
 /// Returns an error if the confidence level is outside (0, 1) or the distribution is empty.
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::cast_sign_loss,
-    clippy::suboptimal_flops
-)]
 pub fn percentile_interval(
     distribution: &[f64],
     confidence_level: f64,
@@ -544,16 +525,8 @@ pub fn percentile_interval(
     let mut sorted = distribution.to_vec();
     sorted.sort_by(f64::total_cmp);
 
-    // Hyndman & Fan (1996), definition 7, the default of numpy.quantile.
-    let quantile = |q: f64| {
-        let h = (sorted.len() - 1) as f64 * q;
-        let lo = h.floor() as usize;
-        let hi = (lo + 1).min(sorted.len() - 1);
-        sorted[lo] + (h - lo as f64) * (sorted[hi] - sorted[lo])
-    };
-
     let tail = (1.0 - confidence_level) / 2.0;
-    Ok((quantile(tail), quantile(1.0 - tail)))
+    Ok((quantile(&sorted, tail), quantile(&sorted, 1.0 - tail)))
 }
 
 /// Compute Krippendorff's alpha.

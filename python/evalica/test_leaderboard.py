@@ -7,7 +7,7 @@ import hypothesis.strategies as st
 import numpy as np
 import pandas as pd
 import pytest
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis.extra.numpy import arrays
 from scipy.special import ndtri
 
@@ -117,6 +117,56 @@ def test_draws_with_missing() -> None:
     assert board.rank_low.to_dict() == {"a": 1, "b": 2, "c": 3}
     assert board.rank_high.to_dict() == {"a": 1, "b": 2, "c": 3}
     assert board.basis == "draws"
+
+
+@st.composite
+def draw_sets(draw: st.DrawFn) -> tuple[pd.Series[float], npt.NDArray[np.float64]]:
+    n = draw(st.integers(1, 5))
+    scores = draw(arrays(np.float64, n, elements=st.floats(-3, 3), unique=True))
+    samples = draw(arrays(np.float64, (draw(st.integers(2, 40)), n), elements=st.floats(-5, 5) | st.just(np.nan)))
+    assume(((~np.isnan(samples)).sum(axis=0) >= 2).all())
+    return pd.Series(scores, index=[f"m{i}" for i in range(n)]), samples
+
+
+def _same(board: evalica.Leaderboard, reference: evalica.Leaderboard) -> None:
+    pd.testing.assert_frame_equal(board.to_frame(), reference.to_frame(), rtol=1e-12)
+    pd.testing.assert_frame_equal(board.better, reference.better)
+
+
+@pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
+@given(data=draw_sets(), simultaneous=st.booleans())
+def test_solvers_agree_on_draws(data: tuple[pd.Series[float], npt.NDArray[np.float64]], *, simultaneous: bool) -> None:
+    scores, samples = data
+    naive, pyo3 = (
+        evalica.rank_intervals(scores, draws=samples, simultaneous=simultaneous, solver=solver)
+        for solver in ("naive", "pyo3")
+    )
+
+    _same(pyo3, naive)
+    assert (naive.solver, pyo3.solver) == ("naive", "pyo3")
+
+
+@pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
+@given(data=score_sets(), simultaneous=st.booleans())
+def test_solvers_agree_on_stderr(
+    data: tuple[pd.Series[float], npt.NDArray[np.float64]],
+    *,
+    simultaneous: bool,
+) -> None:
+    scores, stderr = data
+    naive, pyo3 = (
+        evalica.rank_intervals(
+            scores,
+            stderr=stderr,
+            simultaneous=simultaneous,
+            n_simulations=300,
+            random_state=0,
+            solver=solver,
+        )
+        for solver in ("naive", "pyo3")
+    )
+
+    _same(pyo3, naive)
 
 
 def test_bootstrap_draws() -> None:
@@ -484,3 +534,10 @@ def test_corrected_needs_the_same_clusters() -> None:
 
     with pytest.raises(ValueError, match="another cluster"):
         evalica.leaderboard(judge, human=human)
+
+
+def test_rank_intervals_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("evalica._leaderboard.PYO3_AVAILABLE", False)
+
+    with pytest.raises(evalica.SolverError):
+        evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0], solver="pyo3")

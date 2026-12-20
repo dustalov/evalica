@@ -49,3 +49,18 @@ pub fn check_damping(damping: f64) -> Result<(), Error> {
         Err(Error::Value("damping must be between 0 and 1".to_owned()))
     }
 }
+
+/// Checks that the confidence level is strictly between 0 and 1.
+///
+/// # Errors
+///
+/// Returns an error if the confidence level is outside (0, 1) or not a number.
+pub fn check_confidence_level(confidence_level: f64) -> Result<(), Error> {
+    if confidence_level > 0.0 && confidence_level < 1.0 {
+        Ok(())
+    } else {
+        Err(Error::Value(
+            "confidence_level must be between 0 and 1".to_owned(),
+        ))
+    }
+}

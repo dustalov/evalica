@@ -8,6 +8,7 @@ __all__ = [
     "alpha_bootstrap",
     "average_win_rate",
     "bradley_terry",
+    "clearly_better",
     "compared",
     "counting",
     "eigen",
@@ -17,6 +18,7 @@ __all__ = [
     "newman",
     "pagerank",
     "pairwise_scores",
+    "rank_draws",
     "separation",
 ]
 
@@ -40,6 +42,13 @@ def bradley_terry(
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
 ) -> tuple[Incomplete, int, bool]: ...
+def clearly_better(
+    scores: Any,
+    deviations: Any,
+    pair_variance: Any | None,
+    confidence_level: SupportsFloat | SupportsIndex,
+    simultaneous: bool,
+) -> tuple[Incomplete, Incomplete, Incomplete]: ...
 def compared(
     xs: Any,
     ys: Any,
@@ -84,4 +93,10 @@ def pagerank(
     limit: SupportsIndex,
 ) -> tuple[Incomplete, int, bool]: ...
 def pairwise_scores(scores: Any) -> Incomplete: ...
+def rank_draws(
+    scores: Any,
+    draws: Any,
+    confidence_level: SupportsFloat | SupportsIndex,
+    simultaneous: bool,
+) -> tuple[tuple[Incomplete, Incomplete, Incomplete], Incomplete, Incomplete, Incomplete]: ...
 def separation(matrix: Any) -> list[list[int]]: ...
