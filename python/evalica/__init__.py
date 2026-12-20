@@ -2029,7 +2029,7 @@ def alpha_bootstrap(
         msg = "n_resamples must be a positive integer"
         raise ValueError(msg)
     if not 0.0 < confidence_level < 1.0:
-        msg = "confidence_level must be in (0, 1)"
+        msg = "confidence_level must be between 0 and 1"
         raise ValueError(msg)
     if random_state is not None and random_state < 0:
         msg = "random_state must be a non-negative integer or None"

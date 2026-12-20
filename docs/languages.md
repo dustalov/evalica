@@ -13,12 +13,16 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Krippendorff's alpha and its bootstrap | ✓ | ✓ | ✓ |
 | Named errors, checked before the computation | ✓ | ✓ | ✓ |
 | Any labels, not only indices | ✓ | | |
+| Rank intervals from bootstrap draws | ✓ | ✓ | ✓ |
+| Rank intervals from a covariance or standard errors | ✓ | ✓¹ | |
+| Leaderboards of per-item scores | ✓ | | |
 | Bradley–Terry covariance | ✓ | | |
 | Bootstrap of pairwise rankings | ✓ | | |
-| Leaderboards with rank intervals | ✓ | | |
 | Tables to pairs | ✓ | | |
 | Judge check | ✓ | | |
 | Command line and web app | ✓ | | |
+
+¹ `leaderboard::clearly_better` takes the normal draws and the variances of the differences; Python draws them with NumPy.
 
 The features only in Python are thin statistical layers over the Rust core, built on NumPy, SciPy and pandas. The Rust crate and the WebAssembly module have the methods themselves.
 
@@ -59,7 +63,7 @@ Every function returns `Result<_, evalica::error::Error>`. The crate runs the sa
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha` and `alphaBootstrap`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function.
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap` and `rankIntervals`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function.
 
 ```javascript
 const { bradleyTerry } = require("evalica");
@@ -82,5 +86,17 @@ await init();
 ```
 
 Python gives the same scores for `bradley_terry([0, 1, 0, 1], [1, 2, 2, 0], [Winner.X, Winner.Y, Winner.Draw, Winner.X])`.
+
+`rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
+
+```javascript
+const { rankIntervals } = require("evalica");
+
+const draws = [3.1, 2.0, 0.0, 2.9, 2.1, NaN, 3.0, 1.9, 0.1, 3.05, 2.0, -0.1];
+const result = rankIntervals([3.0, 2.0, 0.0], draws);
+
+console.log(Array.from(result.rankLow), Array.from(result.rankHigh));
+// [ 1, 2, 3 ] [ 1, 2, 3 ]
+```
 
 A ranking has `scores`, the `elements` they belong to, the `absent` elements that were never compared, and the `iterations` of an iterative method (8 here). Invalid input throws an `Error` whose `name` is the Python exception name, such as `LengthMismatchError`; see [Errors](errors.md). A method that stops at its iteration limit warns with `console.warn`.

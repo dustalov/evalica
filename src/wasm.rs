@@ -1,9 +1,10 @@
 use crate::alpha::{self, Distance};
 use crate::bradley_terry::{bradley_terry, newman};
-use crate::checks::{check_damping, check_non_negative, check_tolerance};
+use crate::checks::{check_confidence_level, check_damping, check_non_negative, check_tolerance};
 use crate::counting::{average_win_rate, counting};
 use crate::elo::elo;
 use crate::error::Error;
+use crate::leaderboard::rank_draws;
 use crate::linalg::{eigen, pagerank};
 use crate::utils::{Compared, compared, separation};
 use crate::{Convergence, Winner};
@@ -129,6 +130,26 @@ pub struct AlphaBootstrap {
     pub high: f64,
     /// The bootstrap distribution of alpha.
     pub distribution: Vec<f64>,
+}
+
+/// Rank intervals from bootstrap draws, in the order of the elements.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Debug, PartialEq)]
+pub struct RankIntervals {
+    /// The best rank that each element can have; 1 is the best.
+    #[wasm_bindgen(js_name = "rankLow")]
+    pub rank_low: Vec<usize>,
+    /// The worst rank that each element can have.
+    #[wasm_bindgen(js_name = "rankHigh")]
+    pub rank_high: Vec<usize>,
+    /// The lower bounds of the per-element percentile intervals.
+    pub low: Vec<f64>,
+    /// The upper bounds of the per-element percentile intervals.
+    pub high: Vec<f64>,
+    /// The share of the draws without a score for each element.
+    pub missing: Vec<f64>,
+    /// Whether element `i` is clearly better than element `j`, at `i * n + j`.
+    pub better: Vec<u8>,
 }
 
 fn winners_view(winners: &[u8]) -> Result<ArrayView1<'_, Winner>, Error> {
@@ -563,7 +584,7 @@ pub fn alpha_bootstrap_wasm(
     random_state: Option<u64>,
 ) -> Result<AlphaBootstrap, Error> {
     let confidence_level = confidence_level.unwrap_or(CONFIDENCE_LEVEL);
-    alpha::check_confidence_level(confidence_level)?;
+    check_confidence_level(confidence_level)?;
 
     let distance = Distance::parse(distance.as_deref().unwrap_or(DISTANCE))?;
     let codes = codes_view(codes, n_units, n_raters)?;
@@ -583,6 +604,59 @@ pub fn alpha_bootstrap_wasm(
         low,
         high,
         distribution: result.distribution,
+    })
+}
+
+#[wasm_bindgen(js_name = "rankIntervals")]
+/// Finds the rank intervals of the scores from bootstrap draws, as `evalica.rank_intervals(scores, draws=...)` in Python.
+///
+/// The draws are row-major, one row of all the elements per resample, with `NaN` for a missing draw.
+///
+/// # Errors
+///
+/// Throws a `ValueError` when the scores are not finite, the draws do not fit the scores,
+/// an element has fewer than two draws, or the confidence level is outside (0, 1).
+#[allow(clippy::needless_pass_by_value)]
+pub fn rank_intervals_wasm(
+    scores: &[f64],
+    draws: &[f64],
+    confidence_level: Option<f64>,
+    simultaneous: Option<bool>,
+) -> Result<RankIntervals, Error> {
+    let n = scores.len();
+
+    if n > 0 && draws.len() % n != 0 {
+        return Err(Error::Value(format!(
+            "draws must be resamples x {n} elements, not {} values",
+            draws.len()
+        )));
+    }
+
+    let draws = ArrayView2::from_shape((draws.len().checked_div(n).unwrap_or(0), n), draws)?;
+    let result = rank_draws(
+        &ArrayView1::from(scores),
+        &draws,
+        confidence_level.unwrap_or(CONFIDENCE_LEVEL),
+        simultaneous.unwrap_or(true),
+    )?;
+
+    Ok(RankIntervals {
+        rank_low: result
+            .ranks
+            .n_better
+            .iter()
+            .map(|better| 1 + better)
+            .collect(),
+        rank_high: result.ranks.n_worse.iter().map(|worse| n - worse).collect(),
+        low: result.low.to_vec(),
+        high: result.high.to_vec(),
+        missing: result.missing.to_vec(),
+        better: result
+            .ranks
+            .better
+            .iter()
+            .map(|&better| u8::from(better))
+            .collect(),
     })
 }
 
@@ -676,6 +750,34 @@ mod tests {
 
         assert_abs_diff_eq!(result.alpha, 1.0, epsilon = 1e-6);
         assert_abs_diff_eq!(result.observed, 0.0, epsilon = 1e-12);
+    }
+
+    #[wasm_bindgen_test]
+    fn test_rank_intervals() {
+        let draws = [
+            3.1,
+            2.0,
+            0.0,
+            2.9,
+            2.1,
+            f64::NAN,
+            3.0,
+            1.9,
+            0.1,
+            3.05,
+            2.0,
+            -0.1,
+        ];
+        let result = rank_intervals_wasm(&[3.0, 2.0, 0.0], &draws, None, None).unwrap();
+
+        assert_eq!(result.rank_low, vec![1, 2, 3]);
+        assert_eq!(result.rank_high, vec![1, 2, 3]);
+        assert_eq!(result.missing, vec![0.0, 0.0, 0.25]);
+        assert_eq!(result.better, vec![0, 1, 1, 0, 0, 1, 0, 0, 0]);
+        assert!(result.low[0] <= 3.0 && 3.0 <= result.high[0]);
+
+        let alone = rank_intervals_wasm(&[3.0, 2.0, 0.0], &draws, Some(0.9), Some(false)).unwrap();
+        assert_eq!(alone.rank_low, vec![1, 2, 3]);
     }
 
     #[wasm_bindgen_test]
@@ -884,7 +986,35 @@ mod tests {
         let confidence = alpha_bootstrap_wasm(&[0, 0], &[1.0], 1, 2, None, None, Some(1.0), None);
         assert_eq!(
             confidence.unwrap_err(),
-            value("confidence_level must be in (0, 1)")
+            value("confidence_level must be between 0 and 1")
+        );
+
+        let ragged = rank_intervals_wasm(&[1.0, 0.0], &[1.0, 0.0, 1.0], None, None);
+        assert_eq!(
+            ragged.unwrap_err(),
+            value("draws must be resamples x 2 elements, not 3 values")
+        );
+
+        let few = rank_intervals_wasm(&[1.0, 0.0], &[1.0, f64::NAN, 1.0, 0.0], None, None);
+        assert_eq!(
+            few.unwrap_err(),
+            value("every element needs at least two draws: [1]")
+        );
+
+        let infinite =
+            rank_intervals_wasm(&[1.0, 0.0], &[1.0, f64::INFINITY, 1.0, 0.0], None, None);
+        assert_eq!(
+            infinite.unwrap_err(),
+            value("draws must be finite or NaN for missing")
+        );
+
+        let empty = rank_intervals_wasm(&[], &[], None, None);
+        assert_eq!(empty.unwrap_err(), value("scores must not be empty"));
+
+        let level = rank_intervals_wasm(&[1.0, 0.0], &[1.0, 0.0, 1.0, 0.0], Some(0.0), None);
+        assert_eq!(
+            level.unwrap_err(),
+            value("confidence_level must be between 0 and 1")
         );
     }
 }

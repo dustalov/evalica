@@ -606,6 +606,36 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         TypeError,
         None,
     ),
+    "too few draws": (
+        partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), draws=[[1.0, np.nan], [1.0, 0.0]]),
+        ValueError,
+        "every element needs at least two draws",
+    ),
+    "infinite draws": (
+        partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), draws=[[1.0, np.inf], [1.0, 0.0]]),
+        ValueError,
+        "draws must be finite or NaN for missing",
+    ),
+    "ragged draws": (
+        partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), draws=[[1.0, 0.0, 1.0]]),
+        ValueError,
+        "draws must be resamples x 2 elements",
+    ),
+    "infinite scores": (
+        partial(evalica.rank_intervals, pd.Series([1.0, np.inf], index=["a", "b"]), stderr=[1.0, 1.0]),
+        ValueError,
+        "scores must be finite",
+    ),
+    "rank confidence level": (
+        partial(
+            evalica.rank_intervals,
+            pd.Series([1.0, 0.0], index=["a", "b"]),
+            stderr=[1.0, 1.0],
+            confidence_level=1.0,
+        ),
+        ValueError,
+        "confidence_level must be between 0 and 1",
+    ),
     "negative index": (
         partial(evalica.matrices, [-1], [0], [Winner.X], index=pd.Index(["a"])),
         IndexError,

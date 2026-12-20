@@ -12,6 +12,7 @@ use crate::bradley_terry::{bradley_terry, newman};
 use crate::counting::{average_win_rate, counting};
 use crate::elo::elo;
 use crate::error::Error;
+use crate::leaderboard::{Ranks, clearly_better, rank_draws};
 use crate::linalg::{eigen, pagerank};
 use crate::utils::{compared, separation};
 use crate::utils::{matrices, pairwise_scores};
@@ -440,14 +441,82 @@ fn alpha_bootstrap_pyo3<'py>(
     }
 }
 
+type RanksPy = (Py<PyArray2<bool>>, Py<PyArray1<usize>>, Py<PyArray1<usize>>);
+
+fn ranks_py(py: Python<'_>, ranks: Ranks) -> RanksPy {
+    (
+        ranks.better.into_pyarray(py).unbind(),
+        ranks.n_better.into_pyarray(py).unbind(),
+        ranks.n_worse.into_pyarray(py).unbind(),
+    )
+}
+
+#[pyfunction(name = "clearly_better")]
+#[pyo3(signature = (scores, deviations, pair_variance, confidence_level, simultaneous))]
+fn clearly_better_pyo3<'py>(
+    py: Python<'py>,
+    scores: &Bound<'py, PyAny>,
+    deviations: &Bound<'py, PyAny>,
+    pair_variance: Option<&Bound<'py, PyAny>>,
+    confidence_level: f64,
+    simultaneous: bool,
+) -> PyResult<RanksPy> {
+    let scores: PyArrayLike1<'py, f64> = scores.extract()?;
+    let deviations: PyArrayLike2<'py, f64> = deviations.extract()?;
+    let pair_variance: Option<PyArrayLike2<'py, f64>> =
+        pair_variance.map(PyAnyMethods::extract).transpose()?;
+    let pair_variance = pair_variance.as_ref().map(|matrix| matrix.as_array());
+
+    let ranks = clearly_better(
+        &scores.as_array(),
+        &deviations.as_array(),
+        pair_variance.as_ref(),
+        confidence_level,
+        simultaneous,
+    )?;
+
+    Ok(ranks_py(py, ranks))
+}
+
+#[pyfunction(name = "rank_draws")]
+fn rank_draws_pyo3<'py>(
+    py: Python<'py>,
+    scores: &Bound<'py, PyAny>,
+    draws: &Bound<'py, PyAny>,
+    confidence_level: f64,
+    simultaneous: bool,
+) -> PyResult<(
+    RanksPy,
+    Py<PyArray1<f64>>,
+    Py<PyArray1<f64>>,
+    Py<PyArray1<f64>>,
+)> {
+    let scores: PyArrayLike1<'py, f64> = scores.extract()?;
+    let draws: PyArrayLike2<'py, f64> = draws.extract()?;
+    let result = rank_draws(
+        &scores.as_array(),
+        &draws.as_array(),
+        confidence_level,
+        simultaneous,
+    )?;
+
+    Ok((
+        ranks_py(py, result.ranks),
+        result.low.into_pyarray(py).unbind(),
+        result.high.into_pyarray(py).unbind(),
+        result.missing.into_pyarray(py).unbind(),
+    ))
+}
+
 #[pymodule]
 #[pyo3(name = "_brzo")]
 mod brzo {
     #[pymodule_export]
     use super::{
-        alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bradley_terry_pyo3, compared_pyo3,
-        counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3,
-        pagerank_pyo3, pairwise_scores_pyo3, separation_pyo3,
+        alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bradley_terry_pyo3,
+        clearly_better_pyo3, compared_pyo3, counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3,
+        matrices_pyo3, newman_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3,
+        separation_pyo3,
     };
 
     /// The version of Evalica Brzo module.

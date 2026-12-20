@@ -715,7 +715,7 @@ def test_alpha_bootstrap_invalid_confidence_level_error(solver: SolverName) -> N
         pytest.skip("Rust extension is not available")
 
     df = pd.DataFrame([[1, 2], [2, 1], [1, 1]]).T
-    with pytest.raises(ValueError, match="confidence_level must be in"):
+    with pytest.raises(ValueError, match="confidence_level must be between 0 and 1"):
         evalica.alpha_bootstrap(df, n_resamples=1000, confidence_level=1.5, solver=solver)
 
 
