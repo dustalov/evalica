@@ -163,6 +163,7 @@ bradley-terry
 elo
 linalg
 leaderboard
+judges
 alpha
 utils
 errors
