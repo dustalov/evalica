@@ -19,6 +19,8 @@ if TYPE_CHECKING:
     from _pytest.fixtures import TopRequest
     from hypothesis.strategies import DrawFn
 
+DATA = Path(__file__).resolve().parent / "data"
+
 
 class Comparison(NamedTuple):
     """A tuple holding comparison data."""
@@ -89,7 +91,7 @@ def comparisons(
 
 @pytest.fixture
 def simple() -> Comparison:
-    df_simple = pd.read_csv(Path(__file__).resolve().parent / "simple.csv", dtype=str)
+    df_simple = pd.read_csv(DATA / "simple.csv", dtype=str)
 
     xs = df_simple["left"].tolist()
     ys = df_simple["right"].tolist()
@@ -100,7 +102,7 @@ def simple() -> Comparison:
 
 @pytest.fixture
 def simple_golden() -> pd.DataFrame:
-    df_golden = pd.read_csv(Path(__file__).resolve().parent / "simple-golden.csv", dtype=str)
+    df_golden = pd.read_csv(DATA / "simple-golden.csv", dtype=str)
 
     df_golden["score"] = df_golden["score"].astype(float)
 
@@ -109,7 +111,7 @@ def simple_golden() -> pd.DataFrame:
 
 @pytest.fixture
 def food() -> Comparison:
-    df_food = pd.read_csv(Path(__file__).resolve().parent / "food.csv", dtype=str)
+    df_food = pd.read_csv(DATA / "food.csv", dtype=str)
 
     xs = df_food["left"].tolist()
     ys = df_food["right"].tolist()
@@ -120,7 +122,7 @@ def food() -> Comparison:
 
 @pytest.fixture
 def food_golden() -> pd.DataFrame:
-    df_golden = pd.read_csv(Path(__file__).resolve().parent / "food-golden.csv", dtype=str)
+    df_golden = pd.read_csv(DATA / "food-golden.csv", dtype=str)
 
     df_golden["score"] = df_golden["score"].astype(float)
 
@@ -129,7 +131,7 @@ def food_golden() -> pd.DataFrame:
 
 @pytest.fixture
 def llmfao() -> Comparison:
-    df_llmfao = pd.read_csv(Path(__file__).resolve().parent / "llmfao.csv", dtype=str)
+    df_llmfao = pd.read_csv(DATA / "llmfao.csv", dtype=str)
 
     xs = df_llmfao["left"].tolist()
     ys = df_llmfao["right"].tolist()
@@ -140,7 +142,7 @@ def llmfao() -> Comparison:
 
 @pytest.fixture
 def llmfao_golden() -> pd.DataFrame:
-    df_golden = pd.read_csv(Path(__file__).resolve().parent / "llmfao-golden.csv", dtype=str)
+    df_golden = pd.read_csv(DATA / "llmfao-golden.csv", dtype=str)
 
     df_golden["score"] = df_golden["score"].astype(float)
 
@@ -150,12 +152,12 @@ def llmfao_golden() -> pd.DataFrame:
 @pytest.fixture
 def codings() -> pd.DataFrame:
     """https://www.asc.upenn.edu/sites/default/files/2021-03/Computing%20Krippendorff%27s%20Alpha-Reliability.pdf"""
-    return pd.read_csv(Path(__file__).resolve().parent / "codings.csv", header=None)
+    return pd.read_csv(DATA / "codings.csv", header=None)
 
 
 @pytest.fixture
 def gcl() -> pd.DataFrame:
-    return pd.read_csv(Path(__file__).resolve().parent / "gcl.csv", header=None, dtype=str)
+    return pd.read_csv(DATA / "gcl.csv", header=None, dtype=str)
 
 
 @composite

@@ -45,15 +45,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Check formatting
-      run: cargo fmt --check
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-    - name: Run clippy
-      run: cargo clippy --locked --all-targets --all-features -- -D warnings
-    - name: Run tests
-      run: cargo test --locked --verbose
-    - name: Generate docs
-      run: cargo doc --locked --verbose --no-deps
+    - name: Check Rust
+      run: make rust
   msrv:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -61,14 +55,9 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Install MSRV toolchain
-      run: |
-        MSRV=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].rust_version')
-        rustup toolchain install "$MSRV" --profile minimal
-        rustup default "$MSRV"
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
     - name: Check with MSRV
-      run: cargo check --locked --all-features
+      run: make msrv
   wasm:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -79,18 +68,14 @@ jobs:
     - name: Install Wasm target
       run: rustup target add wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-    - name: Check Wasm
-      run: cargo check --locked --target wasm32-unknown-unknown --features wasm
     - name: Install cargo-binstall
       uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
     - name: Install wasm-bindgen-cli
       run: |
         WASM_BINDGEN_VERSION=$(cargo metadata --locked --format-version 1 | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
         cargo binstall -y --force "wasm-bindgen-cli@$WASM_BINDGEN_VERSION"
-    - name: Run Wasm tests
-      run: cargo test --locked --target wasm32-unknown-unknown --features wasm
-      env:
-        CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
+    - name: Check Wasm
+      run: make wasm
     - name: Build Wasm package
       run: |
         cargo build --locked --target wasm32-unknown-unknown --features wasm --release
@@ -146,6 +131,7 @@ jobs:
       id-token: write
     env:
       PYTHONPATH: ${{ github.workspace }}/python
+      RUN: ''
     strategy:
       fail-fast: false
       matrix:
@@ -187,28 +173,19 @@ jobs:
         path: .hypothesis/
         key: hypothesis-${{ runner.os }}-${{ matrix.python-version }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: hypothesis-${{ runner.os }}-${{ matrix.python-version }}-
-    - name: Lint with Mypy
-      run: mypy .
-    - name: Lint with ty
-      run: ty check
-    - name: Check Rust extension stubs
-      run: python3 -m mypy.stubtest evalica._brzo
+    - name: Check types
+      run: make types
     - if: matrix.primary
-      name: Check that the Rust extension stubs are generated
-      run: |
-        scripts/stubs.sh
-        git diff --exit-code python/evalica/_brzo.pyi
-    - if: matrix.primary
-      name: Lint with Ruff
-      run: |
-        ruff check
-        ruff format --check
+      name: Lint
+      run: make lint stubs
     - if: matrix.primary
       name: Run tests with coverage
-      run: pytest --cov --junitxml=junit.xml -o junit_family=legacy
+      run: make coverage
+      env:
+        PYTEST_ADDOPTS: --junitxml=junit.xml -o junit_family=legacy
     - if: '!matrix.primary'
-      name: Run tests only
-      run: pytest
+      name: Run tests
+      run: make test
     - if: matrix.primary
       name: Upload coverage to Codecov
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
@@ -221,19 +198,8 @@ jobs:
         report_type: test_results
         use_oidc: true
     - if: matrix.smoke
-      name: Run Module
-      run: |
-        python3 -m evalica.gradio --version
-        python3 -m evalica --input=food.csv pairwise counting
-        python3 -m evalica --input=codings.csv alpha
-    - if: matrix.smoke
-      name: Run CLI
-      run: |
-        evalica --input=food.csv pairwise counting
-        evalica --input=codings.csv alpha --distance=ordinal
-    - if: matrix.smoke
-      name: Lint Jupyter with Mypy
-      run: nbqa mypy *.ipynb docs/*.ipynb docs/case-studies/*.ipynb
+      name: Run the command-line interface
+      run: make cli
     - if: matrix.smoke
       name: Run Jupyter
       run: |
@@ -255,9 +221,9 @@ jobs:
         retention-days: 5
     - if: matrix.primary
       name: Run Sphinx
-      run: sphinx-build -W --keep-going -b html docs/ site/
+      run: make docs
     - name: Run tests (naïve)
-      run: find python/evalica -name "*.so" -delete && pytest
+      run: make naive
     - if: always() && github.event_name != 'pull_request'
       name: Save Hypothesis database
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -335,9 +301,5 @@ jobs:
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: false
-    - name: Validate CITATION.cff
-      run: uvx cffconvert --validate
-    - name: Validate versions
-      run: python3 scripts/version.py
-    - name: Audit workflows with zizmor
-      run: uvx zizmor@1.33.1 --offline --format=github .github/workflows/
+    - name: Validate the metadata and audit the workflows
+      run: make meta

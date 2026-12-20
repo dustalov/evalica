@@ -1,0 +1,37 @@
+name: Bug report
+description: Evalica gives a wrong result, an error, or a crash.
+labels: [bug]
+body:
+  - type: dropdown
+    id: language
+    attributes:
+      label: Language
+      options:
+        - Python
+        - Rust
+        - JavaScript
+        - Command line
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The output of `python -c "import evalica; print(evalica.__version__, evalica.SOLVER)"`, or the crate or npm version.
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: The shortest code and data that show the problem.
+      render: python
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual
+      description: What you expected, what you got, and the full error message if any.
+    validations:
+      required: true
