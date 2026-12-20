@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_check
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from scipy.special import ndtr, ndtri
+from scipy.special import expit, ndtr, ndtri
 
 __version__ = "0.5.0"
 """The version of Evalica."""
@@ -293,6 +293,7 @@ from ._alpha import (  # noqa: E402
     _as_unit_matrix,
     _custom_distance,
 )
+from ._leaderboard import Leaderboard, rank_intervals  # noqa: E402
 from ._pairwise import average_win_rate as average_win_rate_naive  # noqa: E402
 from ._pairwise import bradley_terry as bradley_terry_naive  # noqa: E402
 from ._pairwise import compared as compared_naive  # noqa: E402
@@ -932,6 +933,119 @@ def bradley_terry(
         limit=limit,
         smoothing=smoothing,
     )
+
+
+def bradley_terry_covariance(
+    xs: Collection[T],
+    ys: Collection[T],
+    winners: Collection[Winner],
+    index: pd.Index | None = None,
+    weights: Collection[float] | None = None,
+    *,
+    clusters: Collection[Hashable] | None = None,
+    win_weight: float = 1.0,
+    tie_weight: float = 0.5,
+    smoothing: float = 0.0,
+    solver: SolverName = SOLVER,
+    tolerance: float = 1e-6,
+    limit: int = 100,
+) -> pd.DataFrame:
+    """
+    Estimate how uncertain the Bradley-Terry scores are, also when the comparisons come in clusters.
+
+    Return the sandwich covariance H⁻¹JH⁻¹ of the logarithms of the scores of `bradley_terry`
+    called with the same arguments, where J sums the score contributions within each cluster.
+    The log-scores are centred to sum to zero, which leaves their differences and ranks unchanged;
+    with `smoothing`, H includes the curvature of the penalty, as in arena-rank.
+    Pass it to `rank_intervals` with these logarithms:
+
+        >>> result = bradley_terry(xs, ys, winners)
+        >>> cov = bradley_terry_covariance(xs, ys, winners, clusters=prompts)
+        >>> rank_intervals(np.log(result.scores), cov=cov)
+
+    The covariance does not change when all weights are multiplied by the same number,
+    so weights say how much each comparison counts relative to the others.
+
+    Args:
+        xs: The left-hand side elements.
+        ys: The right-hand side elements.
+        winners: The winner elements.
+        index: The index.
+        weights: The example weights.
+        clusters: The cluster of every comparison, such as its prompt or its user; without it,
+            every comparison is its own cluster.
+        win_weight: The win weight.
+        tie_weight: The tie weight.
+        smoothing: The pseudo-count of wins and comparisons added to every element.
+        solver: The solver.
+        tolerance: The convergence tolerance.
+        limit: The maximum number of iterations.
+
+    Returns:
+        The covariance of the log-scores, indexed by the elements that have scores.
+
+    """
+    result = bradley_terry(
+        xs,
+        ys,
+        winners,
+        index=index,
+        weights=weights,
+        win_weight=win_weight,
+        tie_weight=tie_weight,
+        solver=solver,
+        tolerance=tolerance,
+        limit=limit,
+        smoothing=smoothing,
+    )
+
+    xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
+    groups = _clusters(clusters, len(xs_indexed))
+
+    labels = index.difference(result.absent, sort=False)
+    position = labels.get_indexer(index)
+    log_scores = np.log(result.scores.reindex(labels).to_numpy())
+
+    wins = np.select([winners_array == Winner.Draw, winners_array == Winner.X], [tie_weight, win_weight], 0.0)
+    losses = np.select([winners_array == Winner.Draw, winners_array == Winner.Y], [tie_weight, win_weight], 0.0)
+    wins, losses = weights_array * wins, weights_array * losses
+    keep = (xs_indexed != ys_indexed) & (wins + losses > 0)
+
+    x, y, group = position[xs_indexed[keep]], position[ys_indexed[keep]], groups[keep]
+    scale = float((wins + losses)[keep].max(initial=0.0)) or 1.0
+    wins, losses = wins[keep] / scale, losses[keep] / scale
+
+    n_clusters = len(np.unique(group))
+
+    if len(labels) > 0 and n_clusters < 2:  # noqa: PLR2004
+        msg = "the comparisons must come from at least two clusters"
+        raise ValueError(msg)
+
+    share = expit(log_scores[x] - log_scores[y])
+    residual = wins - (wins + losses) * share
+    curvature = (wins + losses) * share * (1 - share)
+
+    information = np.zeros((len(labels), len(labels)))
+    np.add.at(information, (x, x), curvature)
+    np.add.at(information, (y, y), curvature)
+    np.add.at(information, (x, y), -curvature)
+    np.add.at(information, (y, x), -curvature)
+
+    if smoothing > 0:
+        scores = np.exp(log_scores)
+        information[np.diag_indices_from(information)] += smoothing / scale * scores / scores.mean()
+
+    contributions = np.zeros((n_clusters, len(labels)))
+    _, group = np.unique(group, return_inverse=True)
+    np.add.at(contributions, (group, x), residual)
+    np.add.at(contributions, (group, y), -residual)
+
+    bread = np.linalg.pinv(information, hermitian=True)
+    meat = n_clusters / max(n_clusters - 1, 1) * contributions.T @ contributions
+    centre = np.eye(len(labels)) - 1 / max(len(labels), 1)
+    cov = centre @ bread @ meat @ bread @ centre
+
+    return pd.DataFrame((cov + cov.T) / 2, index=labels, columns=labels)
 
 
 @dataclass(frozen=True)
@@ -1987,6 +2101,7 @@ __all__ = [
     "EigenResult",
     "EloResult",
     "InsufficientRatingsError",
+    "Leaderboard",
     "LengthMismatchError",
     "MatricesResult",
     "NewmanResult",
@@ -2012,6 +2127,7 @@ __all__ = [
     "average_win_rate",
     "bootstrap",
     "bradley_terry",
+    "bradley_terry_covariance",
     "counting",
     "eigen",
     "elo",
@@ -2021,5 +2137,6 @@ __all__ = [
     "pagerank",
     "pairwise_frame",
     "pairwise_scores",
+    "rank_intervals",
     "table_pairs",
 ]
