@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import inspect
 import math
 import numbers
 import os
@@ -1641,8 +1643,8 @@ def bootstrap(
     winners: Collection[Winner],
     weights: Collection[float] | None = None,
     index: pd.Index | None = None,
-    win_weight: float = 1.0,
-    tie_weight: float = 0.5,
+    win_weight: float | None = None,
+    tie_weight: float | None = None,
     solver: SolverName = SOLVER,
     *,
     clusters: Collection[Hashable] | None = None,
@@ -1659,8 +1661,10 @@ def bootstrap(
     the method with the drawn counts as weights. When an element has no comparisons in a resample,
     or the scores of a resample do not exist (ScoresUndefinedError), its draw is missing: it is NaN in
     the distribution, counted in missing, and left out of the intervals; a warning counts the resamples
-    without any scores. BCa raises ValueError for an element whose correction is undefined. Scores defined up to a scale
-    (Bradley-Terry, Newman, eigen, PageRank) of such a resample are rescaled to match the full fit on the rest.
+    without any scores. BCa raises ValueError for an element whose correction is undefined.
+    Scores defined up to a scale (Bradley-Terry, Newman, eigen, PageRank) of such a resample are rescaled
+    to match the full fit on the rest. With the pyo3 solver, Rust refits Evalica's own methods, also when
+    wrapped in functools.partial.
 
     Args:
         method: The ranking method to use.
@@ -1669,8 +1673,8 @@ def bootstrap(
         winners: The winner elements.
         weights: The example weights.
         index: The index.
-        win_weight: The win weight.
-        tie_weight: The tie weight.
+        win_weight: The win weight; None keeps the default of the method.
+        tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
         solver: The solver.
         clusters: The cluster of every comparison, such as its prompt or user; clusters are resampled whole.
         n_resamples: The number of resamples.
@@ -1694,6 +1698,13 @@ def bootstrap(
 
     _, _, index = _indexing(xs, ys, index)
 
+    options: dict[str, Any] = {
+        **{
+            name: value for name, value in (("win_weight", win_weight), ("tie_weight", tie_weight)) if value is not None
+        },
+        **kwargs,
+    }
+
     def fit(counts: npt.NDArray[np.float64]) -> Result:
         return method(
             xs=xs,
@@ -1701,10 +1712,8 @@ def bootstrap(
             winners=winners,
             weights=weights_array * counts[groups],
             index=index,
-            win_weight=win_weight,
-            tie_weight=tie_weight,
             solver=solver,
-            **kwargs,
+            **options,
         )
 
     result = fit(np.ones(n_groups))
@@ -1725,9 +1734,30 @@ def bootstrap(
 
         return scores
 
+    native = _native(method, options) if solver == "pyo3" else None
+
+    def draws_of(counts: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        if native is None:
+            return np.array([draw(row) for row in counts], dtype=np.float64).reshape(len(counts), len(labels))
+
+        name, arguments = native
+        draws, unconverged = _brzo.bootstrap(
+            name,
+            *_prepare(xs, ys, winners, weights_array, index)[:4],
+            total=len(index),
+            groups=groups.astype(np.uintp),
+            counts=counts,
+            **arguments,
+        )
+
+        if unconverged is not None:
+            _warn_unless_converged(name, unconverged, converged=False)
+
+        return np.asarray(draws[:, index.get_indexer(labels)], dtype=np.float64)
+
     rng = np.random.default_rng(random_state)
     resamples = rng.multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=n_resamples)
-    draws = np.array([draw(counts.astype(np.float64)) for counts in resamples]).reshape(n_resamples, len(labels))
+    draws = draws_of(resamples.astype(np.float64))
     undefined = int(np.isnan(draws).all(axis=1).sum()) if len(labels) else 0
 
     if undefined:
@@ -1737,10 +1767,7 @@ def bootstrap(
             stacklevel=2,
         )
 
-    if bootstrap_method == "BCa":
-        jackknife = np.array([draw((np.arange(n_groups) != i).astype(np.float64)) for i in range(n_groups)])
-    else:
-        jackknife = np.empty((n_groups, len(labels)))
+    jackknife = draws_of(1 - np.eye(n_groups)) if bootstrap_method == "BCa" else np.empty((n_groups, len(labels)))
 
     intervals = [
         _interval(label, draws[:, j], point[j], jackknife[:, j], bootstrap_method, confidence_level)
@@ -1769,6 +1796,49 @@ _SCALE_NORMS: dict[type, Callable[[npt.NDArray[np.floating[Any]]], float]] = {
     EigenResult: lambda scores: float(np.linalg.norm(scores)),
     PageRankResult: lambda scores: float(np.sum(scores)),
 }
+
+
+_BOOTSTRAP_NATIVE: dict[Callable[..., Any], str] = {
+    counting: "counting",
+    average_win_rate: "average_win_rate",
+    bradley_terry: "bradley_terry",
+    newman: "newman",
+    eigen: "eigen",
+    pagerank: "pagerank",
+    elo: "elo",
+}
+
+
+_BOOTSTRAP_OPTIONS = frozenset(
+    {
+        "win_weight",
+        "tie_weight",
+        "tolerance",
+        "limit",
+        "smoothing",
+        "v_init",
+        "damping",
+        "initial",
+        "base",
+        "scale",
+        "k",
+    },
+)
+
+
+def _native(method: Callable[..., Any], kwargs: dict[str, object]) -> tuple[str, dict[str, Any]] | None:
+    """Return the name and options of a method that Rust bootstraps, also through functools.partial, or None."""
+    unwrapped, bound = (
+        (method.func, method.keywords) if isinstance(method, functools.partial) and not method.args else (method, {})
+    )
+    name = _BOOTSTRAP_NATIVE.get(unwrapped)
+
+    if name is None:
+        return None
+
+    options = inspect.signature(unwrapped).bind_partial(**{**bound, **kwargs})
+    options.apply_defaults()
+    return name, {key: value for key, value in options.arguments.items() if key in _BOOTSTRAP_OPTIONS}
 
 
 def _check_bootstrap(

@@ -7,6 +7,7 @@ __all__ = [
     "alpha",
     "alpha_bootstrap",
     "average_win_rate",
+    "bootstrap",
     "bradley_terry",
     "clearly_better",
     "compared",
@@ -36,6 +37,28 @@ def alpha_bootstrap(
     random_state: SupportsIndex | None = None,
 ) -> tuple[float, float, float, Incomplete]: ...
 def average_win_rate(matrix: Any) -> Incomplete: ...
+def bootstrap(
+    method: str,
+    xs: Any,
+    ys: Any,
+    winners: Any,
+    weights: Any,
+    total: SupportsIndex,
+    win_weight: SupportsFloat | SupportsIndex,
+    tie_weight: SupportsFloat | SupportsIndex,
+    groups: Any,
+    counts: Any,
+    *,
+    tolerance: SupportsFloat | SupportsIndex | None = None,
+    limit: SupportsIndex | None = None,
+    smoothing: SupportsFloat | SupportsIndex | None = None,
+    v_init: SupportsFloat | SupportsIndex | None = None,
+    damping: SupportsFloat | SupportsIndex | None = None,
+    initial: SupportsFloat | SupportsIndex | None = None,
+    base: SupportsFloat | SupportsIndex | None = None,
+    scale: SupportsFloat | SupportsIndex | None = None,
+    k: SupportsFloat | SupportsIndex | None = None,
+) -> tuple[Incomplete, int | None]: ...
 def bradley_terry(
     matrix: Any,
     smoothing: SupportsFloat | SupportsIndex,

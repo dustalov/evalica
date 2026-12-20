@@ -14,6 +14,10 @@ use crate::elo::elo;
 use crate::error::Error;
 use crate::leaderboard::{Ranks, clearly_better, rank_draws};
 use crate::linalg::{eigen, pagerank};
+use crate::method::{
+    BASE, Comparisons, DAMPING, INITIAL, K, LIMIT, Method, SCALE, SMOOTHING, TOLERANCE, V_INIT,
+    bootstrap,
+};
 use crate::utils::{compared, separation};
 use crate::utils::{matrices, pairwise_scores};
 
@@ -508,15 +512,121 @@ fn rank_draws_pyo3<'py>(
     ))
 }
 
+/// Builds a method from its Python name; the options of other methods are ignored.
+#[allow(clippy::too_many_arguments)]
+fn method_from(
+    name: &str,
+    tolerance: Option<f64>,
+    limit: Option<usize>,
+    smoothing: Option<f64>,
+    v_init: Option<f64>,
+    damping: Option<f64>,
+    initial: Option<f64>,
+    base: Option<f64>,
+    scale: Option<f64>,
+    k: Option<f64>,
+) -> PyResult<Method> {
+    let tolerance = tolerance.unwrap_or(TOLERANCE);
+    let limit = limit.unwrap_or(LIMIT);
+
+    Ok(match name {
+        "counting" => Method::Counting,
+        "average_win_rate" => Method::AverageWinRate,
+        "bradley_terry" => Method::BradleyTerry {
+            tolerance,
+            limit,
+            smoothing: smoothing.unwrap_or(SMOOTHING),
+        },
+        "newman" => Method::Newman {
+            v_init: v_init.unwrap_or(V_INIT),
+            tolerance,
+            limit,
+        },
+        "eigen" => Method::Eigen { tolerance, limit },
+        "pagerank" => Method::PageRank {
+            damping: damping.unwrap_or(DAMPING),
+            tolerance,
+            limit,
+        },
+        "elo" => Method::Elo {
+            initial: initial.unwrap_or(INITIAL),
+            base: base.unwrap_or(BASE),
+            scale: scale.unwrap_or(SCALE),
+            k: k.unwrap_or(K),
+        },
+        _ => return Err(PyValueError::new_err(format!("unknown method {name:?}"))),
+    })
+}
+
+#[pyfunction(name = "bootstrap")]
+#[pyo3(signature = (
+    method, xs, ys, winners, weights, total, win_weight, tie_weight, groups, counts, *,
+    tolerance=None, limit=None, smoothing=None, v_init=None, damping=None,
+    initial=None, base=None, scale=None, k=None,
+))]
+#[allow(clippy::too_many_arguments)]
+fn bootstrap_pyo3<'py>(
+    py: Python<'py>,
+    method: &str,
+    xs: &Bound<'py, PyAny>,
+    ys: &Bound<'py, PyAny>,
+    winners: &Bound<'py, PyAny>,
+    weights: &Bound<'py, PyAny>,
+    total: usize,
+    win_weight: f64,
+    tie_weight: f64,
+    groups: &Bound<'py, PyAny>,
+    counts: &Bound<'py, PyAny>,
+    tolerance: Option<f64>,
+    limit: Option<usize>,
+    smoothing: Option<f64>,
+    v_init: Option<f64>,
+    damping: Option<f64>,
+    initial: Option<f64>,
+    base: Option<f64>,
+    scale: Option<f64>,
+    k: Option<f64>,
+) -> PyResult<(Py<PyArray2<f64>>, Option<usize>)> {
+    let method = method_from(
+        method, tolerance, limit, smoothing, v_init, damping, initial, base, scale, k,
+    )?;
+    let xs = indices(xs)?;
+    let ys = indices(ys)?;
+    let groups = indices(groups)?;
+    let winners: PyArrayLike1<'py, u8> = winners.extract()?;
+    let weights: PyArrayLike1<'py, f64> = weights.extract()?;
+    let counts: PyArrayLike2<'py, f64> = counts.extract()?;
+    let comparisons = Comparisons {
+        xs: xs.as_array(),
+        ys: ys.as_array(),
+        winners: winners_view(&winners)?,
+        total,
+        win_weight,
+        tie_weight,
+    };
+    let result = bootstrap(
+        &method,
+        &comparisons,
+        &weights.as_array(),
+        &groups.as_array(),
+        &counts.as_array(),
+    )?;
+
+    Ok((
+        result.draws.into_pyarray(py).unbind(),
+        result.unconverged.map(|convergence| convergence.iterations),
+    ))
+}
+
 #[pymodule]
 #[pyo3(name = "_brzo")]
 mod brzo {
     #[pymodule_export]
     use super::{
-        alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bradley_terry_pyo3,
-        clearly_better_pyo3, compared_pyo3, counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3,
-        matrices_pyo3, newman_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3,
-        separation_pyo3,
+        alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3,
+        bradley_terry_pyo3, clearly_better_pyo3, compared_pyo3, counting_pyo3, eigen_pyo3,
+        elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3, pagerank_pyo3, pairwise_scores_pyo3,
+        rank_draws_pyo3, separation_pyo3,
     };
 
     /// The version of Evalica Brzo module.

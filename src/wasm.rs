@@ -1,31 +1,21 @@
+use crate::Winner;
 use crate::alpha::{self, Distance};
-use crate::bradley_terry::{bradley_terry, newman};
-use crate::checks::{check_confidence_level, check_damping, check_non_negative, check_tolerance};
-use crate::counting::{average_win_rate, counting};
-use crate::elo::elo;
+use crate::checks::check_confidence_level;
 use crate::error::Error;
 use crate::leaderboard::rank_draws;
-use crate::linalg::{eigen, pagerank};
-use crate::utils::{Compared, compared, separation};
-use crate::{Convergence, Winner};
-use ndarray::{Array1, ArrayView1, ArrayView2};
+use crate::method::{
+    BASE, Comparisons, DAMPING, Fit, INITIAL, K, LIMIT, Method, NEWMAN_TIE_WEIGHT, SCALE,
+    SMOOTHING, TIE_WEIGHT, TOLERANCE, V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap, interval,
+    resample_counts,
+};
+use ndarray::{ArrayView1, ArrayView2};
 use wasm_bindgen::prelude::*;
 
-const WIN_WEIGHT: f64 = 1.0;
-const TIE_WEIGHT: f64 = 0.5;
-const NEWMAN_TIE_WEIGHT: f64 = 1.0;
-const TOLERANCE: f64 = 1e-6;
-const LIMIT: usize = 100;
-const SMOOTHING: f64 = 0.0;
-const V_INIT: f64 = 0.5;
-const DAMPING: f64 = 0.85;
-const INITIAL: f64 = 1000.0;
-const BASE: f64 = 10.0;
-const SCALE: f64 = 400.0;
-const K: f64 = 4.0;
 const DISTANCE: &str = "nominal";
 const N_RESAMPLES: usize = 5000;
 const CONFIDENCE_LEVEL: f64 = 0.95;
+const BOOTSTRAP_N_RESAMPLES: usize = 1000;
+const BOOTSTRAP_METHOD: &str = "percentile";
 
 #[wasm_bindgen]
 extern "C" {
@@ -76,29 +66,27 @@ pub struct Ranking {
 }
 
 impl Ranking {
-    fn new(scores: &Array1<f64>, present: &[bool]) -> Self {
-        let (elements, absent) = (0..present.len()).partition(|&i| present[i]);
+    /// Keeps the scores of the present elements and warns, as Python does, when the method stopped before converging.
+    fn from_fit(method: &Method, fit: &Fit) -> Self {
+        let (elements, absent) = (0..fit.present.len()).partition(|&i| fit.present[i]);
 
-        Self {
-            scores: scores.to_vec(),
-            elements,
-            absent,
-            iterations: None,
-            v: None,
-        }
-    }
-
-    /// Records the iterations and warns, as Python does, when the method stopped before converging.
-    fn converged(mut self, method: &str, convergence: Convergence) -> Self {
-        if !convergence.converged {
+        if let Some(convergence) = fit.convergence
+            && !convergence.converged
+        {
             warn(&format!(
-                "{method} did not converge in {} iterations; increase limit",
+                "{} did not converge in {} iterations; increase limit",
+                method.name(),
                 convergence.iterations
             ));
         }
 
-        self.iterations = Some(convergence.iterations);
-        self
+        Self {
+            scores: fit.scores.to_vec(),
+            elements,
+            absent,
+            iterations: fit.convergence.map(|convergence| convergence.iterations),
+            v: fit.v,
+        }
     }
 }
 
@@ -152,6 +140,28 @@ pub struct RankIntervals {
     pub better: Vec<u8>,
 }
 
+/// The bootstrap of a ranking method, in the order of the scored elements.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Debug, PartialEq)]
+pub struct Bootstrap {
+    /// The scores of the full fit.
+    pub scores: Vec<f64>,
+    /// The indices of the scored elements.
+    pub elements: Vec<usize>,
+    /// The indices of the elements without comparisons, which have no scores.
+    pub absent: Vec<usize>,
+    /// The lower bounds of the confidence intervals.
+    pub low: Vec<f64>,
+    /// The upper bounds of the confidence intervals.
+    pub high: Vec<f64>,
+    /// The standard errors of the scores.
+    pub stderr: Vec<f64>,
+    /// The share of resamples in which each element has no score.
+    pub missing: Vec<f64>,
+    /// The draws, row-major: one row of the scored elements per resample, with `NaN` for a missing draw.
+    pub distribution: Vec<f64>,
+}
+
 fn winners_view(winners: &[u8]) -> Result<ArrayView1<'_, Winner>, Error> {
     Winner::view_from(&ArrayView1::from(winners))
 }
@@ -169,9 +179,10 @@ fn codes_view(
     Ok(ArrayView2::from_shape((n_units, n_raters), codes)?)
 }
 
-/// Applies the checks of every binding; a hint means that the scores exist only for one group.
+/// Ranks the comparisons with the method, checking the options before the input as Python does.
 #[allow(clippy::too_many_arguments)]
-fn checked(
+fn rank(
+    method: Method,
     xs: &[usize],
     ys: &[usize],
     winners: &[u8],
@@ -179,40 +190,30 @@ fn checked(
     weights: Option<Vec<f64>>,
     win_weight: f64,
     tie_weight: f64,
-    hint: Option<&'static str>,
-) -> Result<Compared, Error> {
+) -> Result<Ranking, Error> {
+    method.check(win_weight, tie_weight)?;
     let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
+    let comparisons = comparisons(xs, ys, winners, total, win_weight, tie_weight)?;
+    let fit = method.fit(&comparisons, &ArrayView1::from(&weights))?;
+    Ok(Ranking::from_fit(&method, &fit))
+}
 
-    let result = compared(
-        &ArrayView1::from(xs),
-        &ArrayView1::from(ys),
-        &winners_view(winners)?,
-        &ArrayView1::from(&weights),
+fn comparisons<'a>(
+    xs: &'a [usize],
+    ys: &'a [usize],
+    winners: &'a [u8],
+    total: usize,
+    win_weight: f64,
+    tie_weight: f64,
+) -> Result<Comparisons<'a>, Error> {
+    Ok(Comparisons {
+        xs: ArrayView1::from(xs),
+        ys: ArrayView1::from(ys),
+        winners: winners_view(winners)?,
         total,
         win_weight,
         tie_weight,
-    )?;
-
-    if let Some(hint) = hint {
-        let groups = separation(&(&result.wins + &result.ties).view());
-
-        if groups.len() > 1 {
-            let elements: Vec<usize> = (0..total).filter(|&i| result.present[i]).collect();
-            let groups = groups
-                .into_iter()
-                .map(|group| group.into_iter().map(|i| elements[i]).collect())
-                .collect();
-            return Err(Error::Separated { groups, hint });
-        }
-    }
-
-    Ok(result)
-}
-
-/// Divides the counts by their largest entry, so the iterative solvers never see large numbers.
-fn scale(matrix: &ndarray::Array2<f64>) -> f64 {
-    let max = matrix.iter().copied().fold(0.0, f64::max);
-    if max > 0.0 { max } else { 1.0 }
+    })
 }
 
 #[wasm_bindgen(js_name = "counting")]
@@ -230,11 +231,8 @@ pub fn counting_wasm(
     win_weight: Option<f64>,
     tie_weight: Option<f64>,
 ) -> Result<Ranking, Error> {
-    let Compared {
-        wins,
-        ties,
-        present,
-    } = checked(
+    rank(
+        Method::Counting,
         xs,
         ys,
         winners,
@@ -242,10 +240,7 @@ pub fn counting_wasm(
         weights,
         win_weight.unwrap_or(WIN_WEIGHT),
         tie_weight.unwrap_or(TIE_WEIGHT),
-        None,
-    )?;
-    let scores = counting(&(&wins + &ties).view())?;
-    Ok(Ranking::new(&scores, &present))
+    )
 }
 
 #[wasm_bindgen(js_name = "averageWinRate")]
@@ -263,11 +258,8 @@ pub fn average_win_rate_wasm(
     win_weight: Option<f64>,
     tie_weight: Option<f64>,
 ) -> Result<Ranking, Error> {
-    let Compared {
-        wins,
-        ties,
-        present,
-    } = checked(
+    rank(
+        Method::AverageWinRate,
         xs,
         ys,
         winners,
@@ -275,10 +267,7 @@ pub fn average_win_rate_wasm(
         weights,
         win_weight.unwrap_or(WIN_WEIGHT),
         tie_weight.unwrap_or(TIE_WEIGHT),
-        None,
-    )?;
-    let scores = average_win_rate(&(&wins + &ties).view())?;
-    Ok(Ranking::new(&scores, &present))
+    )
 }
 
 #[wasm_bindgen(js_name = "bradleyTerry")]
@@ -300,39 +289,16 @@ pub fn bradley_terry_wasm(
     limit: Option<usize>,
     smoothing: Option<f64>,
 ) -> Result<Ranking, Error> {
-    let win_weight = win_weight.unwrap_or(WIN_WEIGHT);
-    let tie_weight = tie_weight.unwrap_or(TIE_WEIGHT);
-    let tolerance = tolerance.unwrap_or(TOLERANCE);
-    let smoothing = smoothing.unwrap_or(SMOOTHING);
-
-    check_non_negative("win_weight", win_weight)?;
-    check_non_negative("tie_weight", tie_weight)?;
-    check_tolerance(tolerance)?;
-    check_non_negative("smoothing", smoothing)?;
-
-    let Compared {
-        wins,
-        ties,
-        present,
-    } = checked(
+    rank(
+        MethodJs::bradley_terry(tolerance, limit, smoothing).0,
         xs,
         ys,
         winners,
         total,
         weights,
-        win_weight,
-        tie_weight,
-        (smoothing == 0.0).then_some("set smoothing > 0"),
-    )?;
-    let matrix = &wins + &ties;
-    let scale = scale(&matrix);
-    let (scores, convergence) = bradley_terry(
-        &(matrix / scale).view(),
-        smoothing / scale,
-        tolerance,
-        limit.unwrap_or(LIMIT),
-    )?;
-    Ok(Ranking::new(&scores, &present).converged("bradley_terry", convergence))
+        win_weight.unwrap_or(WIN_WEIGHT),
+        tie_weight.unwrap_or(TIE_WEIGHT),
+    )
 }
 
 #[wasm_bindgen(js_name = "newman")]
@@ -354,46 +320,16 @@ pub fn newman_wasm(
     tolerance: Option<f64>,
     limit: Option<usize>,
 ) -> Result<Ranking, Error> {
-    let v_init = v_init.unwrap_or(V_INIT);
-    let win_weight = win_weight.unwrap_or(WIN_WEIGHT);
-    let tie_weight = tie_weight.unwrap_or(NEWMAN_TIE_WEIGHT);
-    let tolerance = tolerance.unwrap_or(TOLERANCE);
-
-    check_non_negative("win_weight", win_weight)?;
-    check_non_negative("tie_weight", tie_weight)?;
-    check_tolerance(tolerance)?;
-    check_non_negative("v_init", v_init)?;
-
-    let Compared {
-        wins,
-        ties,
-        present,
-    } = checked(
+    rank(
+        MethodJs::newman(v_init, tolerance, limit).0,
         xs,
         ys,
         winners,
         total,
         weights,
-        win_weight,
-        tie_weight,
-        Some("use bradley_terry with smoothing > 0"),
-    )?;
-
-    if ties.iter().any(|&t| t > 0.0) && !wins.iter().any(|&w| w > 0.0) {
-        return Err(Error::TiesWithoutWins);
-    }
-
-    let scale = scale(&(&wins + &ties));
-    let (scores, v, convergence) = newman(
-        &(wins / scale).view(),
-        &(ties / scale).view(),
-        v_init,
-        tolerance,
-        limit.unwrap_or(LIMIT),
-    )?;
-    let mut ranking = Ranking::new(&scores, &present).converged("newman", convergence);
-    ranking.v = Some(v);
-    Ok(ranking)
+        win_weight.unwrap_or(WIN_WEIGHT),
+        tie_weight.unwrap_or(NEWMAN_TIE_WEIGHT),
+    )
 }
 
 #[wasm_bindgen(js_name = "eigen")]
@@ -414,32 +350,16 @@ pub fn eigen_wasm(
     tolerance: Option<f64>,
     limit: Option<usize>,
 ) -> Result<Ranking, Error> {
-    let win_weight = win_weight.unwrap_or(WIN_WEIGHT);
-    let tie_weight = tie_weight.unwrap_or(TIE_WEIGHT);
-    let tolerance = tolerance.unwrap_or(TOLERANCE);
-
-    check_non_negative("win_weight", win_weight)?;
-    check_non_negative("tie_weight", tie_weight)?;
-    check_tolerance(tolerance)?;
-
-    let Compared {
-        wins,
-        ties,
-        present,
-    } = checked(
+    rank(
+        MethodJs::eigen(tolerance, limit).0,
         xs,
         ys,
         winners,
         total,
         weights,
-        win_weight,
-        tie_weight,
-        Some("use pagerank, or bradley_terry with smoothing > 0"),
-    )?;
-    let matrix = &wins + &ties;
-    let scale = scale(&matrix);
-    let (scores, convergence) = eigen(&(matrix / scale).view(), tolerance, limit.unwrap_or(LIMIT))?;
-    Ok(Ranking::new(&scores, &present).converged("eigen", convergence))
+        win_weight.unwrap_or(WIN_WEIGHT),
+        tie_weight.unwrap_or(TIE_WEIGHT),
+    )
 }
 
 #[wasm_bindgen(js_name = "pagerank")]
@@ -461,30 +381,16 @@ pub fn pagerank_wasm(
     tolerance: Option<f64>,
     limit: Option<usize>,
 ) -> Result<Ranking, Error> {
-    let damping = damping.unwrap_or(DAMPING);
-    let win_weight = win_weight.unwrap_or(WIN_WEIGHT);
-    let tie_weight = tie_weight.unwrap_or(TIE_WEIGHT);
-    let tolerance = tolerance.unwrap_or(TOLERANCE);
-
-    check_non_negative("win_weight", win_weight)?;
-    check_non_negative("tie_weight", tie_weight)?;
-    check_tolerance(tolerance)?;
-    check_damping(damping)?;
-
-    let Compared {
-        wins,
-        ties,
-        present,
-    } = checked(
-        xs, ys, winners, total, weights, win_weight, tie_weight, None,
-    )?;
-    let (scores, convergence) = pagerank(
-        &(&wins + &ties).view(),
-        damping,
-        tolerance,
-        limit.unwrap_or(LIMIT),
-    )?;
-    Ok(Ranking::new(&scores, &present).converged("pagerank", convergence))
+    rank(
+        MethodJs::pagerank(damping, tolerance, limit).0,
+        xs,
+        ys,
+        winners,
+        total,
+        weights,
+        win_weight.unwrap_or(WIN_WEIGHT),
+        tie_weight.unwrap_or(TIE_WEIGHT),
+    )
 }
 
 #[wasm_bindgen(js_name = "elo")]
@@ -507,36 +413,104 @@ pub fn elo_wasm(
     win_weight: Option<f64>,
     tie_weight: Option<f64>,
 ) -> Result<Ranking, Error> {
-    let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
-
-    let scores = elo(
-        &ArrayView1::from(xs),
-        &ArrayView1::from(ys),
-        &winners_view(winners)?,
-        &ArrayView1::from(&weights),
+    rank(
+        MethodJs::elo(initial, base, scale, k).0,
+        xs,
+        ys,
+        winners,
         total,
-        initial.unwrap_or(INITIAL),
-        base.unwrap_or(BASE),
-        scale.unwrap_or(SCALE),
-        k.unwrap_or(K),
+        weights,
         win_weight.unwrap_or(WIN_WEIGHT),
         tie_weight.unwrap_or(TIE_WEIGHT),
-    )?;
+    )
+}
 
-    let mut present = vec![false; total];
+/// A ranking method with its options, for `bootstrap`.
+#[wasm_bindgen(js_name = "Method")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MethodJs(Method);
 
-    for ((&x, &y), &weight) in xs.iter().zip(ys).zip(&weights) {
-        if x != y && weight > 0.0 {
-            present[x] = true;
-            present[y] = true;
-        }
+#[wasm_bindgen(js_class = "Method")]
+impl MethodJs {
+    /// Counts the wins, as `evalica.counting`.
+    #[wasm_bindgen]
+    #[must_use]
+    #[allow(clippy::missing_const_for_fn)]
+    pub fn counting() -> Self {
+        Self(Method::Counting)
     }
 
-    let played: Array1<f64> = (0..total)
-        .filter(|&i| present[i])
-        .map(|i| scores[i])
-        .collect();
-    Ok(Ranking::new(&played, &present))
+    /// Averages the pairwise win rates, as `evalica.average_win_rate`.
+    #[wasm_bindgen(js_name = "averageWinRate")]
+    #[must_use]
+    #[allow(clippy::missing_const_for_fn)]
+    pub fn average_win_rate() -> Self {
+        Self(Method::AverageWinRate)
+    }
+
+    /// The Bradley–Terry scores, as `evalica.bradley_terry`.
+    #[wasm_bindgen(js_name = "bradleyTerry")]
+    #[must_use]
+    pub fn bradley_terry(
+        tolerance: Option<f64>,
+        limit: Option<usize>,
+        smoothing: Option<f64>,
+    ) -> Self {
+        Self(Method::BradleyTerry {
+            tolerance: tolerance.unwrap_or(TOLERANCE),
+            limit: limit.unwrap_or(LIMIT),
+            smoothing: smoothing.unwrap_or(SMOOTHING),
+        })
+    }
+
+    /// Newman's scores, as `evalica.newman`.
+    #[wasm_bindgen]
+    #[must_use]
+    pub fn newman(v_init: Option<f64>, tolerance: Option<f64>, limit: Option<usize>) -> Self {
+        Self(Method::Newman {
+            v_init: v_init.unwrap_or(V_INIT),
+            tolerance: tolerance.unwrap_or(TOLERANCE),
+            limit: limit.unwrap_or(LIMIT),
+        })
+    }
+
+    /// The eigenvector scores, as `evalica.eigen`.
+    #[wasm_bindgen]
+    #[must_use]
+    pub fn eigen(tolerance: Option<f64>, limit: Option<usize>) -> Self {
+        Self(Method::Eigen {
+            tolerance: tolerance.unwrap_or(TOLERANCE),
+            limit: limit.unwrap_or(LIMIT),
+        })
+    }
+
+    /// The `PageRank` scores, as `evalica.pagerank`.
+    #[wasm_bindgen]
+    #[must_use]
+    pub fn pagerank(damping: Option<f64>, tolerance: Option<f64>, limit: Option<usize>) -> Self {
+        Self(Method::PageRank {
+            damping: damping.unwrap_or(DAMPING),
+            tolerance: tolerance.unwrap_or(TOLERANCE),
+            limit: limit.unwrap_or(LIMIT),
+        })
+    }
+
+    /// The Elo ratings, as `evalica.elo`.
+    #[wasm_bindgen]
+    #[must_use]
+    pub fn elo(
+        initial: Option<f64>,
+        base: Option<f64>,
+        scale: Option<f64>,
+        k: Option<f64>,
+    ) -> Self {
+        Self(Method::Elo {
+            initial: initial.unwrap_or(INITIAL),
+            base: base.unwrap_or(BASE),
+            scale: scale.unwrap_or(SCALE),
+            k: k.unwrap_or(K),
+        })
+    }
 }
 
 #[wasm_bindgen(js_name = "alpha")]
@@ -660,6 +634,142 @@ pub fn rank_intervals_wasm(
     })
 }
 
+/// Codes every cluster by its first appearance, as `pandas.factorize` does; without clusters, every comparison is its own.
+fn groups(clusters: Option<Vec<usize>>, n: usize) -> Result<Vec<usize>, Error> {
+    let Some(clusters) = clusters else {
+        return Ok((0..n).collect());
+    };
+
+    if clusters.len() != n {
+        return Err(Error::LengthMismatch);
+    }
+
+    let mut codes = std::collections::HashMap::new();
+
+    Ok(clusters
+        .into_iter()
+        .map(|cluster| {
+            let next = codes.len();
+            *codes.entry(cluster).or_insert(next)
+        })
+        .collect())
+}
+
+#[wasm_bindgen(js_name = "bootstrap")]
+/// Computes bootstrap confidence intervals of a ranking method, as `evalica.bootstrap` in Python.
+///
+/// Every resample draws the comparisons, or whole clusters of them, with replacement and refits the method;
+/// a missing draw is `NaN` and left out of the intervals. The interval is percentile or basic; `BCa` is only in Python.
+///
+/// # Errors
+///
+/// Throws an `Error` named after the Python exception when the input or an option is invalid,
+/// the full fit has no scores, or an element has no score in any resample.
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
+pub fn bootstrap_wasm(
+    method: &MethodJs,
+    xs: &[usize],
+    ys: &[usize],
+    winners: &[u8],
+    total: usize,
+    weights: Option<Vec<f64>>,
+    win_weight: Option<f64>,
+    tie_weight: Option<f64>,
+    clusters: Option<Vec<usize>>,
+    n_resamples: Option<usize>,
+    confidence_level: Option<f64>,
+    bootstrap_method: Option<String>,
+    random_state: Option<u64>,
+) -> Result<Bootstrap, Error> {
+    let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
+
+    if weights.len() != xs.len() {
+        return Err(Error::LengthMismatch);
+    }
+
+    let groups = groups(clusters, xs.len())?;
+    let n_groups = groups.iter().max().map_or(0, |&group| group + 1);
+    let n_resamples = n_resamples.unwrap_or(BOOTSTRAP_N_RESAMPLES);
+    let confidence_level = confidence_level.unwrap_or(CONFIDENCE_LEVEL);
+    check_bootstrap(n_groups, n_resamples, confidence_level)?;
+
+    let basic = match bootstrap_method.as_deref().unwrap_or(BOOTSTRAP_METHOD) {
+        "percentile" => false,
+        "basic" => true,
+        "BCa" => {
+            return Err(Error::Value(
+                "BCa is available only in Python; use percentile or basic".to_owned(),
+            ));
+        }
+        other => {
+            return Err(Error::Value(format!(
+                "bootstrap_method must be percentile, basic, or BCa, not {other:?}"
+            )));
+        }
+    };
+
+    let win_weight = win_weight.unwrap_or(WIN_WEIGHT);
+    let tie_weight = tie_weight.unwrap_or_else(|| method.0.tie_weight());
+    method.0.check(win_weight, tie_weight)?;
+
+    let comparisons = comparisons(xs, ys, winners, total, win_weight, tie_weight)?;
+    let counts = resample_counts(n_groups, n_resamples, random_state);
+    let result = bootstrap(
+        &method.0,
+        &comparisons,
+        &ArrayView1::from(&weights),
+        &ArrayView1::from(&groups),
+        &counts.view(),
+    )?;
+
+    if let Some(convergence) = result.unconverged {
+        warn(&format!(
+            "{} did not converge in {} iterations; increase limit",
+            method.0.name(),
+            convergence.iterations
+        ));
+    }
+
+    let undefined = result
+        .draws
+        .rows()
+        .into_iter()
+        .filter(|row| row.iter().all(|draw| draw.is_nan()))
+        .count();
+
+    if undefined > 0 && !result.fit.scores.is_empty() {
+        warn(&format!(
+            "{undefined} of {n_resamples} resamples have no scores and are left out, which can narrow the intervals"
+        ));
+    }
+
+    let point = result.fit.expanded();
+    let ranking = Ranking::from_fit(&method.0, &result.fit);
+    let draws = result.draws.select(ndarray::Axis(1), &ranking.elements);
+    let mut bootstrap = Bootstrap {
+        scores: ranking.scores,
+        elements: ranking.elements,
+        absent: ranking.absent,
+        low: Vec::new(),
+        high: Vec::new(),
+        stderr: Vec::new(),
+        missing: Vec::new(),
+        distribution: draws.iter().copied().collect(),
+    };
+
+    for (column, &element) in draws.columns().into_iter().zip(&bootstrap.elements) {
+        let interval = interval(element, &column, point[element], confidence_level, basic)?;
+        bootstrap.low.push(interval.low);
+        bootstrap.high.push(interval.high);
+        bootstrap.stderr.push(interval.stderr);
+        bootstrap
+            .missing
+            .push(column.iter().filter(|draw| draw.is_nan()).count() as f64 / n_resamples as f64);
+    }
+
+    Ok(bootstrap)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -780,6 +890,110 @@ mod tests {
         assert_eq!(alone.rank_low, vec![1, 2, 3]);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn bootstrap_of(
+        method: &MethodJs,
+        xs: &[usize],
+        ys: &[usize],
+        winners: &[u8],
+        total: usize,
+        clusters: Option<Vec<usize>>,
+        n_resamples: Option<usize>,
+        confidence_level: Option<f64>,
+        bootstrap_method: Option<&str>,
+    ) -> Result<Bootstrap, Error> {
+        bootstrap_wasm(
+            method,
+            xs,
+            ys,
+            winners,
+            total,
+            None,
+            None,
+            None,
+            clusters,
+            n_resamples,
+            confidence_level,
+            bootstrap_method.map(str::to_owned),
+            Some(0),
+        )
+    }
+
+    #[wasm_bindgen_test]
+    fn test_bootstrap() {
+        let xs = [0, 1, 2, 0, 1, 2];
+        let ys = [1, 2, 0, 1, 2, 3];
+        let winners = [1, 1, 1, 1, 2, 0];
+        let method = MethodJs::bradley_terry(None, None, Some(1.0));
+        let result =
+            bootstrap_of(&method, &xs, &ys, &winners, 5, None, Some(50), None, None).unwrap();
+
+        assert_eq!(result.elements, vec![0, 1, 2, 3]);
+        assert_eq!(result.absent, vec![4]);
+        assert_eq!(result.distribution.len(), 50 * 4);
+        assert!(result.missing[3] > 0.0);
+
+        for i in 0..4 {
+            assert!(result.low[i] <= result.high[i]);
+            assert!(result.stderr[i] > 0.0);
+        }
+
+        let again =
+            bootstrap_of(&method, &xs, &ys, &winners, 5, None, Some(50), None, None).unwrap();
+        assert_eq!(again.low, result.low);
+        assert!(
+            again
+                .distribution
+                .iter()
+                .zip(&result.distribution)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+
+        let basic = bootstrap_of(
+            &method,
+            &xs,
+            &ys,
+            &winners,
+            5,
+            None,
+            Some(50),
+            None,
+            Some("basic"),
+        )
+        .unwrap();
+        assert_abs_diff_eq!(
+            basic.low[0] + result.high[0],
+            result.scores[0] + result.scores[0],
+            epsilon = 1e-12
+        );
+
+        let clustered = bootstrap_of(
+            &MethodJs::counting(),
+            &xs,
+            &ys,
+            &winners,
+            5,
+            Some(vec![7, 7, 9, 9, 7, 9]),
+            Some(20),
+            None,
+            None,
+        )
+        .unwrap();
+        let rows: Vec<&[f64]> = clustered.distribution.chunks(4).collect();
+        assert!(rows.iter().all(|row| row[0] >= 1.0));
+    }
+
+    #[wasm_bindgen_test]
+    fn test_bootstrap_newman_tie_weight() {
+        let (xs, ys, winners) = ([0, 1, 2, 0, 1, 2], [1, 2, 0, 2, 0, 1], [1, 1, 1, 0, 0, 2]);
+        let method = MethodJs::newman(None, None, None);
+        let result =
+            bootstrap_of(&method, &xs, &ys, &winners, 3, None, Some(2), None, None).unwrap();
+        let expected =
+            newman_wasm(&xs, &ys, &winners, 3, None, None, None, None, None, None).unwrap();
+        assert_eq!(result.scores, expected.scores);
+    }
+
     #[wasm_bindgen_test]
     fn test_alpha_bootstrap() {
         let codes = vec![
@@ -858,6 +1072,47 @@ mod tests {
             None,
         );
         assert_eq!(negative.unwrap_err(), Error::InvalidWeight);
+
+        let (xs, ys, winners) = ([0, 1], [1, 0], [1, 2]);
+        let counting = MethodJs::counting();
+        let bootstrap_error = |clusters, n_resamples, confidence_level, method| {
+            bootstrap_of(
+                &counting,
+                &xs,
+                &ys,
+                &winners,
+                2,
+                clusters,
+                n_resamples,
+                confidence_level,
+                method,
+            )
+            .unwrap_err()
+        };
+        assert_eq!(
+            bootstrap_error(Some(vec![0, 0]), None, None, None),
+            value("bootstrap needs at least two comparisons, or two clusters")
+        );
+        assert_eq!(
+            bootstrap_error(Some(vec![0]), None, None, None),
+            Error::LengthMismatch
+        );
+        assert_eq!(
+            bootstrap_error(None, Some(0), None, None),
+            value("n_resamples must be positive")
+        );
+        assert_eq!(
+            bootstrap_error(None, None, Some(1.0), None),
+            value("confidence_level must be between 0 and 1")
+        );
+        assert_eq!(
+            bootstrap_error(None, None, None, Some("BCa")),
+            value("BCa is available only in Python; use percentile or basic")
+        );
+        assert_eq!(
+            bootstrap_error(None, None, None, Some("normal")),
+            value("bootstrap_method must be percentile, basic, or BCa, not \"normal\"")
+        );
 
         let overflow = counting_wasm(
             &[0, 1],

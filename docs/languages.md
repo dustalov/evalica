@@ -17,12 +17,14 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Rank intervals from a covariance or standard errors | ✓ | ✓¹ | |
 | Leaderboards of per-item scores | ✓ | | |
 | Bradley–Terry covariance | ✓ | | |
-| Bootstrap of pairwise rankings | ✓ | | |
+| Bootstrap of pairwise rankings | ✓ | ✓ | ✓² |
 | Tables to pairs | ✓ | | |
 | Judge check | ✓ | | |
 | Command line and web app | ✓ | | |
 
 ¹ `leaderboard::clearly_better` takes the normal draws and the variances of the differences; Python draws them with NumPy.
+
+² Percentile and basic intervals; BCa needs SciPy and is only in Python.
 
 The features only in Python are thin statistical layers over the Rust core, built on NumPy, SciPy and pandas. The Rust crate and the WebAssembly module have the methods themselves.
 
@@ -55,7 +57,7 @@ fn main() -> Result<(), evalica::error::Error> {
 }
 ```
 
-Every function returns `Result<_, evalica::error::Error>`. The crate runs the same examples as doctests. The full API is on [docs.rs](https://docs.rs/evalica).
+`method::Method` ranks the comparisons with any method as Python does, dropping the elements that were never compared, and `method::bootstrap` refits it on resamples. Every function returns `Result<_, evalica::error::Error>`. The crate runs the same examples as doctests. The full API is on [docs.rs](https://docs.rs/evalica).
 
 ## JavaScript
 
@@ -63,7 +65,7 @@ Every function returns `Result<_, evalica::error::Error>`. The crate runs the sa
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap` and `rankIntervals`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function.
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap`, `bootstrap` and `rankIntervals`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function.
 
 ```javascript
 const { bradleyTerry } = require("evalica");
@@ -86,6 +88,25 @@ await init();
 ```
 
 Python gives the same scores for `bradley_terry([0, 1, 0, 1], [1, 2, 2, 0], [Winner.X, Winner.Y, Winner.Draw, Winner.X])`.
+
+`bootstrap(method, xs, ys, winners, total)` refits a method built by `Method` on resampled comparisons, as `bootstrap` in Python; its options follow in the order `weights`, `winWeight`, `tieWeight`, `clusters`, `nResamples`, `confidenceLevel`, `bootstrapMethod` and `randomState`, a `BigInt`. It returns the full fit with `low`, `high`, `stderr`, `missing` and the `distribution` of the draws, one row of the scored elements per resample. The resamples come from another generator than NumPy's, so the intervals agree with Python's in distribution, not digit for digit.
+
+```javascript
+const { Method, bootstrap } = require("evalica");
+
+const items = ["pizza", "burger", "sushi"];
+const xs = [0, 1, 0, 1, 2, 0, 2, 1];
+const ys = [1, 2, 2, 0, 0, 1, 1, 0];
+const winners = [1, 2, 0, 1, 2, 1, 1, 2];
+const result = bootstrap(Method.bradleyTerry(undefined, undefined, 1.0), xs, ys, winners, items.length,
+    undefined, undefined, undefined, undefined, 1000, 0.95, "percentile", 42n);
+
+result.elements.forEach((element, i) =>
+    console.log(items[element], result.scores[i].toFixed(3), result.low[i].toFixed(3), result.high[i].toFixed(3)));
+// pizza 1.546 0.778 2.902
+// burger 0.504 0.258 1.158
+// sushi 1.284 0.682 2.027
+```
 
 `rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
 
