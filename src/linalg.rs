@@ -171,6 +171,147 @@ pub fn pagerank(
     })
 }
 
+/// Inverts a square matrix by Gauss–Jordan elimination with partial pivoting, as LAPACK's `getrf` and `getri` do.
+///
+/// Golub, G.H., Van Loan, C.F.: Matrix Computations. 4th edn. Johns Hopkins University Press (2013), Section 3.4.
+///
+/// # Errors
+///
+/// Returns an error if the matrix is not square, or [`Error::ScoreRange`] if it is singular,
+/// which happens when the scores are so far apart that the comparisons carry no information.
+#[allow(clippy::suboptimal_flops)]
+pub fn inverse(matrix: &ArrayView2<f64>) -> Result<Array2<f64>, Error> {
+    let n = matrix.nrows();
+
+    if matrix.ncols() != n {
+        return Err(Error::LengthMismatch);
+    }
+
+    let mut left = matrix.to_owned();
+    let mut right = Array2::eye(n);
+
+    for column in 0..n {
+        let pivot = (column..n)
+            .max_by(|&a, &b| left[[a, column]].abs().total_cmp(&left[[b, column]].abs()))
+            .unwrap_or(column);
+
+        if left[[pivot, column]] == 0.0 || !left[[pivot, column]].is_finite() {
+            return Err(Error::ScoreRange);
+        }
+
+        if pivot != column {
+            for j in 0..n {
+                left.swap([pivot, j], [column, j]);
+                right.swap([pivot, j], [column, j]);
+            }
+        }
+
+        let divisor = left[[column, column]];
+        left.row_mut(column).mapv_inplace(|value| value / divisor);
+        right.row_mut(column).mapv_inplace(|value| value / divisor);
+
+        for row in 0..n {
+            let factor = left[[row, column]];
+
+            if row == column || factor == 0.0 {
+                continue;
+            }
+
+            for j in 0..n {
+                left[[row, j]] -= factor * left[[column, j]];
+                right[[row, j]] -= factor * right[[column, j]];
+            }
+        }
+    }
+
+    Ok(right)
+}
+
+/// The eigenvalues and eigenvectors (columns) of a symmetric matrix by the cyclic Jacobi method.
+///
+/// Golub, G.H., Van Loan, C.F.: Matrix Computations. 4th edn. Johns Hopkins University Press (2013), Section 8.5.
+/// The rotation is skipped once the off-diagonal entry vanishes next to the diagonal, as in
+/// Press, W.H., Teukolsky, S.A., Vetterling, W.T., Flannery, B.P.: Numerical Recipes. 3rd edn.
+/// Cambridge University Press (2007), Section 11.1.
+///
+/// # Errors
+///
+/// Returns an error if the matrix is not square.
+#[allow(
+    clippy::suboptimal_flops,
+    clippy::float_cmp,
+    clippy::many_single_char_names
+)]
+pub fn symmetric_eigen(matrix: &ArrayView2<f64>) -> Result<(Array1<f64>, Array2<f64>), Error> {
+    const SWEEPS: usize = 100;
+
+    let n = matrix.nrows();
+
+    if matrix.ncols() != n {
+        return Err(Error::LengthMismatch);
+    }
+
+    let scale = matrix
+        .iter()
+        .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+
+    if scale == 0.0 {
+        return Ok((Array1::zeros(n), Array2::eye(n)));
+    }
+
+    let mut a = matrix.mapv(|value| value / scale);
+    let mut vectors = Array2::eye(n);
+
+    for _ in 0..SWEEPS {
+        let mut rotated = false;
+
+        for p in 0..n {
+            for q in (p + 1)..n {
+                let apq = a[[p, q]];
+                let small = 100.0 * apq.abs();
+
+                if a[[p, p]].abs() + small == a[[p, p]].abs()
+                    && a[[q, q]].abs() + small == a[[q, q]].abs()
+                {
+                    a[[p, q]] = 0.0;
+                    a[[q, p]] = 0.0;
+                    continue;
+                }
+
+                rotated = true;
+                let theta = (a[[q, q]] - a[[p, p]]) / (2.0 * apq);
+                let t = theta.signum() / (theta.abs() + theta.hypot(1.0));
+                let c = 1.0 / t.hypot(1.0);
+                let s = t * c;
+
+                for k in 0..n {
+                    let (akp, akq) = (a[[k, p]], a[[k, q]]);
+                    a[[k, p]] = c * akp - s * akq;
+                    a[[k, q]] = s * akp + c * akq;
+                }
+
+                for k in 0..n {
+                    let (apk, aqk) = (a[[p, k]], a[[q, k]]);
+                    a[[p, k]] = c * apk - s * aqk;
+                    a[[q, k]] = s * apk + c * aqk;
+                }
+
+                for k in 0..n {
+                    let (vkp, vkq) = (vectors[[k, p]], vectors[[k, q]]);
+                    vectors[[k, p]] = c * vkp - s * vkq;
+                    vectors[[k, q]] = s * vkp + c * vkq;
+                }
+            }
+        }
+
+        if !rotated {
+            break;
+        }
+    }
+
+    Ok((a.diag().mapv(|value| value * scale), vectors))
+}
+
 #[cfg(test)]
 mod tests {
     use approx::assert_relative_eq;
@@ -180,6 +321,49 @@ mod tests {
     use crate::utils::{matrices, weighted_matrix};
 
     use super::*;
+
+    #[test]
+    fn test_symmetric_eigen() {
+        let matrix = array![[4.0, 1.0, 0.5], [1.0, 3.0, -0.25], [0.5, -0.25, 2.0]];
+        let (values, vectors) = symmetric_eigen(&matrix.view()).unwrap();
+        let rebuilt = vectors.dot(&Array2::from_diag(&values)).dot(&vectors.t());
+
+        for (expected, actual) in matrix.iter().zip(rebuilt.iter()) {
+            assert_relative_eq!(*expected, *actual, epsilon = 1e-12);
+        }
+
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        assert_relative_eq!(sorted.iter().sum::<f64>(), 9.0, epsilon = 1e-12);
+
+        let huge = array![[1e300, -1e300], [-1e300, 1e300]];
+        let (values, _) = symmetric_eigen(&huge.view()).unwrap();
+        assert!(values.iter().all(|value| value.is_finite()));
+
+        let (values, vectors) = symmetric_eigen(&Array2::<f64>::zeros((2, 2)).view()).unwrap();
+        assert_eq!(values, array![0.0, 0.0]);
+        assert_eq!(vectors, Array2::<f64>::eye(2));
+        assert!(symmetric_eigen(&Array2::<f64>::zeros((2, 3)).view()).is_err());
+    }
+
+    #[test]
+    fn test_inverse() {
+        let matrix = array![[4.0, 7.0, 2.0], [3.0, 6.0, 1.0], [2.0, 5.0, 3.0]];
+        let product = matrix.dot(&inverse(&matrix.view()).unwrap());
+
+        for ((i, j), &value) in product.indexed_iter() {
+            assert_relative_eq!(value, if i == j { 1.0 } else { 0.0 }, epsilon = 1e-12);
+        }
+
+        assert_eq!(
+            inverse(&array![[1.0, 2.0], [2.0, 4.0]].view()).unwrap_err(),
+            Error::ScoreRange
+        );
+        assert_eq!(
+            inverse(&array![[1.0, 2.0]].view()).unwrap_err(),
+            Error::LengthMismatch
+        );
+    }
 
     #[test]
     fn test_eigen() {

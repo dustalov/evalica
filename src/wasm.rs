@@ -1,8 +1,9 @@
 use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::checks::check_confidence_level;
+use crate::covariance::bradley_terry_covariance;
 use crate::error::Error;
-use crate::leaderboard::rank_draws;
+use crate::leaderboard::{rank_covariance, rank_draws};
 use crate::method::{
     BASE, Comparisons, DAMPING, Fit, INITIAL, K, LIMIT, Method, NEWMAN_TIE_WEIGHT, SCALE,
     SMOOTHING, TIE_WEIGHT, TOLERANCE, V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap, interval,
@@ -16,6 +17,7 @@ const N_RESAMPLES: usize = 5000;
 const CONFIDENCE_LEVEL: f64 = 0.95;
 const BOOTSTRAP_N_RESAMPLES: usize = 1000;
 const BOOTSTRAP_METHOD: &str = "percentile";
+const N_SIMULATIONS: usize = 10_000;
 
 #[wasm_bindgen]
 extern "C" {
@@ -138,6 +140,22 @@ pub struct RankIntervals {
     pub missing: Vec<f64>,
     /// Whether element `i` is clearly better than element `j`, at `i * n + j`.
     pub better: Vec<u8>,
+}
+
+/// The Bradley–Terry scores with the covariance of their logarithms.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Debug, PartialEq)]
+pub struct BradleyTerryCovariance {
+    /// The scores of the present elements.
+    pub scores: Vec<f64>,
+    /// The present elements, in the order of the scores.
+    pub elements: Vec<usize>,
+    /// The elements without comparisons.
+    pub absent: Vec<usize>,
+    /// The number of iterations.
+    pub iterations: Option<usize>,
+    /// The covariance of the log-scores of the present elements, row-major.
+    pub covariance: Vec<f64>,
 }
 
 /// The bootstrap of a ranking method, in the order of the scored elements.
@@ -634,6 +652,63 @@ pub fn rank_intervals_wasm(
     })
 }
 
+#[wasm_bindgen(js_name = "rankIntervalsFromCovariance")]
+/// Finds the rank intervals of the scores from their covariance, as `evalica.rank_intervals(scores, cov=...)`
+/// in Python, which draws the normal deviations from another generator.
+///
+/// The covariance is row-major, such as `bradleyTerryCovariance(...).covariance` with the logarithms of its scores.
+///
+/// # Errors
+///
+/// Throws a `ValueError` when the scores are not finite, the covariance is not a symmetric positive
+/// semi-definite matrix of their size, the confidence level is outside (0, 1), or `nSimulations` is zero.
+#[allow(clippy::needless_pass_by_value)]
+pub fn rank_intervals_from_covariance_wasm(
+    scores: &[f64],
+    cov: &[f64],
+    confidence_level: Option<f64>,
+    simultaneous: Option<bool>,
+    n_simulations: Option<usize>,
+    random_state: Option<u64>,
+) -> Result<RankIntervals, Error> {
+    let n = scores.len();
+
+    if cov.len() != n * n {
+        return Err(Error::Value(format!(
+            "cov must be {n} x {n}, not {} values",
+            cov.len()
+        )));
+    }
+
+    let result = rank_covariance(
+        &ArrayView1::from(scores),
+        &ArrayView2::from_shape((n, n), cov)?,
+        confidence_level.unwrap_or(CONFIDENCE_LEVEL),
+        simultaneous.unwrap_or(true),
+        n_simulations.unwrap_or(N_SIMULATIONS),
+        random_state,
+    )?;
+
+    Ok(RankIntervals {
+        rank_low: result
+            .ranks
+            .n_better
+            .iter()
+            .map(|better| 1 + better)
+            .collect(),
+        rank_high: result.ranks.n_worse.iter().map(|worse| n - worse).collect(),
+        low: result.low.to_vec(),
+        high: result.high.to_vec(),
+        missing: vec![0.0; n],
+        better: result
+            .ranks
+            .better
+            .iter()
+            .map(|&better| u8::from(better))
+            .collect(),
+    })
+}
+
 /// Codes every cluster by its first appearance, as `pandas.factorize` does; without clusters, every comparison is its own.
 fn groups(clusters: Option<Vec<usize>>, n: usize) -> Result<Vec<usize>, Error> {
     let Some(clusters) = clusters else {
@@ -770,6 +845,66 @@ pub fn bootstrap_wasm(
     Ok(bootstrap)
 }
 
+#[wasm_bindgen(js_name = "bradleyTerryCovariance")]
+/// Estimates the covariance of the Bradley–Terry log-scores, as `evalica.bradley_terry_covariance` in Python.
+///
+/// The clusters group the comparisons that are not independent, such as those of one prompt or user;
+/// without them, every comparison is its own cluster. The covariance is row-major, over `elements`.
+///
+/// # Errors
+///
+/// Throws an `Error` named after the Python exception when the input or an option is invalid,
+/// the scores do not exist, or the comparisons come from fewer than two clusters.
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
+pub fn bradley_terry_covariance_wasm(
+    xs: &[usize],
+    ys: &[usize],
+    winners: &[u8],
+    total: usize,
+    weights: Option<Vec<f64>>,
+    win_weight: Option<f64>,
+    tie_weight: Option<f64>,
+    clusters: Option<Vec<usize>>,
+    tolerance: Option<f64>,
+    limit: Option<usize>,
+    smoothing: Option<f64>,
+) -> Result<BradleyTerryCovariance, Error> {
+    let (tolerance, limit, smoothing) = (
+        tolerance.unwrap_or(TOLERANCE),
+        limit.unwrap_or(LIMIT),
+        smoothing.unwrap_or(SMOOTHING),
+    );
+    let method = Method::BradleyTerry {
+        tolerance,
+        limit,
+        smoothing,
+    };
+    let win_weight = win_weight.unwrap_or(WIN_WEIGHT);
+    let tie_weight = tie_weight.unwrap_or(TIE_WEIGHT);
+    method.check(win_weight, tie_weight)?;
+
+    let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
+    let groups = groups(clusters, xs.len())?;
+    let comparisons = comparisons(xs, ys, winners, total, win_weight, tie_weight)?;
+    let result = bradley_terry_covariance(
+        &comparisons,
+        &ArrayView1::from(&weights),
+        &ArrayView1::from(&groups),
+        tolerance,
+        limit,
+        smoothing,
+    )?;
+    let ranking = Ranking::from_fit(&method, &result.fit);
+
+    Ok(BradleyTerryCovariance {
+        scores: ranking.scores,
+        elements: ranking.elements,
+        absent: ranking.absent,
+        iterations: ranking.iterations,
+        covariance: result.cov.iter().copied().collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -890,6 +1025,33 @@ mod tests {
         assert_eq!(alone.rank_low, vec![1, 2, 3]);
     }
 
+    #[wasm_bindgen_test]
+    fn test_rank_intervals_from_covariance() {
+        let cov = [
+            0.04, 0.01, 0.0, 0.0, 0.0, 0.01, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0, 0.04, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.04, 0.02, 0.0, 0.0, 0.0, 0.02, 0.04,
+        ];
+        let scores = [3.0, 2.9, 1.0, 0.0, -0.2];
+        let result =
+            rank_intervals_from_covariance_wasm(&scores, &cov, None, None, None, Some(0)).unwrap();
+
+        assert_eq!(result.rank_low, vec![1, 1, 3, 4, 4]);
+        assert_eq!(result.rank_high, vec![2, 2, 3, 5, 5]);
+        assert_eq!(result.missing, vec![0.0; 5]);
+        assert_abs_diff_eq!(result.low[0], 2.608_007_203_091_989, epsilon = 1e-12);
+
+        let alone = rank_intervals_from_covariance_wasm(
+            &scores,
+            &cov,
+            Some(0.9),
+            Some(false),
+            Some(500),
+            None,
+        )
+        .unwrap();
+        assert_eq!(alone.rank_low[2], 3);
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn bootstrap_of(
         method: &MethodJs,
@@ -917,6 +1079,63 @@ mod tests {
             bootstrap_method.map(str::to_owned),
             Some(0),
         )
+    }
+
+    #[wasm_bindgen_test]
+    fn test_bradley_terry_covariance() {
+        let xs = [0, 1, 2, 0, 1, 2];
+        let ys = [1, 2, 0, 1, 2, 0];
+        let winners = [1, 1, 1, 2, 0, 1];
+        let clusters = Some(vec![0, 0, 1, 1, 2, 2]);
+        let of = |smoothing| {
+            bradley_terry_covariance_wasm(
+                &xs,
+                &ys,
+                &winners,
+                4,
+                None,
+                None,
+                None,
+                clusters.clone(),
+                Some(1e-12),
+                Some(1000),
+                smoothing,
+            )
+        };
+
+        let result = of(None).unwrap();
+        assert_eq!(result.elements, vec![0, 1, 2]);
+        assert_eq!(result.absent, vec![3]);
+
+        // evalica.bradley_terry_covariance(..., clusters=[0, 0, 1, 1, 2, 2], tolerance=1e-12, limit=1000), naive
+        let expected = [
+            1.037_037_037_037_037_4,
+            -0.397_306_397_306_397_6,
+            -0.639_730_639_730_639_7,
+            -0.397_306_397_306_397_6,
+            0.162_840_526_476_890_32,
+            0.234_465_870_829_507_32,
+            -0.639_730_639_730_639_7,
+            0.234_465_870_829_507_32,
+            0.405_264_768_901_132_55,
+        ];
+
+        for (actual, expected) in result.covariance.iter().zip(expected) {
+            assert_abs_diff_eq!(*actual, expected, epsilon = 1e-9);
+        }
+
+        // The same with smoothing=1.0
+        let smoothed = of(Some(1.0)).unwrap();
+        assert_abs_diff_eq!(
+            smoothed.covariance[0],
+            0.349_353_941_337_432_5,
+            epsilon = 1e-9
+        );
+        assert_abs_diff_eq!(
+            smoothed.covariance[4],
+            0.053_415_899_066_113_624,
+            epsilon = 1e-9
+        );
     }
 
     #[wasm_bindgen_test]
@@ -1043,6 +1262,88 @@ mod tests {
                 groups: vec![vec![0], vec![1]],
                 hint: "set smoothing > 0"
             }
+        );
+
+        let one_cluster = bradley_terry_covariance_wasm(
+            &[0, 1],
+            &[1, 2],
+            &[1, 1],
+            3,
+            None,
+            None,
+            None,
+            Some(vec![7, 7]),
+            None,
+            None,
+            Some(1.0),
+        );
+        assert_eq!(
+            one_cluster.unwrap_err(),
+            value("the comparisons must come from at least two clusters")
+        );
+
+        let short_clusters = bradley_terry_covariance_wasm(
+            &[0, 1],
+            &[1, 2],
+            &[1, 1],
+            3,
+            None,
+            None,
+            None,
+            Some(vec![7]),
+            None,
+            None,
+            Some(1.0),
+        );
+        assert_eq!(short_clusters.unwrap_err(), Error::LengthMismatch);
+
+        let short_cov = rank_intervals_from_covariance_wasm(
+            &[1.0, 0.0],
+            &[1.0, 0.0, 1.0],
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            short_cov.unwrap_err(),
+            value("cov must be 2 x 2, not 3 values")
+        );
+
+        let asymmetric = rank_intervals_from_covariance_wasm(
+            &[1.0, 0.0],
+            &[1.0, 0.5, 0.0, 1.0],
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(asymmetric.unwrap_err(), value("cov must be symmetric"));
+
+        let indefinite = rank_intervals_from_covariance_wasm(
+            &[1.0, 0.0],
+            &[1.0, 2.0, 2.0, 1.0],
+            None,
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            indefinite.unwrap_err(),
+            value("cov must be positive semi-definite")
+        );
+
+        let no_simulations = rank_intervals_from_covariance_wasm(
+            &[1.0, 0.0],
+            &[1.0, 0.0, 0.0, 1.0],
+            None,
+            None,
+            Some(0),
+            None,
+        );
+        assert_eq!(
+            no_simulations.unwrap_err(),
+            value("n_simulations must be a positive integer")
         );
 
         let lopsided = bradley_terry_wasm(

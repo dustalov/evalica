@@ -1,8 +1,13 @@
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+use std::f64::consts::TAU;
+
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Zip};
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 
 use crate::checks::check_confidence_level;
 use crate::error::Error;
-use crate::utils::{fsum, quantile};
+use crate::linalg::symmetric_eigen;
+use crate::utils::{fsum, ndtri, quantile};
 
 /// Which element is clearly better than which.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +31,17 @@ pub struct DrawRanks {
     pub high: Array1<f64>,
     /// The share of the draws without a score for each element.
     pub missing: Array1<f64>,
+}
+
+/// The rank intervals from a covariance of the scores.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NormalRanks {
+    /// Which element is clearly better than which.
+    pub ranks: Ranks,
+    /// The lower bounds of the per-element normal intervals.
+    pub low: Array1<f64>,
+    /// The upper bounds of the per-element normal intervals.
+    pub high: Array1<f64>,
 }
 
 fn check_scores(scores: &ArrayView1<f64>) -> Result<(), Error> {
@@ -125,6 +141,131 @@ pub fn rank_draws(
         low,
         high,
         missing,
+    })
+}
+
+/// Checks a covariance matrix of the scores.
+///
+/// # Errors
+///
+/// Returns an error if the matrix is not elements × elements, not finite, not symmetric,
+/// or not positive semi-definite.
+#[allow(clippy::suboptimal_flops)]
+pub fn check_covariance(scores: &ArrayView1<f64>, cov: &ArrayView2<f64>) -> Result<(), Error> {
+    let n = scores.len();
+
+    if cov.dim() != (n, n) {
+        return Err(Error::Value(format!(
+            "cov must be {n} x {n}, not ({}, {})",
+            cov.nrows(),
+            cov.ncols()
+        )));
+    }
+
+    if !cov.iter().all(|value| value.is_finite()) {
+        return Err(Error::Value("cov must be finite".to_owned()));
+    }
+
+    let scale = cov
+        .iter()
+        .fold(0.0_f64, |largest, value| largest.max(value.abs()));
+
+    if !Zip::from(cov)
+        .and(&cov.t())
+        .all(|&a, &b| (a - b).abs() <= 1e-12 * scale + 1e-9 * b.abs())
+    {
+        return Err(Error::Value("cov must be symmetric".to_owned()));
+    }
+
+    let (values, _) = symmetric_eigen(cov)?;
+
+    if values.iter().copied().fold(0.0, f64::min) < -1e-9 * scale {
+        return Err(Error::Value(
+            "cov must be positive semi-definite".to_owned(),
+        ));
+    }
+
+    Ok(())
+}
+
+/// Finds the rank intervals from a covariance of the scores, simulating normal deviations,
+/// as `evalica.rank_intervals(scores, cov=...)` in Python, which draws from another generator.
+///
+/// The deviations are drawn in the order of the scores, best first, so that the order of the input
+/// does not change them; the square root of the covariance comes from its eigendecomposition, as
+/// `numpy.random.Generator.multivariate_normal(method="eigh")` takes it, and the normal draws
+/// from the Box--Muller transform.
+///
+/// Box, G.E.P., Muller, M.E.: A Note on the Generation of Random Normal Deviates.
+/// The Annals of Mathematical Statistics 29(2), 610--611 (1958). <https://doi.org/10.1214/aoms/1177706645>
+///
+/// # Errors
+///
+/// Returns an error if the scores are empty or not finite, the confidence level is outside (0, 1),
+/// the covariance fails [`check_covariance`], or `n_simulations` is zero.
+#[allow(clippy::suboptimal_flops, clippy::manual_midpoint)]
+pub fn rank_covariance(
+    scores: &ArrayView1<f64>,
+    cov: &ArrayView2<f64>,
+    confidence_level: f64,
+    simultaneous: bool,
+    n_simulations: usize,
+    seed: Option<u64>,
+) -> Result<NormalRanks, Error> {
+    check_scores(scores)?;
+    check_confidence_level(confidence_level)?;
+    check_covariance(scores, cov)?;
+
+    if n_simulations == 0 {
+        return Err(Error::Value(
+            "n_simulations must be a positive integer".to_owned(),
+        ));
+    }
+
+    let n = scores.len();
+    let mut by_score: Vec<usize> = (0..n).collect();
+    by_score.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+
+    let sorted = Array2::from_shape_fn((n, n), |(i, j)| cov[[by_score[i], by_score[j]]]);
+    let (values, vectors) = symmetric_eigen(&sorted.view())?;
+    let roots = values.mapv(|value| value.abs().sqrt());
+    let factor = &vectors * &roots;
+
+    let mut rng: StdRng =
+        seed.map_or_else(|| StdRng::from_rng(&mut rand::rng()), StdRng::seed_from_u64);
+    let mut normal = Array1::zeros(n);
+    let mut deviations = Array2::zeros((n_simulations, n));
+
+    for mut draw in deviations.rows_mut() {
+        for value in &mut normal {
+            let radius = (-2.0 * (1.0 - rng.random::<f64>()).ln()).sqrt();
+            *value = radius * (TAU * rng.random::<f64>()).cos();
+        }
+
+        let sample = factor.dot(&normal);
+
+        for (position, &element) in by_score.iter().enumerate() {
+            draw[element] = sample[position];
+        }
+    }
+
+    let variance = cov.diag();
+    let pair_variance = Array2::from_shape_fn((n, n), |(i, j)| {
+        variance[i] + variance[j] - 2.0 * cov[[i, j]]
+    });
+    let ranks = clearly_better(
+        scores,
+        &deviations.view(),
+        Some(&pair_variance.view()),
+        confidence_level,
+        simultaneous,
+    )?;
+    let margin = variance.mapv(|value| ndtri((1.0 + confidence_level) / 2.0) * value.sqrt());
+
+    Ok(NormalRanks {
+        ranks,
+        low: scores - &margin,
+        high: scores + &margin,
     })
 }
 
@@ -326,6 +467,76 @@ fn critical_value(
 mod tests {
     use super::*;
     use ndarray::array;
+
+    #[test]
+    fn test_rank_covariance() {
+        let scores = array![3.0, 2.9, 1.0, 0.0, -0.2];
+        let cov = array![
+            [0.04, 0.01, 0.0, 0.0, 0.0],
+            [0.01, 0.04, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.04, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 0.04, 0.02],
+            [0.0, 0.0, 0.0, 0.02, 0.04]
+        ];
+
+        for simultaneous in [true, false] {
+            let result = rank_covariance(
+                &scores.view(),
+                &cov.view(),
+                0.95,
+                simultaneous,
+                10_000,
+                Some(0),
+            )
+            .unwrap();
+            assert_eq!(result.ranks.n_better, array![0, 0, 2, 3, 3]);
+            assert_eq!(result.ranks.n_worse, array![3, 3, 2, 0, 0]);
+            assert!((result.low[0] - 2.608_007_203_091_989).abs() < 1e-12);
+            assert!((result.high[4] - 0.191_992_796_908_010_8).abs() < 1e-12);
+        }
+
+        let reversed = scores.slice(ndarray::s![..;-1]).to_owned();
+        let flipped = cov.slice(ndarray::s![..;-1, ..;-1]).to_owned();
+        let a = rank_covariance(&scores.view(), &cov.view(), 0.95, true, 100, Some(7)).unwrap();
+        let b =
+            rank_covariance(&reversed.view(), &flipped.view(), 0.95, true, 100, Some(7)).unwrap();
+        assert_eq!(
+            a.ranks.n_better.to_vec(),
+            b.ranks.n_better.iter().rev().copied().collect::<Vec<_>>()
+        );
+
+        let check = |cov: Array2<f64>, message: &str| {
+            let error = rank_covariance(
+                &array![1.0, 0.0].view(),
+                &cov.view(),
+                0.95,
+                true,
+                10,
+                Some(0),
+            )
+            .unwrap_err();
+            assert_eq!(error, Error::Value(message.to_owned()));
+        };
+        check(Array2::zeros((2, 3)), "cov must be 2 x 2, not (2, 3)");
+        check(array![[1.0, f64::NAN], [0.0, 1.0]], "cov must be finite");
+        check(array![[1.0, 0.5], [0.0, 1.0]], "cov must be symmetric");
+        check(
+            array![[1.0, 2.0], [2.0, 1.0]],
+            "cov must be positive semi-definite",
+        );
+        assert_eq!(
+            rank_covariance(
+                &array![1.0, 0.0].view(),
+                &Array2::eye(2).view(),
+                0.95,
+                true,
+                0,
+                None
+            )
+            .unwrap_err(),
+            Error::Value("n_simulations must be a positive integer".to_owned())
+        );
+    }
 
     #[test]
     fn test_far_apart_scores_are_ordered() {

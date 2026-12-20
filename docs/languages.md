@@ -14,15 +14,15 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Named errors, checked before the computation | ✓ | ✓ | ✓ |
 | Any labels, not only indices | ✓ | | |
 | Rank intervals from bootstrap draws | ✓ | ✓ | ✓ |
-| Rank intervals from a covariance or standard errors | ✓ | ✓¹ | |
+| Rank intervals from a covariance or standard errors | ✓ | ✓¹ | ✓¹ |
 | Leaderboards of per-item scores | ✓ | | |
-| Bradley–Terry covariance | ✓ | | |
+| Bradley–Terry covariance | ✓ | ✓ | ✓ |
 | Bootstrap of pairwise rankings | ✓ | ✓ | ✓² |
 | Tables to pairs | ✓ | | |
 | Judge check | ✓ | | |
 | Command line and web app | ✓ | | |
 
-¹ `leaderboard::clearly_better` takes the normal draws and the variances of the differences; Python draws them with NumPy.
+¹ The normal draws come from another generator than NumPy's, so the ranks agree with Python's in distribution, not draw for draw. Standard errors are a diagonal covariance.
 
 ² Percentile and basic intervals; BCa needs SciPy and is only in Python.
 
@@ -57,7 +57,7 @@ fn main() -> Result<(), evalica::error::Error> {
 }
 ```
 
-`method::Method` ranks the comparisons with any method as Python does, dropping the elements that were never compared, and `method::bootstrap` refits it on resamples. Every function returns `Result<_, evalica::error::Error>`. The crate runs the same examples as doctests. The full API is on [docs.rs](https://docs.rs/evalica).
+`method::Method` ranks the comparisons with any method as Python does, dropping the elements that were never compared, and `method::bootstrap` refits it on resamples. `covariance::bradley_terry_covariance` gives the covariance of the Bradley–Terry log-scores, and `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::error::Error>`. The crate runs the same examples as doctests. The full API is on [docs.rs](https://docs.rs/evalica).
 
 ## JavaScript
 
@@ -65,7 +65,7 @@ fn main() -> Result<(), evalica::error::Error> {
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap`, `bootstrap` and `rankIntervals`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function.
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap`, `bootstrap`, `bradleyTerryCovariance`, `rankIntervals` and `rankIntervalsFromCovariance`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function.
 
 ```javascript
 const { bradleyTerry } = require("evalica");
@@ -119,5 +119,26 @@ const result = rankIntervals([3.0, 2.0, 0.0], draws);
 console.log(Array.from(result.rankLow), Array.from(result.rankHigh));
 // [ 1, 2, 3 ] [ 1, 2, 3 ]
 ```
+
+`bradleyTerryCovariance(xs, ys, winners, total)` fits Bradley–Terry and returns its `scores`, `elements`, `absent`, `iterations` and the `covariance` of the log-scores, row-major, as `bradley_terry_covariance` in Python; its options follow in the order `weights`, `winWeight`, `tieWeight`, `clusters`, `tolerance`, `limit` and `smoothing`. `rankIntervalsFromCovariance(scores, cov)` turns it into rank intervals, as `rank_intervals(scores, cov=cov)` in Python; its options are `confidenceLevel`, `simultaneous`, `nSimulations` and `randomState`, a `BigInt`.
+
+```javascript
+const { bradleyTerryCovariance, rankIntervalsFromCovariance } = require("evalica");
+
+const items = ["pizza", "burger", "sushi"];
+const xs = [0, 1, 0, 1, 2, 0, 2, 1];
+const ys = [1, 2, 2, 0, 0, 1, 1, 0];
+const winners = [1, 2, 0, 1, 2, 1, 1, 2];
+const fit = bradleyTerryCovariance(xs, ys, winners, items.length);
+const result = rankIntervalsFromCovariance(fit.scores.map(Math.log), fit.covariance, 0.95, true, 10000, 42n);
+
+fit.elements.forEach((element, i) =>
+    console.log(items[element], Math.log(fit.scores[i]).toFixed(3), result.rankLow[i], result.rankHigh[i]));
+// pizza 0.646 1 3
+// burger -1.049 1 3
+// sushi 0.403 1 3
+```
+
+Eight votes are too few to separate three items, so every rank spans 1 to 3, as in Python.
 
 A ranking has `scores`, the `elements` they belong to, the `absent` elements that were never compared, and the `iterations` of an iterative method (8 here). Invalid input throws an `Error` whose `name` is the Python exception name, such as `LengthMismatchError`; see [Errors](errors.md). A method that stops at its iteration limit warns with `console.warn`.

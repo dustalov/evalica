@@ -353,12 +353,15 @@ def test_covariance_clusters_of_copies(data: Games, solver: SolverName) -> None:
     np.testing.assert_allclose(clustered.loc[cov.index, cov.index].to_numpy(), cov.to_numpy(), atol=1e-6 * scale)
 
 
-@given(data=connected_games())
-def test_covariance_solver_parity(data: Games) -> None:
+@given(data=connected_games(), smoothing=st.sampled_from([0.0, 0.5]), seed=st.integers(0, 2**32 - 1))
+def test_covariance_solver_parity(data: Games, smoothing: float, seed: int) -> None:
     _skip_unavailable("pyo3")
 
-    naive = _covariance(data, "naive")
-    pyo3 = _covariance(data, "pyo3")
+    clusters = np.random.default_rng(seed).integers(0, 3, len(data.xs)).tolist()
+    assume(len(set(clusters)) > 1)
+
+    naive = _covariance(data, "naive", smoothing=smoothing, clusters=clusters)
+    pyo3 = _covariance(data, "pyo3", smoothing=smoothing, clusters=clusters)
 
     np.testing.assert_allclose(pyo3.to_numpy(), naive.to_numpy(), atol=1e-6 * np.abs(naive.to_numpy()).max())
 

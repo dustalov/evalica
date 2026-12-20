@@ -9,6 +9,7 @@ __all__ = [
     "average_win_rate",
     "bootstrap",
     "bradley_terry",
+    "bradley_terry_covariance",
     "clearly_better",
     "compared",
     "counting",
@@ -65,6 +66,19 @@ def bradley_terry(
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
 ) -> tuple[Incomplete, int, bool]: ...
+def bradley_terry_covariance(
+    xs: Any,
+    ys: Any,
+    winners: Any,
+    weights: Any,
+    total: SupportsIndex,
+    win_weight: SupportsFloat | SupportsIndex,
+    tie_weight: SupportsFloat | SupportsIndex,
+    groups: Any,
+    tolerance: SupportsFloat | SupportsIndex,
+    limit: SupportsIndex,
+    smoothing: SupportsFloat | SupportsIndex,
+) -> tuple[Incomplete, list[bool], int, bool]: ...
 def clearly_better(
     scores: Any,
     deviations: Any,

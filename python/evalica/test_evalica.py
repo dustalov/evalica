@@ -131,6 +131,12 @@ def test_pairwise_scores_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
         evalica.pairwise_scores(np.array([1.0, 2.0, 3.0]), solver="pyo3")
 
 
+def test_bradley_terry_covariance_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(evalica, "PYO3_AVAILABLE", False)
+    with pytest.raises(evalica.SolverError):
+        evalica.bradley_terry_covariance(["a", "b"], ["b", "a"], [evalica.Winner.X] * 2, solver="pyo3")
+
+
 def test_version_without_brzo() -> None:
     with unittest.mock.patch.dict(sys.modules, {"evalica._brzo": None}):
         sys.modules.pop("evalica", None)
