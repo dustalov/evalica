@@ -988,6 +988,35 @@ def bradley_terry_covariance(
         The covariance of the log-scores, indexed by the elements that have scores.
 
     """
+    _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
+    _check_limit(limit)
+    _check_tolerance(tolerance)
+    _check_non_negative(smoothing=smoothing)
+
+    xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
+    groups = _clusters(clusters, len(xs_indexed))
+
+    if solver == "pyo3":
+        if not PYO3_AVAILABLE:
+            raise SolverError(solver)
+
+        cov, present, _, converged = _brzo.bradley_terry_covariance(
+            xs_indexed,
+            ys_indexed,
+            winners_array,
+            weights_array,
+            len(index),
+            win_weight,
+            tie_weight,
+            groups,
+            tolerance,
+            limit,
+            smoothing,
+        )
+        _warn_unless_converged(bradley_terry.__name__, limit, converged=converged)
+        labels = index[np.asarray(present, dtype=bool)]
+        return pd.DataFrame(cov, index=labels, columns=labels)
+
     result = bradley_terry(
         xs,
         ys,
@@ -1001,9 +1030,6 @@ def bradley_terry_covariance(
         limit=limit,
         smoothing=smoothing,
     )
-
-    xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
-    groups = _clusters(clusters, len(xs_indexed))
 
     labels = index.difference(result.absent, sort=False)
     position = labels.get_indexer(index)
