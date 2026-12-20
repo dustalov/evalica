@@ -539,6 +539,56 @@ def test_bootstrap_keeps_scale_of_missing_draws(data: Games, name: str) -> None:
             np.testing.assert_allclose(norm(draw[shared]), norm(point[shared]), rtol=1e-9)
 
 
+@pytest.mark.filterwarnings("ignore:.*resamples have no scores:UserWarning")
+@pytest.mark.parametrize("name", [*METHODS, "smoothed"])
+@given(data=games(max_models=4, max_games=8))
+def test_bootstrap_in_rust_matches_the_loop(data: Games, name: str) -> None:
+    _skip_unavailable("pyo3")
+    method = partial(evalica.bradley_terry, smoothing=1.0) if name == "smoothed" else _method(name)
+
+    def run(method: Callable[..., Any]) -> evalica.BootstrapResult | tuple[type, str]:
+        try:
+            return evalica.bootstrap(
+                method,
+                data.xs,
+                data.ys,
+                data.winners,
+                weights=data.weights,
+                n_resamples=20,
+                random_state=0,
+                solver="pyo3",
+            )
+        except ValueError as error:
+            return type(error), str(error)
+        except evalica.ConvergenceWarning:
+            reject()
+
+    native = run(method)
+    loop = run(lambda *args, **kwargs: method(*args, **kwargs))  # noqa: PLW0108
+
+    if isinstance(native, tuple) or isinstance(loop, tuple):
+        assert native == loop
+        return
+
+    pd.testing.assert_frame_equal(native.distribution, loop.distribution, rtol=1e-12)
+    pd.testing.assert_series_equal(native.missing, loop.missing)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", METHODS)
+def test_bootstrap_keeps_the_defaults_of_the_method(name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    xs, ys = ["a", "b", "c", "a", "b", "c"], ["b", "c", "a", "c", "a", "b"]
+    winners = [Winner.X, Winner.X, Winner.X, Winner.Draw, Winner.Draw, Winner.Y]
+    expected = _method(name)(xs, ys, winners, solver=solver).scores
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        result = evalica.bootstrap(_method(name), xs, ys, winners, n_resamples=2, random_state=0, solver=solver)
+
+    pd.testing.assert_series_equal(result.result.scores, expected)
+
+
 X2 = (["a", "b"], ["b", "a"], [Winner.X, Winner.Y])
 
 ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
