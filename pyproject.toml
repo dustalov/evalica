@@ -63,6 +63,7 @@ docs = [
     "furo",
     "huggingface-hub",
     "ipykernel",
+    "ipywidgets",
     "myst-parser",
     "nbsphinx",
     "plotly",
