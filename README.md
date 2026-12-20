@@ -78,6 +78,24 @@ As a result, we obtain [Elo scores](https://en.wikipedia.org/wiki/Elo_rating_sys
 | `sushi` | 1001.99 |
 | `burger` | 996.01 |
 
+### Leaderboards
+
+A leaderboard should say which models are clearly apart and which are not. `rank_intervals` takes scores you already have, given their standard errors, covariance, or bootstrap draws, and returns every model's score with its confidence interval and its range of plausible ranks (Mogstad et al., 2024).
+
+```pycon
+>>> import pandas as pd
+>>> from evalica import rank_intervals
+>>> scores = pd.Series({"model-a": 0.81, "model-b": 0.80, "model-c": 0.62})
+>>> board = rank_intervals(scores, stderr=[0.01, 0.01, 0.02], random_state=0)
+>>> board.to_frame()[["score", "rank_low", "rank_high", "tied_with_leader"]]
+         score  rank_low  rank_high  tied_with_leader
+model-a   0.81         1          2              True
+model-b   0.80         1          2              True
+model-c   0.62         3          3             False
+```
+
+Here, `model-a` and `model-b` share the first place, and `model-c` is clearly third. The ranks hold for all models at once with 95% confidence. For pairwise comparisons, pass the logarithms of the Bradley–Terry scores with `cov=bradley_terry_covariance(...)`, or the `distribution` of `bootstrap` with any method as `draws`. Both accept `clusters`, such as the prompt of every comparison.
+
 ### Across Benchmarks
 
 `table_pairs` turns a table of models and benchmarks into pairwise comparisons for any method: on every benchmark, the higher score wins. Missing scores give no comparisons, so models run on fewer benchmarks are not penalised. Kendall's tau from SciPy checks whether another weighting changes the order.
