@@ -293,6 +293,7 @@ from ._alpha import (  # noqa: E402
     _as_unit_matrix,
     _custom_distance,
 )
+from ._judge import JudgeCheck, judge_check  # noqa: E402
 from ._leaderboard import Leaderboard, leaderboard, rank_intervals  # noqa: E402
 from ._pairwise import average_win_rate as average_win_rate_naive  # noqa: E402
 from ._pairwise import bradley_terry as bradley_terry_naive  # noqa: E402
@@ -2101,6 +2102,7 @@ __all__ = [
     "EigenResult",
     "EloResult",
     "InsufficientRatingsError",
+    "JudgeCheck",
     "Leaderboard",
     "LengthMismatchError",
     "MatricesResult",
@@ -2132,6 +2134,7 @@ __all__ = [
     "eigen",
     "elo",
     "indexing",
+    "judge_check",
     "leaderboard",
     "matrices",
     "newman",

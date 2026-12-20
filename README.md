@@ -153,6 +153,35 @@ Evalica also supports computing [Krippendorff's alpha](https://en.wikipedia.org/
 
 This example demonstrates computing alpha and its [bootstrap confidence intervals](https://en.wikipedia.org/wiki/Bootstrapping_(statistics)) with nominal distance for categorical ratings. Evalica supports multiple distance metrics: `nominal`, `ordinal`, `interval`, `ratio`, or custom distance functions.
 
+For Cohen's and Fleiss' kappa, use [statsmodels](https://www.statsmodels.org/stable/stats.html#interrater-reliability-and-agreement). Its `fleiss_kappa` needs every item rated by every rater, so keep the complete items:
+
+```pycon
+>>> from statsmodels.stats.inter_rater import aggregate_raters, fleiss_kappa
+>>> counts, _ = aggregate_raters(data.dropna(axis="columns").T)
+>>> float(fleiss_kappa(counts))
+0.6414565826330533
+```
+
+### LLM Judges
+
+`judge_check(judge, humans)` runs the alternative annotator test (Calderon et al., 2025): can the judge replace the human annotators? It needs items labelled by at least two humans. When humans labelled only a random subset of the items, `leaderboard(judge_scores, human=human_scores)` corrects the judge's scores with them (PPI++).
+
+```pycon
+>>> from evalica import judge_check
+>>> rng = np.random.default_rng(0)
+>>> truth = rng.integers(0, 3, 100)
+>>> humans = pd.DataFrame(
+...     [np.where(rng.random(100) < 0.8, truth, rng.integers(0, 3, 100)) for _ in range(3)],
+...     index=["ann-1", "ann-2", "ann-3"],
+... )
+>>> judge = pd.Series(np.where(rng.random(100) < 0.85, truth, rng.integers(0, 3, 100)))
+>>> result = judge_check(judge, humans)
+>>> result.passed, result.winning_rate
+(True, 1.0)
+```
+
+Here, the judge can replace every one of the three annotators, so it passes.
+
 ## Command-Line Interface
 
 Evalica also provides a simple command-line interface, allowing the use of these methods in shell scripts and for prototyping.

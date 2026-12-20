@@ -88,3 +88,11 @@ When many comparisons share a prompt or a user, pass `clusters=` to `bradley_ter
 ## 5. Combine Benchmarks
 
 To rank models across benchmarks that not every model ran, turn the table into pairwise comparisons with `table_pairs` and fit any pairwise method. Check with `scipy.stats.kendalltau` whether another weighting of the benchmarks changes the order. To list the pairs that flip between two leaderboards `a` and `b`, take `a.better & b.better.T`: only the pairs that are clearly apart in both count.
+
+## 6. Check the Judge
+
+When an LLM judge produces the scores:
+
+- `alpha` shows whether the human annotators agree beyond chance in the first place; statsmodels has Cohen's and Fleiss' kappa.
+- `judge_check` tests whether the judge can replace them; it needs items labelled by at least two humans.
+- `leaderboard(judge_scores, human=human_scores)` corrects the judge with human scores on a random subset of the items. The subset must be random: labelling only hard or disputed items breaks the correction.
