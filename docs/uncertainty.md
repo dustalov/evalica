@@ -10,7 +10,7 @@ A leaderboard is a set of estimates. This page explains what Evalica's intervals
 
 ## All at Once or One at a Time
 
-By default, the rank intervals hold for all the models at once: with 95% confidence, every model is within its interval. This is the right reading for a published table, where readers compare any rows they like. Pass `simultaneous=False` when you care about one model only, such as your own; its interval is then narrower. On the [Chatbot Arena](case-studies/arena.ipynb) votes, three models are tied with the leader at once, but only one when each is looked at alone.
+By default, the rank intervals hold for all the models at once: with 95% confidence, every model is within its interval. This is the right reading for a published table, where readers compare any rows they like. Pass `simultaneous=False` when you care about one model only, such as your own; its interval is then narrower. On the [WebDev Arena](case-studies/arena.ipynb) votes, 17 models are tied with the leader at once, but 12 when each is looked at alone.
 
 ## Dependent Items
 
@@ -20,7 +20,7 @@ Clustered intervals need many clusters. With fewer than about 30, they come out 
 
 ## Few Comparisons
 
-`bradley_terry_covariance` is a sandwich estimator: correct for many comparisons, too small for few ([Kauermann and Carroll, 2001](https://doi.org/10.1198/016214501753382309)). A model with a handful of votes gets an interval that looks reasonable and means nothing; in the [Chatbot Arena](case-studies/arena.ipynb) data, one model has two votes. Count the comparisons of every model before reading its interval.
+`bradley_terry_covariance` is a sandwich estimator: correct for many comparisons, too small for few ([Kauermann and Carroll, 2001](https://doi.org/10.1198/016214501753382309)). A model with a handful of votes gets an interval that looks reasonable and means nothing; in the [WebDev Arena](case-studies/arena.ipynb) data, one model has a single vote. Count the comparisons of every model before reading its interval.
 
 ## Missing Results
 
