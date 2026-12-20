@@ -87,7 +87,7 @@ When many comparisons share a prompt or a user, pass `clusters=` to `bradley_ter
 
 ## 5. Combine Benchmarks
 
-To rank models across benchmarks that not every model ran, turn the table into pairwise comparisons with `table_pairs` and fit any pairwise method. Check with `scipy.stats.kendalltau` whether another weighting of the benchmarks changes the order. To list the pairs that flip between two leaderboards `a` and `b`, take `a.better & b.better.T`: only the pairs that are clearly apart in both count. The [Open LLM Leaderboard case study](case-studies/open-llm-leaderboard.ipynb) does this on six benchmarks.
+To rank models across benchmarks that not every model ran, turn the table into pairwise comparisons with `table_pairs` and fit any pairwise method. Check with `scipy.stats.kendalltau` whether another weighting of the benchmarks changes the order. To list the pairs that flip between two leaderboards `a` and `b`, take `a.better & b.better.T`: only the pairs that are clearly apart in both count. The [Agent Arena case study](case-studies/agent-arena.ipynb) ranks 32 AI agents on nine signals this way.
 
 ## 6. Check the Judge
 
