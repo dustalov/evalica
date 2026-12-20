@@ -248,8 +248,8 @@ jobs:
         package-manager-cache: false
     - run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
     - run: |
-        wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --out-dir pkg/web --target web
-        wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --out-dir pkg/node --target nodejs
+        wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --out-dir pkg/web --target web --remove-name-section --remove-producers-section
+        wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --out-dir pkg/node --target nodejs --remove-name-section --remove-producers-section
         echo '{"type": "module"}' > pkg/web/package.json
         echo '{"type": "commonjs"}' > pkg/node/package.json
         cp js/package.json js/README.md LICENSE pkg/
