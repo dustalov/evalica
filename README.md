@@ -50,7 +50,7 @@ Name: bradley_terry, dtype: float64
 
 ```
 
-Evalica also computes Elo, eigenvector, PageRank and other ratings; leaderboards with confidence and rank intervals; Krippendorff's alpha; and checks of LLM judges against human annotators. The [documentation](https://evalica.readthedocs.io/) has a [tutorial](https://evalica.readthedocs.io/en/latest/tutorial.html), case studies on WebDev Arena, SWE-bench, Agent Arena, AlpacaEval and MT-Bench, and the [command-line interface](https://evalica.readthedocs.io/en/latest/cli.html). Try it in the [web demo](https://huggingface.co/spaces/dustalov/evalica).
+Evalica also computes Elo, eigenvector, PageRank and other ratings; leaderboards with confidence and rank intervals; Krippendorff's alpha; and checks of LLM judges against human annotators. The [documentation](https://evalica.readthedocs.io/) has a [tutorial](https://evalica.readthedocs.io/en/latest/tutorial.html), case studies on WebDev Arena, SWE-bench, Agent Arena and human versus AI raters, and the [command-line interface](https://evalica.readthedocs.io/en/latest/cli.html). Try it in the [web demo](https://huggingface.co/spaces/dustalov/evalica).
 
 ## Citation
 
