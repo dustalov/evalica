@@ -356,6 +356,22 @@ def test_bradley_terry_covariance_matches_bootstrap() -> None:
     np.testing.assert_allclose(np.sqrt(np.diag(cov)), draws.std()[cov.index], rtol=0.15)
 
 
+def test_bradley_terry_covariance_is_centred_with_many_votes() -> None:
+    rng = np.random.default_rng(1)
+    strengths = np.linspace(-1, 1, 6)
+    xs = rng.integers(0, 6, 3000)
+    ys = (xs + rng.integers(1, 6, 3000)) % 6
+    draws = rng.random(3000) < 0.25
+    wins = rng.random(3000) < 1 / (1 + np.exp(strengths[ys] - strengths[xs]))
+    winners = np.select([draws, wins], [evalica.Winner.Draw, evalica.Winner.X], evalica.Winner.Y).tolist()
+
+    cov = evalica.bradley_terry_covariance(xs.tolist(), ys.tolist(), winners, clusters=(xs * 6 + ys).tolist())
+    matrix = cov.to_numpy()
+
+    np.testing.assert_allclose(matrix.sum(axis=1), 0, atol=1e-12 * np.abs(matrix).max())
+    evalica.rank_intervals(pd.Series(np.zeros(len(cov)), index=cov.index), cov=cov, n_simulations=100)
+
+
 def _judged(
     seed: int,
     models: int = 3,
