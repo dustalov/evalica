@@ -14,9 +14,9 @@ Pasta,0.7403814336665869,4
 Pizza,0.5718366915548537,5
 ```
 
-The input has the columns `left`, `right` and `winner`, where the winner is `left`, `right` or `tie`; see [food.csv](https://github.com/dustalov/evalica/blob/master/food.csv). The other methods are `counting`, `average-win-rate`, `elo`, `eigen`, `pagerank` and `newman`.
+The input has the columns `left`, `right` and `winner`, where the winner is `left`, `right` or `tie`; see [food.csv](https://github.com/dustalov/evalica/blob/master/data/food.csv). The other methods are `counting`, `average-win-rate`, `elo`, `eigen`, `pagerank` and `newman`.
 
-Krippendorff's alpha takes a matrix with one row per rater and one column per unit; see [codings.csv](https://github.com/dustalov/evalica/blob/master/codings.csv).
+Krippendorff's alpha takes a matrix with one row per rater and one column per unit; see [codings.csv](https://github.com/dustalov/evalica/blob/master/data/codings.csv).
 
 ```console
 $ evalica -i codings.csv alpha --distance=nominal

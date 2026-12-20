@@ -31,7 +31,7 @@
 
 - Python: `pip install evalica` or `conda install conda-forge::evalica`
 - Rust: `cargo add evalica`
-- JavaScript: [build the WebAssembly module](https://evalica.readthedocs.io/en/latest/languages.html)
+- JavaScript: `npm install evalica` (see [Rust and JavaScript](https://evalica.readthedocs.io/en/latest/languages.html))
 
 ## Example
 

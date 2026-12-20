@@ -204,6 +204,9 @@ jobs:
         ruff check
         ruff format --check
     - if: matrix.primary
+      name: Run doctests in Markdown
+      run: for page in README.md docs/*.md; do python3 -m doctest "$page"; done
+    - if: matrix.primary
       name: Run tests with coverage
       run: pytest --cov --junitxml=junit.xml -o junit_family=legacy
     - if: '!matrix.primary'
@@ -224,16 +227,16 @@ jobs:
       name: Run Module
       run: |
         python3 -m evalica.gradio --version
-        python3 -m evalica --input=food.csv pairwise counting
-        python3 -m evalica --input=codings.csv alpha
+        python3 -m evalica --input=data/food.csv pairwise counting
+        python3 -m evalica --input=data/codings.csv alpha
     - if: matrix.smoke
       name: Run CLI
       run: |
-        evalica --input=food.csv pairwise counting
-        evalica --input=codings.csv alpha --distance=ordinal
+        evalica --input=data/food.csv pairwise counting
+        evalica --input=data/codings.csv alpha --distance=ordinal
     - if: matrix.smoke
       name: Lint Jupyter with Mypy
-      run: nbqa mypy *.ipynb docs/*.ipynb docs/case-studies/*.ipynb
+      run: nbqa mypy docs/*.ipynb docs/case-studies/*.ipynb
     - if: matrix.smoke
       name: Run Jupyter
       run: |
