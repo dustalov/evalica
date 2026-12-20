@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import warnings
 from functools import partial
 from itertools import combinations
@@ -593,6 +594,7 @@ def test_bootstrap_keeps_the_defaults_of_the_method(name: str, solver: SolverNam
 
 
 X2 = (["a", "b"], ["b", "a"], [Winner.X, Winner.Y])
+BOARD = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0])
 
 ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     "negative weight": (
@@ -688,6 +690,36 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ),
         ValueError,
         "confidence_level must be between 0 and 1",
+    ),
+    "pair size": (
+        partial(evalica.next_pairs, BOARD, top=1, size=0),
+        ValueError,
+        "size must be a positive integer",
+    ),
+    "pair top": (
+        partial(evalica.next_pairs, BOARD, top=0),
+        ValueError,
+        "top must be a positive integer",
+    ),
+    "one element to pair": (
+        partial(evalica.next_pairs, evalica.rank_intervals(pd.Series([1.0], index=["a"]), stderr=[1.0]), top=1),
+        ValueError,
+        "index must have at least two elements",
+    ),
+    "repeated element to pair": (
+        partial(evalica.next_pairs, BOARD, top=1, index=pd.Index(["a", "b", "a"])),
+        ValueError,
+        "index must have unique labels",
+    ),
+    "board outside index": (
+        partial(evalica.next_pairs, BOARD, top=1, index=pd.Index(["a", "c"])),
+        ValueError,
+        r"index has no \['b'\]",
+    ),
+    "pair ranks": (
+        partial(evalica.next_pairs, dataclasses.replace(BOARD, rank_low=pd.Series([3, 1], index=["a", "b"])), top=1),
+        ValueError,
+        "rank_low and rank_high must satisfy 1 <= rank_low <= rank_high <= 2",
     ),
     "negative index": (
         partial(evalica.matrices, [-1], [0], [Winner.X], index=pd.Index(["a"])),

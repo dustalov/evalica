@@ -65,7 +65,7 @@ fn main() -> Result<(), evalica::error::Error> {
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap`, `bootstrap`, `bradleyTerryCovariance`, `rankIntervals` and `rankIntervalsFromCovariance`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function.
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap`, `bootstrap`, `bradleyTerryCovariance`, `rankIntervals`, `rankIntervalsFromCovariance` and `nextPairs`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function.
 
 ```javascript
 const { bradleyTerry } = require("evalica");
@@ -140,5 +140,7 @@ fit.elements.forEach((element, i) =>
 ```
 
 Eight votes are too few to separate three items, so every rank spans 1 to 3, as in Python.
+
+`nextPairs(elements, rankLow, rankHigh, total, top)` chooses the pairs to compare next from the rank intervals of the `elements` out of `total`, as `next_pairs` in Python; its options are `size` and `randomState`, a `BigInt`. It returns the indices `xs` and `ys`, which are empty when the top is found.
 
 A ranking has `scores`, the `elements` they belong to, the `absent` elements that were never compared, and the `iterations` of an iterative method (8 here). Invalid input throws an `Error` whose `name` is the Python exception name, such as `LengthMismatchError`; see [Errors](errors.md). A method that stops at its iteration limit warns with `console.warn`.

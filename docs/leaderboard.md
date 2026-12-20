@@ -52,6 +52,8 @@ Name: bradley_terry, dtype: float64
 
 .. autofunction:: evalica.rank_intervals
 
+.. autofunction:: evalica.next_pairs
+
 .. autoclass:: evalica.Leaderboard
    :members:
 

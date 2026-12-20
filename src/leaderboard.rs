@@ -463,6 +463,112 @@ fn critical_value(
     quantile(&largest, confidence_level)
 }
 
+/// Chooses the pairs to compare next, as `evalica.next_pairs` in Python.
+///
+/// Of the `total` elements, `present` lists those with the rank intervals `rank_low` and `rank_high`;
+/// with `a` elements missing, an element can rank as low as `rank_high + a`, and a missing element
+/// anywhere. The undecided elements are those whose interval crosses the border between rank `top`
+/// and `top + 1`. Each row of `uniforms` gives a pair of two different undecided elements, the
+/// first picking `x` and the second `y`; a single undecided element meets a random other element,
+/// and the first uniform decides which of them is `x`. Without undecided elements, there are no pairs.
+///
+/// Busa-Fekete, R., Szörényi, B., Cheng, W., Weng, P., Hüllermeier, E.: Top-k Selection based on
+/// Adaptive Sampling of Noisy Preferences. Proceedings of ICML, 1094--1102 (2013).
+/// <https://proceedings.mlr.press/v28/busa-fekete13.html>
+///
+/// # Errors
+///
+/// Returns an error if there are fewer than two elements, `top` is zero, `present` repeats an element
+/// or names one outside `total`, the lengths do not match, the ranks do not satisfy
+/// `1 <= rank_low <= rank_high <= present.len()`, or a uniform is outside [0, 1).
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+pub fn next_pairs(
+    total: usize,
+    present: &ArrayView1<usize>,
+    rank_low: &ArrayView1<usize>,
+    rank_high: &ArrayView1<usize>,
+    top: usize,
+    uniforms: &ArrayView2<f64>,
+) -> Result<(Vec<usize>, Vec<usize>), Error> {
+    let n = present.len();
+
+    if total < 2 {
+        return Err(Error::Value(
+            "index must have at least two elements".to_owned(),
+        ));
+    }
+
+    if top == 0 {
+        return Err(Error::Value("top must be a positive integer".to_owned()));
+    }
+
+    if rank_low.len() != n || rank_high.len() != n || uniforms.ncols() != 2 {
+        return Err(Error::LengthMismatch);
+    }
+
+    if present.iter().any(|&element| element >= total) {
+        return Err(Error::IndexOutOfRange);
+    }
+
+    let mut low = vec![1; total];
+    let mut high = vec![total; total];
+    let mut seen = vec![false; total];
+
+    for (k, &element) in present.iter().enumerate() {
+        if std::mem::replace(&mut seen[element], true) {
+            return Err(Error::Value("index must have unique labels".to_owned()));
+        }
+
+        if !(1 <= rank_low[k] && rank_low[k] <= rank_high[k] && rank_high[k] <= n) {
+            return Err(Error::Value(format!(
+                "rank_low and rank_high must satisfy 1 <= rank_low <= rank_high <= {n}"
+            )));
+        }
+
+        low[element] = rank_low[k];
+        high[element] = rank_high[k] + (total - n);
+    }
+
+    if !uniforms.iter().all(|value| (0.0..1.0).contains(value)) {
+        return Err(Error::Value("uniforms must be in [0, 1)".to_owned()));
+    }
+
+    let undecided: Vec<usize> = (0..total)
+        .filter(|&element| low[element] <= top && top < high[element])
+        .collect();
+    let mut xs = Vec::with_capacity(uniforms.nrows());
+    let mut ys = Vec::with_capacity(uniforms.nrows());
+
+    match undecided[..] {
+        [] => {}
+        [x] => {
+            for draw in uniforms.rows() {
+                let y = (draw[1] * (total - 1) as f64) as usize;
+                let y = y + usize::from(y >= x);
+                let (x, y) = if draw[0] < 0.5 { (x, y) } else { (y, x) };
+                xs.push(x);
+                ys.push(y);
+            }
+        }
+        _ => {
+            let count = undecided.len();
+
+            for draw in uniforms.rows() {
+                let i = (draw[0] * count as f64) as usize;
+                let j = (draw[1] * (count - 1) as f64) as usize;
+                xs.push(undecided[i]);
+                ys.push(undecided[j + usize::from(j >= i)]);
+            }
+        }
+    }
+
+    Ok((xs, ys))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

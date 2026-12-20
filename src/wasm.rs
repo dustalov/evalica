@@ -3,13 +3,15 @@ use crate::alpha::{self, Distance};
 use crate::bradley_terry::bradley_terry_covariance;
 use crate::checks::check_confidence_level;
 use crate::error::Error;
-use crate::leaderboard::{rank_covariance, rank_draws};
+use crate::leaderboard::{next_pairs, rank_covariance, rank_draws};
 use crate::method::{
     BASE, Comparisons, DAMPING, Fit, INITIAL, K, LIMIT, Method, NEWMAN_TIE_WEIGHT, SCALE,
     SMOOTHING, TIE_WEIGHT, TOLERANCE, V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap, interval,
     resample_counts,
 };
-use ndarray::{ArrayView1, ArrayView2};
+use ndarray::{Array2, ArrayView1, ArrayView2};
+use rand::rngs::StdRng;
+use rand::{RngExt, SeedableRng};
 use wasm_bindgen::prelude::*;
 
 const DISTANCE: &str = "nominal";
@@ -705,6 +707,58 @@ pub fn rank_intervals_from_covariance_wasm(
             .map(|&better| u8::from(better))
             .collect(),
     })
+}
+
+/// The pairs to compare next, as element indices.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Debug, PartialEq, Eq)]
+pub struct Pairs {
+    /// The first element of each pair.
+    pub xs: Vec<usize>,
+    /// The second element of each pair.
+    pub ys: Vec<usize>,
+}
+
+#[wasm_bindgen(js_name = "nextPairs")]
+/// Chooses the pairs to compare next, as `evalica.next_pairs` in Python, which draws from another generator.
+///
+/// The `elements` are the indices of the ranked elements out of `total`, such as `bradleyTerry(...).elements`,
+/// and the ranks are theirs, such as `rankIntervals(...).rankLow` and `.rankHigh`. No pairs mean the top is found.
+///
+/// # Errors
+///
+/// Throws a `ValueError` when there are fewer than two elements, `top` or `size` is zero, an element repeats,
+/// or the ranks do not satisfy `1 <= rankLow <= rankHigh <= elements.length`; a `LengthMismatchError` when
+/// `elements` and the ranks differ in length, and an `IndexError` when an element is outside `total`.
+#[allow(clippy::needless_pass_by_value)]
+pub fn next_pairs_wasm(
+    elements: &[usize],
+    rank_low: &[usize],
+    rank_high: &[usize],
+    total: usize,
+    top: usize,
+    size: Option<usize>,
+    random_state: Option<u64>,
+) -> Result<Pairs, Error> {
+    let size = size.unwrap_or(1);
+
+    if size == 0 {
+        return Err(Error::Value("size must be a positive integer".to_owned()));
+    }
+
+    let mut rng: StdRng =
+        random_state.map_or_else(|| StdRng::from_rng(&mut rand::rng()), StdRng::seed_from_u64);
+    let uniforms = Array2::from_shape_simple_fn((size, 2), || rng.random::<f64>());
+    let (xs, ys) = next_pairs(
+        total,
+        &ArrayView1::from(elements),
+        &ArrayView1::from(rank_low),
+        &ArrayView1::from(rank_high),
+        top,
+        &uniforms.view(),
+    )?;
+
+    Ok(Pairs { xs, ys })
 }
 
 /// Codes every cluster by its first appearance, as `pandas.factorize` does; without clusters, every comparison is its own.
@@ -1569,6 +1623,99 @@ mod tests {
         assert_eq!(
             level.unwrap_err(),
             value("confidence_level must be between 0 and 1")
+        );
+
+        let pairs = |elements: &[usize], low: &[usize], high: &[usize], total, top, size| {
+            next_pairs_wasm(elements, low, high, total, top, size, Some(0)).unwrap_err()
+        };
+        assert_eq!(
+            pairs(&[0, 1], &[1, 1], &[2, 2], 2, 1, Some(0)),
+            value("size must be a positive integer")
+        );
+        assert_eq!(
+            pairs(&[0, 1], &[1, 1], &[2, 2], 2, 0, None),
+            value("top must be a positive integer")
+        );
+        assert_eq!(
+            pairs(&[0], &[1], &[1], 1, 1, None),
+            value("index must have at least two elements")
+        );
+        assert_eq!(
+            pairs(&[0, 0], &[1, 1], &[2, 2], 2, 1, None),
+            value("index must have unique labels")
+        );
+        assert_eq!(
+            pairs(&[0, 2], &[1, 1], &[2, 2], 2, 1, None),
+            Error::IndexOutOfRange
+        );
+        assert_eq!(
+            pairs(&[0], &[1, 1], &[2, 2], 2, 1, None),
+            Error::LengthMismatch
+        );
+        assert_eq!(
+            pairs(&[0, 1], &[2, 1], &[1, 2], 2, 1, None),
+            value("rank_low and rank_high must satisfy 1 <= rank_low <= rank_high <= 2")
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn test_next_pairs() {
+        let cold = next_pairs_wasm(&[], &[], &[], 3, 1, Some(20), Some(0)).unwrap();
+        assert_eq!(cold.xs.len(), 20);
+        assert!(
+            cold.xs
+                .iter()
+                .zip(&cold.ys)
+                .all(|(x, y)| x != y && *x < 3 && *y < 3)
+        );
+        assert_eq!(
+            cold,
+            next_pairs_wasm(&[], &[], &[], 3, 1, Some(20), Some(0)).unwrap()
+        );
+
+        let border = next_pairs_wasm(
+            &[0, 1, 2, 3],
+            &[1, 1, 3, 3],
+            &[2, 2, 4, 4],
+            4,
+            1,
+            Some(20),
+            Some(0),
+        )
+        .unwrap();
+        assert!(
+            border
+                .xs
+                .iter()
+                .chain(&border.ys)
+                .all(|&element| element < 2)
+        );
+
+        let lone =
+            next_pairs_wasm(&[0, 1, 2], &[1, 1, 3], &[1, 2, 3], 3, 1, Some(20), Some(0)).unwrap();
+        assert!(
+            lone.xs
+                .iter()
+                .zip(&lone.ys)
+                .all(|(&x, &y)| x.min(y) == 1 || x.max(y) == 1)
+        );
+
+        let found = next_pairs_wasm(
+            &[0, 1, 2, 3],
+            &[1, 1, 3, 3],
+            &[2, 2, 4, 4],
+            4,
+            2,
+            Some(5),
+            Some(0),
+        )
+        .unwrap();
+        assert_eq!(
+            found,
+            Pairs {
+                xs: vec![],
+                ys: vec![]
+            }
         );
     }
 }
