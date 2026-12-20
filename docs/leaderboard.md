@@ -7,6 +7,46 @@
 - the scores of all the models must share a domain: a model that outputs only 0 and 1 beats the models that output probabilities;
 - pairwise comparisons suit measures that are hard to define, such as for text generation, while global scores suit well-defined measures.
 
+`rank_intervals` turns scores and their uncertainty into a leaderboard:
+
+```pycon
+>>> import pandas as pd
+>>> from evalica import rank_intervals
+>>> scores = pd.Series({"model-a": 0.81, "model-b": 0.80, "model-c": 0.62})
+>>> board = rank_intervals(scores, stderr=[0.01, 0.01, 0.02], random_state=0)
+>>> board.to_frame()[["score", "rank_low", "rank_high", "tied_with_leader"]]
+         score  rank_low  rank_high  tied_with_leader
+model-a   0.81         1          2              True
+model-b   0.80         1          2              True
+model-c   0.62         3          3             False
+
+```
+
+`model-a` and `model-b` share the first place; `model-c` is clearly third.
+
+`table_pairs` turns a table of models and benchmarks into comparisons; a missing score gives no comparisons. Kendall's tau from SciPy checks whether another weighting changes the order:
+
+```pycon
+>>> import numpy as np
+>>> import pandas as pd
+>>> from evalica import bradley_terry, table_pairs
+>>> from scipy.stats import kendalltau
+>>> table = pd.DataFrame(
+...     {"math": [0.71, 0.64, np.nan], "code": [0.55, 0.61, 0.66], "chat": [0.80, 0.78, 0.69]},
+...     index=["model-a", "model-b", "model-c"],
+... )
+>>> equal = bradley_terry(**table_pairs(table))
+>>> equal.scores.round(3)
+model-a    1.290
+model-c    1.000
+model-b    0.775
+Name: bradley_terry, dtype: float64
+>>> coding = bradley_terry(**table_pairs(table, weights={"math": 1, "code": 3, "chat": 1}))
+>>> round(float(kendalltau(equal.scores, coding.scores[equal.scores.index]).statistic), 3)
+-0.333
+
+```
+
 ```{eval-rst}
 .. autofunction:: evalica.leaderboard
 

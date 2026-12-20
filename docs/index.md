@@ -1,33 +1,54 @@
 # Evalica
 
-**Evalica** [&#x025b;&#x02c8;&#x028b;alit&#x0361;sa] (eh-vah-lee-tsah) is an evaluation toolkit for statistical analysis, combining fast Rust implementations with Python APIs for ranking, reliability, and uncertainty estimation. Evalica is fully compatible with [NumPy](https://numpy.org/) arrays and [pandas](https://pandas.pydata.org/) data frames.
+**Evalica** [&#x025b;&#x02c8;&#x028b;alit&#x0361;sa] (eh-vah-lee-tsah) turns evaluation results into rankings you can defend. It ranks models from pairwise votes or per-item scores, tells which ranks are settled and which are not, and checks whether human annotators and LLM judges can be trusted. The core is written in Rust and runs in Python, Rust and JavaScript.
 
 [![Evalica](https://raw.githubusercontent.com/dustalov/evalica/master/Evalica.svg)](https://github.com/dustalov/evalica)
 
-## Installation
+## Install
 
-- [pip](https://pip.pypa.io/): `pip install evalica` [![PyPI Version][pypi_badge]][pypi_link]
-- [Anaconda](https://docs.conda.io/en/latest/): `conda install conda-forge::evalica` [![Anaconda.org][conda_badge]][conda_link]
-- [Cargo](https://doc.rust-lang.org/cargo/): `cargo add evalica` [![crates.io][crates_badge]][crates_link]
+::::{tab-set}
+:sync-group: language
 
-[pypi_badge]: https://badge.fury.io/py/evalica.svg
-[pypi_link]: https://pypi.python.org/pypi/evalica
-[conda_badge]: https://anaconda.org/conda-forge/evalica/badges/version.svg
-[conda_link]: https://anaconda.org/conda-forge/evalica
-[crates_badge]: https://img.shields.io/crates/v/evalica
-[crates_link]: https://crates.io/crates/evalica
+:::{tab-item} Python
+:sync: python
 
-## Usage
+```console
+$ pip install evalica
+```
 
-Imagine that we would like to rank the different meals and have the following dataset of three comparisons produced by food experts.
+or `conda install conda-forge::evalica`. Wheels are built for Linux, macOS and Windows; NumPy arrays and pandas objects go in and come out.
+:::
 
-| **Item X**| **Item Y** | **Winner** |
-|:---:|:---:|:---:|
-| `pizza` | `burger` | `x` |
-| `burger` | `sushi` | `y` |
-| `pizza` | `sushi` | `tie` |
+:::{tab-item} Rust
+:sync: rust
 
-Given this hypothetical example, Evalica takes these three columns and computes the outcome of the given pairwise comparison according to the chosen model. Note that the first argument is the column `Item X`, the second argument is the column `Item Y`, and the third argument corresponds to the column `Winner`.
+```console
+$ cargo add evalica ndarray
+```
+
+The crate works on [ndarray](https://docs.rs/ndarray) arrays.
+:::
+
+:::{tab-item} JavaScript
+:sync: javascript
+
+```console
+$ npm install evalica
+```
+
+The package runs in Node.js and in browsers; see [Rust and JavaScript](languages.md).
+:::
+::::
+
+## Thirty Seconds
+
+Three food experts compared pizza, burger and sushi: pizza beat burger, sushi beat burger, and pizza tied with sushi. Rank the three dishes with Elo.
+
+::::{tab-set}
+:sync-group: language
+
+:::{tab-item} Python
+:sync: python
 
 ```pycon
 >>> from evalica import elo, Winner
@@ -41,123 +62,130 @@ pizza     1001.999934
 sushi     1001.988553
 burger     996.011513
 Name: elo, dtype: float64
+
 ```
+:::
 
-As a result, we obtain [Elo scores](https://en.wikipedia.org/wiki/Elo_rating_system) of our items. In this example, `pizza` was the most favoured item, `sushi` was the runner-up, and `burger` was the least preferred item.
+:::{tab-item} Rust
+:sync: rust
 
-| **Item**| **Score** |
-|---|---:|
-| `pizza` | 1002.00 |
-| `sushi` | 1001.99 |
-| `burger` | 996.01 |
+```rust
+use evalica::{Winner, elo::elo};
+use ndarray::array;
 
-### Leaderboards
+fn main() -> Result<(), evalica::error::Error> {
+    // pizza = 0, burger = 1, sushi = 2
+    let xs = array![0, 1, 0];
+    let ys = array![1, 2, 2];
+    let winners = array![Winner::X, Winner::Y, Winner::Draw];
+    let weights = array![1.0, 1.0, 1.0];
 
-A leaderboard should say which models are clearly apart and which are not. `leaderboard` takes per-item scores in a long table (columns `model`, `item`, and `score`, or `numerator` and `denominator` for ratios such as the word error rate; optional `cluster` and `sample`) and returns every model's score with its confidence interval and its range of plausible ranks (Mogstad et al., 2024). `rank_intervals` does the same for scores you already have, given their standard errors, covariance, or bootstrap draws.
+    // initial, base, scale, k, win_weight, tie_weight
+    let scores = elo(&xs.view(), &ys.view(), &winners.view(), &weights.view(), 3, 1000.0, 10.0, 400.0, 4.0, 1.0, 0.5)?;
 
-```pycon
->>> import pandas as pd
->>> from evalica import rank_intervals
->>> scores = pd.Series({"model-a": 0.81, "model-b": 0.80, "model-c": 0.62})
->>> board = rank_intervals(scores, stderr=[0.01, 0.01, 0.02], random_state=0)
->>> board.to_frame()[["score", "rank_low", "rank_high", "tied_with_leader"]]
-         score  rank_low  rank_high  tied_with_leader
-model-a   0.81         1          2              True
-model-b   0.80         1          2              True
-model-c   0.62         3          3             False
+    println!("{scores:.6}"); // [1001.999934, 996.011513, 1001.988553]
+
+    Ok(())
+}
 ```
+:::
 
-Here, `model-a` and `model-b` share the first place, and `model-c` is clearly third. The ranks hold for all models at once with 95% confidence. For pairwise comparisons, pass the logarithms of the Bradley–Terry scores with `cov=bradley_terry_covariance(...)`, or the `distribution` of `bootstrap` with any method as `draws`. Both accept `clusters`, such as the prompt of every comparison.
+:::{tab-item} JavaScript
+:sync: javascript
 
-### Across Benchmarks
+```javascript
+const { elo } = require("evalica");
 
-`table_pairs` turns a table of models and benchmarks into pairwise comparisons for any method: on every benchmark, the higher score wins. Missing scores give no comparisons, so models run on fewer benchmarks are not penalised. Kendall's tau from SciPy checks whether another weighting changes the order.
+const items = ["pizza", "burger", "sushi"];
+const xs = [0, 1, 0];
+const ys = [1, 2, 2];
+const winners = [1, 2, 0]; // 1 = X won, 2 = Y won, 0 = draw
 
-```pycon
->>> import numpy as np
->>> import pandas as pd
->>> from evalica import bradley_terry, table_pairs
->>> from scipy.stats import kendalltau
->>> table = pd.DataFrame(
-...     {"math": [0.71, 0.64, np.nan], "code": [0.55, 0.61, 0.66], "chat": [0.80, 0.78, 0.69]},
-...     index=["model-a", "model-b", "model-c"],
-... )
->>> equal = bradley_terry(**table_pairs(table))
->>> equal.scores.round(3)
-model-a    1.290
-model-c    1.000
-model-b    0.775
-Name: bradley_terry, dtype: float64
->>> coding = bradley_terry(**table_pairs(table, weights={"math": 1, "code": 3, "chat": 1}))
->>> round(float(kendalltau(equal.scores, coding.scores[equal.scores.index]).statistic), 3)
--0.333
+const result = elo(xs, ys, winners, items.length);
+result.elements.forEach((element, i) => console.log(items[element], result.scores[i].toFixed(6)));
+// pizza 1001.999934
+// burger 996.011513
+// sushi 1001.988553
 ```
+:::
+::::
 
-Evalica also supports computing [Krippendorff's alpha](https://en.wikipedia.org/wiki/Krippendorff%27s_alpha), a statistical measure of inter-rater reliability. Unlike pairwise comparisons, alpha accepts a matrix where rows represent raters (observers) and columns represent units (items being rated).
+Every language gives the same numbers. Python takes any labels; Rust and JavaScript take indices from 0.
 
-```pycon
->>> import pandas as pd
->>> from evalica import alpha
->>> data = pd.DataFrame(
-...     [
-...         [1, 1, None, 1],
-...         [2, 2, 3, 2],
-...         [3, 3, 3, 3],
-...         [3, 3, 3, 3],
-...         [2, 2, 2, 2],
-...         [1, 2, 3, 4],
-...         [4, 4, 4, 4],
-...         [1, 1, 2, 1],
-...         [2, 2, 2, 2],
-...         [None, 5, 5, 5],
-...         [None, None, 1, 1],
-...     ]
-... ).T
->>> result = alpha(data, distance="nominal")
->>> round(result.alpha, 3)
-0.743
+## What Evalica Answers
+
+| Question | Function | Case Study |
+|---|---|---|
+| Which model wins the most votes? | `bradley_terry`, `elo`, `newman`, `eigen`, `pagerank`, `counting`, `average_win_rate` | [Chatbot Arena](case-studies/arena.ipynb) |
+| Which ranks are settled, and which models are tied? | `leaderboard`, `rank_intervals`, `bradley_terry_covariance`, `bootstrap` | [SWE-bench](case-studies/swe-bench.ipynb), [AlpacaEval](case-studies/alpaca-eval.ipynb), [Chatbot Arena](case-studies/arena.ipynb) |
+| How do I rank models across several benchmarks? | `table_pairs` | [Open LLM Leaderboard](case-studies/open-llm-leaderboard.ipynb) |
+| Do my annotators agree beyond chance? | `alpha`, `alpha_bootstrap` | [MT-Bench](case-studies/mt-bench.ipynb) |
+| Can an LLM judge replace the annotators? | `judge_check` | [MT-Bench](case-studies/mt-bench.ipynb) |
+| How do I correct a judge with a few human labels? | `leaderboard(..., human=...)` | [MT-Bench](case-studies/mt-bench.ipynb) |
+
+Each case study downloads a public dataset, reproduces a published number, and then shows what Evalica adds. Evalica does not run models, store results or draw plots; it works alongside the tools that do.
+
+## Citation
+
+If you use Evalica in research, please cite [Ustalov (2025)](https://aclanthology.org/2025.coling-demos.6):
+
+```bibtex
+@inproceedings{Ustalov:25,
+  author    = {Ustalov, Dmitry},
+  title     = {{Reliable, Reproducible, and Really Fast Leaderboards with Evalica}},
+  year      = {2025},
+  booktitle = {Proceedings of the 31st International Conference on Computational Linguistics: System Demonstrations},
+  pages     = {46--53},
+  address   = {Abu Dhabi, UAE},
+  publisher = {Association for Computational Linguistics},
+  eprint    = {2412.11314},
+  eprinttype = {arxiv},
+  eprintclass = {cs.CL},
+  url       = {https://aclanthology.org/2025.coling-demos.6},
+  language  = {english},
+}
 ```
-
-This example demonstrates computing alpha with nominal distance for categorical ratings. The result indicates substantial agreement among raters (alpha ≈ 0.74). Evalica supports multiple distance metrics: `nominal`, `ordinal`, `interval`, `ratio`, or custom distance functions. Ratings are taken as they are: strings are categorical labels ordered as strings, so `interval` and `ratio` require numeric ratings (convert strings with `pd.to_numeric` first).
-
-## Command-Line Interface
-
-Evalica also provides a simple command-line interface, allowing the use of these methods in shell scripts and for prototyping.
-
-```console
-$ evalica -i food.csv pairwise bradley-terry
-item,score,rank
-Tacos,2.509025136024378,1
-Sushi,1.1011561298265815,2
-Burger,0.8549063627182466,3
-Pasta,0.7403814336665869,4
-Pizza,0.5718366915548537,5
-```
-
-Refer to the [food.csv](https://github.com/dustalov/evalica/blob/master/food.csv) file as an input example.
-
-For Krippendorff's alpha, use a CSV file with ratings in a matrix format:
-
-```console
-$ evalica -i codings.csv alpha --distance=nominal
-metric,value
-alpha,0.743421052631579
-observed,7.999999999999999
-expected,31.179487179487182
-```
-
-Refer to the [codings.csv](https://github.com/dustalov/evalica/blob/master/codings.csv) file as an input example.
-
-## Web Application
-
-Evalica has a built-in [Gradio](https://www.gradio.app/) application that can be launched as `python3 -m evalica.gradio`. Please ensure that the library was installed as `pip install evalica[gradio]`.
 
 ```{toctree}
 :hidden:
-:caption: Documentation
 
 tutorial
+```
+
+```{toctree}
+:hidden:
+:caption: Case Studies
+
+case-studies/arena
+case-studies/swe-bench
+case-studies/alpaca-eval
+case-studies/mt-bench
+case-studies/open-llm-leaderboard
+```
+
+```{toctree}
+:hidden:
+:caption: How-to Guides
+
 guide
+languages
+cli
+migration
+```
+
+```{toctree}
+:hidden:
+:caption: Explanation
+
+methods
+uncertainty
+alternatives
+```
+
+```{toctree}
+:hidden:
+:caption: Reference
+
 counting
 bradley-terry
 elo
@@ -167,5 +195,4 @@ judges
 alpha
 utils
 errors
-migration
 ```

@@ -24,6 +24,7 @@ extensions = [
     "sphinx.ext.viewcode",
     "myst_parser",
     "nbsphinx",
+    "sphinx_design",
 ]
 
 html_theme = "furo"
@@ -62,8 +63,10 @@ intersphinx_mapping = {
     "scipy": ("https://docs.scipy.org/doc/scipy", None),
 }
 
+myst_enable_extensions = ["colon_fence"]
+
 nbsphinx_execute = "always"
-nbsphinx_timeout = 120
+nbsphinx_timeout = 600
 
 # pandas 3.x removed Series.__class_getitem__, so pd.Series[float] is not subscriptable
 # at runtime. Inject it so get_type_hints() can evaluate dataclass field annotations.
