@@ -140,7 +140,7 @@ exclude = [
 [tool.ruff.lint]
 select = ["ALL"]
 ignore = [
-    "COM812",  # missing-trailing-comma: conflicts with the formatter
+    "COM812",  # missing-trailing-comma
     "CPY001",  # missing-copyright-notice
     "D203",    # one-blank-line-before-class
     "D212",    # multi-line-summary-first-line

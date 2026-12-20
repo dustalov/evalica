@@ -11,5 +11,5 @@ cp "$OUT/evalica/_brzo.pyi" "$STUBS"
 
 # The generated stubs are unformatted; the second pass of the formatter explodes the lines that got trailing commas.
 ruff format --quiet "$STUBS"
-ruff check --quiet --fix "$STUBS"
+ruff check --quiet --fix --extend-select COM812 "$STUBS"
 ruff format --quiet "$STUBS"
