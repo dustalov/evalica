@@ -13,7 +13,7 @@ use crate::bradley_terry::{bradley_terry, newman};
 use crate::counting::{average_win_rate, counting};
 use crate::elo::elo;
 use crate::error::Error;
-use crate::leaderboard::{Ranks, clearly_better, rank_draws};
+use crate::leaderboard::{Ranks, clearly_better, next_pairs, rank_draws};
 use crate::linalg::{eigen, pagerank};
 use crate::method::{
     BASE, Comparisons, DAMPING, INITIAL, K, LIMIT, Method, SCALE, SMOOTHING, TOLERANCE, V_INIT,
@@ -513,6 +513,32 @@ fn rank_draws_pyo3<'py>(
     ))
 }
 
+#[pyfunction(name = "next_pairs")]
+fn next_pairs_pyo3<'py>(
+    py: Python<'py>,
+    total: usize,
+    present: &Bound<'py, PyAny>,
+    rank_low: &Bound<'py, PyAny>,
+    rank_high: &Bound<'py, PyAny>,
+    top: usize,
+    uniforms: &Bound<'py, PyAny>,
+) -> PyResult<(Py<PyArray1<usize>>, Py<PyArray1<usize>>)> {
+    let present: PyArrayLike1<'py, usize> = present.extract()?;
+    let rank_low: PyArrayLike1<'py, usize> = rank_low.extract()?;
+    let rank_high: PyArrayLike1<'py, usize> = rank_high.extract()?;
+    let uniforms: PyArrayLike2<'py, f64> = uniforms.extract()?;
+    let (xs, ys) = next_pairs(
+        total,
+        &present.as_array(),
+        &rank_low.as_array(),
+        &rank_high.as_array(),
+        top,
+        &uniforms.as_array(),
+    )?;
+
+    Ok((xs.into_pyarray(py).unbind(), ys.into_pyarray(py).unbind()))
+}
+
 /// Builds a method from its Python name; the options of other methods are ignored.
 #[allow(clippy::too_many_arguments)]
 fn method_from(
@@ -674,7 +700,7 @@ mod brzo {
         alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3,
         bradley_terry_covariance_pyo3, bradley_terry_pyo3, clearly_better_pyo3, compared_pyo3,
         counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3,
-        pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3, separation_pyo3,
+        next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3, separation_pyo3,
     };
 
     /// The version of Evalica Brzo module.

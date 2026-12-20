@@ -18,6 +18,7 @@ __all__ = [
     "indices",
     "matrices",
     "newman",
+    "next_pairs",
     "pagerank",
     "pairwise_scores",
     "rank_draws",
@@ -123,6 +124,14 @@ def newman(
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
 ) -> tuple[Incomplete, float, int, bool]: ...
+def next_pairs(
+    total: SupportsIndex,
+    present: Any,
+    rank_low: Any,
+    rank_high: Any,
+    top: SupportsIndex,
+    uniforms: Any,
+) -> tuple[Incomplete, Incomplete]: ...
 def pagerank(
     matrix: Any,
     damping: SupportsFloat | SupportsIndex,
