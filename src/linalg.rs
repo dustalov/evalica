@@ -1,7 +1,10 @@
 use std::ops::DivAssign;
 
 use ndarray::linalg::general_mat_vec_mul;
-use ndarray::{Array1, Array2, ArrayView2, Axis, ErrorKind, ScalarOperand, ShapeError, Zip};
+use ndarray::{
+    Array1, Array2, ArrayView2, ArrayViewMut1, Axis, ErrorKind, ScalarOperand, ShapeError, Zip,
+    concatenate, s,
+};
 use num_traits::Float;
 
 use crate::Convergence;
@@ -187,44 +190,48 @@ pub fn inverse(matrix: &ArrayView2<f64>) -> Result<Array2<f64>, Error> {
         return Err(Error::LengthMismatch);
     }
 
-    let mut left = matrix.to_owned();
-    let mut right = Array2::eye(n);
+    let mut augmented = concatenate![Axis(1), *matrix, Array2::eye(n)];
 
     for column in 0..n {
         let pivot = (column..n)
-            .max_by(|&a, &b| left[[a, column]].abs().total_cmp(&left[[b, column]].abs()))
+            .max_by(|&a, &b| {
+                augmented[[a, column]]
+                    .abs()
+                    .total_cmp(&augmented[[b, column]].abs())
+            })
             .unwrap_or(column);
+        let divisor = augmented[[pivot, column]];
 
-        if left[[pivot, column]] == 0.0 || !left[[pivot, column]].is_finite() {
+        if divisor == 0.0 || !divisor.is_finite() {
             return Err(Error::ScoreRange);
         }
 
         if pivot != column {
-            for j in 0..n {
-                left.swap([pivot, j], [column, j]);
-                right.swap([pivot, j], [column, j]);
-            }
+            let (x, y) = augmented.multi_slice_mut((s![pivot, ..], s![column, ..]));
+            Zip::from(x).and(y).for_each(std::mem::swap);
         }
 
-        let divisor = left[[column, column]];
-        left.row_mut(column).mapv_inplace(|value| value / divisor);
-        right.row_mut(column).mapv_inplace(|value| value / divisor);
+        let row = augmented.row(column).mapv(|value| value / divisor);
+        augmented.row_mut(column).assign(&row);
 
-        for row in 0..n {
-            let factor = left[[row, column]];
+        for other in (0..n).filter(|&other| other != column) {
+            let factor = augmented[[other, column]];
 
-            if row == column || factor == 0.0 {
-                continue;
-            }
-
-            for j in 0..n {
-                left[[row, j]] -= factor * left[[column, j]];
-                right[[row, j]] -= factor * right[[column, j]];
+            if factor != 0.0 {
+                augmented.row_mut(other).scaled_add(-factor, &row);
             }
         }
     }
 
-    Ok(right)
+    Ok(augmented.slice_move(s![.., n..]))
+}
+
+/// Applies the plane rotation by the cosine `c` and the sine `s` to the pair of vectors `x` and `y`.
+#[allow(clippy::suboptimal_flops)]
+fn rotate(x: ArrayViewMut1<f64>, y: ArrayViewMut1<f64>, c: f64, s: f64) {
+    Zip::from(x)
+        .and(y)
+        .for_each(|x, y| (*x, *y) = (c * *x - s * *y, s * *x + c * *y));
 }
 
 /// The eigenvalues and eigenvectors (columns) of a symmetric matrix by the cyclic Jacobi method.
@@ -237,11 +244,7 @@ pub fn inverse(matrix: &ArrayView2<f64>) -> Result<Array2<f64>, Error> {
 /// # Errors
 ///
 /// Returns an error if the matrix is not square.
-#[allow(
-    clippy::suboptimal_flops,
-    clippy::float_cmp,
-    clippy::many_single_char_names
-)]
+#[allow(clippy::float_cmp, clippy::many_single_char_names)]
 pub fn symmetric_eigen(matrix: &ArrayView2<f64>) -> Result<(Array1<f64>, Array2<f64>), Error> {
     const SWEEPS: usize = 100;
 
@@ -284,23 +287,12 @@ pub fn symmetric_eigen(matrix: &ArrayView2<f64>) -> Result<(Array1<f64>, Array2<
                 let c = 1.0 / t.hypot(1.0);
                 let s = t * c;
 
-                for k in 0..n {
-                    let (akp, akq) = (a[[k, p]], a[[k, q]]);
-                    a[[k, p]] = c * akp - s * akq;
-                    a[[k, q]] = s * akp + c * akq;
-                }
-
-                for k in 0..n {
-                    let (apk, aqk) = (a[[p, k]], a[[q, k]]);
-                    a[[p, k]] = c * apk - s * aqk;
-                    a[[q, k]] = s * apk + c * aqk;
-                }
-
-                for k in 0..n {
-                    let (vkp, vkq) = (vectors[[k, p]], vectors[[k, q]]);
-                    vectors[[k, p]] = c * vkp - s * vkq;
-                    vectors[[k, q]] = s * vkp + c * vkq;
-                }
+                let (x, y) = a.multi_slice_mut((s![.., p], s![.., q]));
+                rotate(x, y, c, s);
+                let (x, y) = a.multi_slice_mut((s![p, ..], s![q, ..]));
+                rotate(x, y, c, s);
+                let (x, y) = vectors.multi_slice_mut((s![.., p], s![.., q]));
+                rotate(x, y, c, s);
             }
         }
 
