@@ -304,6 +304,7 @@ from ._pairwise import newman as newman_naive  # noqa: E402
 from ._pairwise import pagerank as pagerank_naive  # noqa: E402
 from ._pairwise import pairwise_scores as pairwise_scores_naive  # noqa: E402
 from ._pairwise import separation as separation_naive  # noqa: E402
+from ._tables import TablePairs, table_pairs  # noqa: E402
 
 WINNERS = list(Winner)
 """Known values of Winner."""
@@ -2000,6 +2001,7 @@ __all__ = [
     "SeparationError",
     "SolverError",
     "SolverName",
+    "TablePairs",
     "UnknownDistanceError",
     "UnknownWinnerError",
     "WeightError",
@@ -2019,4 +2021,5 @@ __all__ = [
     "pagerank",
     "pairwise_frame",
     "pairwise_scores",
+    "table_pairs",
 ]

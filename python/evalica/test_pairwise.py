@@ -12,7 +12,7 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 import pytest
-from hypothesis import assume, example, given, reject
+from hypothesis import assume, example, given
 from hypothesis.extra._array_helpers import array_shapes
 from hypothesis.extra.numpy import arrays
 from hypothesis.extra.pandas import series
@@ -838,9 +838,9 @@ def test_bootstrap(
             bootstrap_method=bootstrap_method,
             random_state=42,
         )
-    except evalica.ConvergenceWarning:
-        reject()
-    except ValueError as error:
+    except (evalica.ConvergenceWarning, ValueError) as error:
+        assume(not isinstance(error, evalica.ConvergenceWarning))
+
         if str(error).startswith(("BCa is undefined", "no resample has a score")):
             return
 

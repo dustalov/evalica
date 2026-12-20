@@ -51,6 +51,30 @@ As a result, we obtain [Elo scores](https://en.wikipedia.org/wiki/Elo_rating_sys
 | `sushi` | 1001.99 |
 | `burger` | 996.01 |
 
+### Across Benchmarks
+
+`table_pairs` turns a table of models and benchmarks into pairwise comparisons for any method: on every benchmark, the higher score wins. Missing scores give no comparisons, so models run on fewer benchmarks are not penalised. Kendall's tau from SciPy checks whether another weighting changes the order.
+
+```pycon
+>>> import numpy as np
+>>> import pandas as pd
+>>> from evalica import bradley_terry, table_pairs
+>>> from scipy.stats import kendalltau
+>>> table = pd.DataFrame(
+...     {"math": [0.71, 0.64, np.nan], "code": [0.55, 0.61, 0.66], "chat": [0.80, 0.78, 0.69]},
+...     index=["model-a", "model-b", "model-c"],
+... )
+>>> equal = bradley_terry(**table_pairs(table))
+>>> equal.scores.round(3)
+model-a    1.290
+model-c    1.000
+model-b    0.775
+Name: bradley_terry, dtype: float64
+>>> coding = bradley_terry(**table_pairs(table, weights={"math": 1, "code": 3, "chat": 1}))
+>>> round(float(kendalltau(equal.scores, coding.scores[equal.scores.index]).statistic), 3)
+-0.333
+```
+
 Evalica also supports computing [Krippendorff's alpha](https://en.wikipedia.org/wiki/Krippendorff%27s_alpha), a statistical measure of inter-rater reliability. Unlike pairwise comparisons, alpha accepts a matrix where rows represent raters (observers) and columns represent units (items being rated).
 
 ```pycon
@@ -72,8 +96,8 @@ Evalica also supports computing [Krippendorff's alpha](https://en.wikipedia.org/
 ...     ]
 ... ).T
 >>> result = alpha(data, distance="nominal")
->>> result.alpha
-0.7434210526315788
+>>> round(result.alpha, 3)
+0.743
 ```
 
 This example demonstrates computing alpha with nominal distance for categorical ratings. The result indicates substantial agreement among raters (alpha ≈ 0.74). Evalica supports multiple distance metrics: `nominal`, `ordinal`, `interval`, `ratio`, or custom distance functions. Ratings are taken as they are: strings are categorical labels ordered as strings, so `interval` and `ratio` require numeric ratings (convert strings with `pd.to_numeric` first).
@@ -119,6 +143,7 @@ counting
 bradley-terry
 elo
 linalg
+leaderboard
 alpha
 utils
 errors
