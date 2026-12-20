@@ -1,3 +1,48 @@
+//! Evalica ranks elements from pairwise comparisons and measures the agreement of annotators.
+//!
+//! Elements are indices from `0` to `total - 1`. Three experts compared pizza, burger and sushi:
+//!
+//! ```
+//! use evalica::{Winner, elo::elo};
+//! use ndarray::array;
+//!
+//! // pizza = 0, burger = 1, sushi = 2
+//! let xs = array![0, 1, 0];
+//! let ys = array![1, 2, 2];
+//! let winners = array![Winner::X, Winner::Y, Winner::Draw];
+//! let weights = array![1.0, 1.0, 1.0];
+//!
+//! // initial, base, scale, k, win_weight, tie_weight
+//! let scores = elo(&xs.view(), &ys.view(), &winners.view(), &weights.view(), 3, 1000.0, 10.0, 400.0, 4.0, 1.0, 0.5)?;
+//!
+//! assert_eq!(format!("{scores:.6}"), "[1001.999934, 996.011513, 1001.988553]");
+//! # Ok::<(), evalica::error::Error>(())
+//! ```
+//!
+//! The other methods take a matrix of wins, where `wins[[i, j]]` is how often element `i` beat element `j`.
+//! [`utils::matrices`] builds it from the comparisons.
+//!
+//! ```
+//! use evalica::{Winner, bradley_terry::bradley_terry, utils::{matrices, weighted_matrix}};
+//! use ndarray::array;
+//!
+//! let xs = array![0, 1, 0, 1];
+//! let ys = array![1, 2, 2, 0];
+//! let winners = array![Winner::X, Winner::Y, Winner::Draw, Winner::X];
+//! let weights = array![1.0, 1.0, 1.0, 1.0];
+//!
+//! let (wins, ties) = matrices(&xs.view(), &ys.view(), &winners.view(), &weights.view(), 3)?;
+//! let matrix = weighted_matrix(&wins.view(), &ties.view(), 1.0, 0.5);
+//! let (scores, convergence) = bradley_terry(&matrix.view(), 0.0, 1e-6, 100)?;
+//!
+//! assert!(convergence.converged);
+//! assert!(scores[2] > scores[1]);
+//! # Ok::<(), evalica::error::Error>(())
+//! ```
+//!
+//! Every check runs before the computation and returns a named [`error::Error`].
+//! The Python package, its documentation and the walkthroughs on public data are at <https://evalica.readthedocs.io/>.
+
 use ndarray::ArrayView1;
 
 /// Implements Krippendorff's alpha for inter-rater reliability.
