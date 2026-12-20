@@ -230,3 +230,56 @@ jobs:
     - run: cargo publish --locked
       env:
         CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+  build-npm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - run: rustup target add wasm32-unknown-unknown
+    - uses: cargo-bins/cargo-binstall@4d49f1d1ac88532b821c23d8f99c7ead3753d536 # v1.29.0
+    - run: |
+        WASM_BINDGEN_VERSION=$(cargo metadata --locked --format-version 1 | jq -r '.packages[] | select(.name == "wasm-bindgen") | .version')
+        cargo binstall -y --force "wasm-bindgen-cli@$WASM_BINDGEN_VERSION"
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+        package-manager-cache: false
+    - run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
+    - run: |
+        wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --out-dir pkg/web --target web
+        wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --out-dir pkg/node --target nodejs
+        echo '{"type": "module"}' > pkg/web/package.json
+        echo '{"type": "commonjs"}' > pkg/node/package.json
+        cp js/package.json js/README.md LICENSE pkg/
+        npm pkg set version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')" --prefix pkg
+    - run: npm publish --dry-run --access public
+      working-directory: pkg
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: npm
+        path: pkg
+
+  npm:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [ pypi, build-npm ]
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/evalica
+    permissions:
+      id-token: write
+    steps:
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: npm
+        path: pkg
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 24
+        registry-url: https://registry.npmjs.org
+        package-manager-cache: false
+    - run: npm publish --access public
+      working-directory: pkg
