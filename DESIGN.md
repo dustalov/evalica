@@ -1,4 +1,4 @@
-# Evalica's Principles
+# Design Principles
 
 Evalica is used for high-stakes decision making, so correctness comes first: we prefer correctness and clarity over wit and brevity. Every other principle follows from this one.
 
@@ -24,13 +24,13 @@ Evalica is used for high-stakes decision making, so correctness comes first: we 
 
 9. **No silent swallowing, and missing is never a number.** No placeholder values and no made-up scores: a model without data is reported as such, not given a score. Assumptions that cannot be checked up front, such as enough clusters or a random human sample, are documented and warned about when they look violated; an iterative solver that stops before converging says so.
 
-10. **The same API and errors in every language.** Every binding offers the same functions and options with the same defaults, and treats edge cases the same way. Each error has one name, used in every language and mapped onto that language's own conventions. A function still only in the Python reference reaches the other languages when it moves to the Rust core (#12).
+10. **The same API and errors in every language.** Every binding offers the same functions and options with the same defaults, and treats edge cases the same way. Each error has one name, used in every language and mapped onto that language's own conventions. Until a method reaches the Rust core, only Python has it.
 
 11. **Reproducible.** With the same solver, the same input and an explicit seed give the same output on every run; across languages and platforms, the same up to rounding.
 
 ## How it is built
 
-12. **Python first, then Rust, then every language.** A method is written first in plain Python: slow, but easy to read and check against its sources. It moves to the Rust core once it is slow or iterative, or once another language needs it, with the same results and the same checks. The Rust core then serves every language, Python included. The Python version stays as the reference.
+12. **Python first, then Rust, then every language.** A method is first written in plain Python to be correct: easy to read and easy to check against its sources, with little thought for speed. Then the Rust core gets an optimal implementation with the same results and the same checks, and the core serves every language, Python included. The Python version stays as the reference.
 
 13. **The reference and the core agree.** The Python reference and the Rust core give the same results up to rounding, and the tests check it. The core keeps the reference's order of operations wherever overflow or cancellation could change the result; any speed-up is welcome as long as that agreement holds. Each check has one definition and one error: the reference and the core apply it the same way, every language reports it the same way, and the tests check that they agree. This costs two implementations of every method; correctness is worth it.
 
