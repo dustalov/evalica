@@ -467,8 +467,9 @@ pub fn bootstrap(
             Err(error) => return Err(error),
         };
 
-        if let Some(convergence) = refit.convergence
-            && !convergence.converged
+        if let Some(convergence) = refit
+            .convergence
+            .filter(|convergence| !convergence.converged)
         {
             unconverged = unconverged.or(Some(convergence));
         }

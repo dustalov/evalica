@@ -72,9 +72,7 @@ impl Ranking {
     fn from_fit(method: &Method, fit: &Fit) -> Self {
         let (elements, absent) = (0..fit.present.len()).partition(|&i| fit.present[i]);
 
-        if let Some(convergence) = fit.convergence
-            && !convergence.converged
-        {
+        if let Some(convergence) = fit.convergence.filter(|convergence| !convergence.converged) {
             warn(&format!(
                 "{} did not converge in {} iterations; increase limit",
                 method.name(),
