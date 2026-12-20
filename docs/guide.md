@@ -83,7 +83,7 @@ c -0.697 -0.983 -0.412         3          3             False      0.0
 
 ```
 
-When many comparisons share a prompt or a user, pass `clusters=` to `bradley_terry_covariance`. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`. The [WebDev Arena case study](case-studies/arena.ipynb) compares the two on 6,124 votes.
+When many comparisons share a prompt or a user, pass `clusters=` to `bradley_terry_covariance`. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
 
 ## 5. Combine Benchmarks
 
@@ -97,4 +97,4 @@ When an LLM judge produces the scores:
 - `judge_check` tests whether the judge can replace them; it needs items labelled by at least two humans.
 - `leaderboard(judge_scores, human=human_scores)` corrects the judge with human scores on a random subset of the items. The subset must be random: labelling only hard or disputed items breaks the correction.
 
-The [Same Words, Different Judgments case study](case-studies/raters.ipynb) runs all three on people and AI raters.
+The [Same Words, Different Judgments case study](case-studies/same-words.ipynb) runs all three on people and AI raters.

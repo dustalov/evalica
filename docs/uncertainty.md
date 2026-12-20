@@ -10,7 +10,7 @@ A leaderboard is a set of estimates. This page explains what Evalica's intervals
 
 ## All at Once or One at a Time
 
-By default, the rank intervals hold for all the models at once: with 95% confidence, every model is within its interval. This is the right reading for a published table, where readers compare any rows they like. Pass `simultaneous=False` when you care about one model only, such as your own; its interval is then narrower. On the [WebDev Arena](case-studies/arena.ipynb) votes, 17 models are tied with the leader at once, but 12 when each is looked at alone.
+By default, the rank intervals hold for all the models at once: with 95% confidence, every model is within its interval. This is the right reading for a published table, where readers compare any rows they like. Pass `simultaneous=False` when you care about one model only, such as your own; its interval is then narrower. On the [WebDev Arena](case-studies/webdev-arena.ipynb) votes, 17 models are tied with the leader at once, but 12 when each is looked at alone.
 
 ## Dependent Items
 
@@ -20,7 +20,7 @@ Clustered intervals need many clusters. With fewer than about 30, they come out 
 
 ## Few Comparisons
 
-`bradley_terry_covariance` is a sandwich estimator: correct for many comparisons, too small for few ([Kauermann and Carroll, 2001](https://doi.org/10.1198/016214501753382309)). A model with a handful of votes gets an interval that looks reasonable and means nothing; in the [WebDev Arena](case-studies/arena.ipynb) data, one model has a single vote. Count the comparisons of every model before reading its interval.
+`bradley_terry_covariance` is a sandwich estimator: correct for many comparisons, too small for few ([Kauermann and Carroll, 2001](https://doi.org/10.1198/016214501753382309)). A model with a handful of votes gets an interval that looks reasonable and means nothing; in the [WebDev Arena](case-studies/webdev-arena.ipynb) data, one model has a single vote. Count the comparisons of every model before reading its interval.
 
 ## Missing Results
 
@@ -28,9 +28,9 @@ Clustered intervals need many clusters. With fewer than about 30, they come out 
 
 ## Judges
 
-An LLM judge is cheap and biased: it can prefer longer answers or answers from its own family ([Zheng et al., 2023](https://arxiv.org/abs/2306.05685)). Pass human scores on a random subset of the items as `human` to `leaderboard`, and the scores are corrected with prediction-powered inference ([Angelopoulos et al., 2023](https://arxiv.org/abs/2311.01453)): they are unbiased whatever the judge, and a better judge gives narrower intervals. The subset must be random. Labelling only the hard items breaks the guarantee, and no code can detect that. Intervals measure sampling noise for a given judge, not whether the judge is right: in the [Same Words](case-studies/raters.ipynb) case study, people prefer the longer answer 61.8% of the time, and the interval of an AI rater alone, from 37.3% to 53.6%, excludes them.
+An LLM judge is cheap and biased: it can prefer longer answers or answers from its own family ([Zheng et al., 2023](https://arxiv.org/abs/2306.05685)). Pass human scores on a random subset of the items as `human` to `leaderboard`, and the scores are corrected with prediction-powered inference ([Angelopoulos et al., 2023](https://arxiv.org/abs/2311.01453)): they are unbiased whatever the judge, and a better judge gives narrower intervals. The subset must be random. Labelling only the hard items breaks the guarantee, and no code can detect that. Intervals measure sampling noise for a given judge, not whether the judge is right: in the [Same Words](case-studies/same-words.ipynb) case study, people prefer the longer answer 61.8% of the time, and the interval of an AI rater alone, from 37.3% to 53.6%, excludes them.
 
-Before trusting a judge at all, check that the humans agree with each other (`alpha`) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [Same Words](case-studies/raters.ipynb) case study does both.
+Before trusting a judge at all, check that the humans agree with each other (`alpha`) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [Same Words](case-studies/same-words.ipynb) case study does both.
 
 ## What to Report
 
