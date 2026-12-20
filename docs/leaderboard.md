@@ -8,6 +8,8 @@
 - pairwise comparisons suit measures that are hard to define, such as for text generation, while global scores suit well-defined measures.
 
 ```{eval-rst}
+.. autofunction:: evalica.leaderboard
+
 .. autofunction:: evalica.rank_intervals
 
 .. autoclass:: evalica.Leaderboard

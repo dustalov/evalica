@@ -1,0 +1,90 @@
+# From Eval Results to a Leaderboard You Can Trust
+
+A leaderboard sorted by average score says that the first model is the best. With a few hundred items, the first few models are often within noise of each other. This guide turns raw eval results into a leaderboard that says which differences are real.
+
+## 1. Get One Score per Model and Item
+
+Evalica reads no files. Export your harness's per-item results into a pandas table with the columns `model`, `item`, and `score`: one row per model and item, with 1 for a correct answer and 0 for a wrong one, or any other number.
+
+- **Inspect:** `inspect_ai.analysis.samples_df(logs)` gives one row per sample with its scores.
+- **lm-evaluation-harness:** run with `--log_samples` and read the per-sample JSONL files.
+- **HELM:** read `per_instance_stats.json`.
+
+The example below simulates four models on 400 items.
+
+```pycon
+>>> import numpy as np
+>>> import pandas as pd
+>>> import evalica
+>>> rng = np.random.default_rng(0)
+>>> models = ["model-a", "model-b", "model-c", "model-d"]
+>>> accuracy = [0.62, 0.60, 0.55, 0.40]
+>>> scores = pd.DataFrame(
+...     [(m, i, float(rng.random() < a)) for m, a in zip(models, accuracy) for i in range(400)],
+...     columns=["model", "item", "score"],
+... )
+
+```
+
+## 2. Rank with Intervals
+
+```pycon
+>>> board = evalica.leaderboard(scores, random_state=0)
+>>> board.to_frame().round(3)
+         score    low   high  rank_low  rank_high  tied_with_leader  missing
+model-b  0.602  0.554  0.651         1          3              True      0.0
+model-a  0.578  0.529  0.626         1          3              True      0.0
+model-c  0.535  0.486  0.584         1          3              True      0.0
+model-d  0.425  0.376  0.474         4          4             False      0.0
+
+```
+
+Read the table by rows:
+
+- `low` and `high` bound the score.
+- `rank_low` and `rank_high` bound the rank. Here, any of the top three models could be first; only model-d is clearly last.
+- `tied_with_leader` marks the models that cannot be told apart from the first one. Report them together.
+
+The rank intervals hold for all the models at once, so reading the whole table is safe. Pass `simultaneous=False` when you care about one model only.
+
+## 3. Tell Evalica How the Items Depend on Each Other
+
+The intervals assume independent items. Two common cases break this:
+
+- **Several questions about one passage, image, or repository.** Add a `cluster` column with the passage; the intervals then account for the shared passage.
+- **Several runs of one model on one item.** Add a `sample` column with the run number; the runs are averaged per item first.
+
+For ratios of sums, such as word error rate, pass `numerator` and `denominator` columns instead of `score`.
+
+## 4. Rank from Pairwise Comparisons
+
+Arena-style data has no per-item scores, only which of two models won. Fit Bradley–Terry and get the covariance of its log-scores in closed form; `rank_intervals` turns them into the same leaderboard.
+
+```pycon
+>>> xs = ["a", "a", "b", "b", "c", "a", "c", "b"] * 30
+>>> ys = ["b", "c", "c", "a", "a", "b", "b", "c"] * 30
+>>> w = [
+...     evalica.Winner.X,
+...     evalica.Winner.Y,
+...     evalica.Winner.X,
+...     evalica.Winner.Y,
+...     evalica.Winner.Y,
+...     evalica.Winner.X,
+...     evalica.Winner.Draw,
+...     evalica.Winner.X,
+... ] * 30
+>>> bt = evalica.bradley_terry(xs, ys, w)
+>>> cov = evalica.bradley_terry_covariance(xs, ys, w)
+>>> evalica.rank_intervals(np.log(bt.scores), cov=cov, random_state=0).to_frame().round(3)
+   score    low   high  rank_low  rank_high  tied_with_leader  missing
+a  0.962  0.658  1.266         1          1              True      0.0
+b -0.265 -0.398 -0.131         2          2             False      0.0
+c -0.697 -0.983 -0.412         3          3             False      0.0
+
+```
+
+When many comparisons share a prompt or a user, pass `clusters=` to `bradley_terry_covariance`. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`.
+
+## 5. Combine Benchmarks
+
+To rank models across benchmarks that not every model ran, turn the table into pairwise comparisons with `table_pairs` and fit any pairwise method. Check with `scipy.stats.kendalltau` whether another weighting of the benchmarks changes the order. To list the pairs that flip between two leaderboards `a` and `b`, take `a.better & b.better.T`: only the pairs that are clearly apart in both count.

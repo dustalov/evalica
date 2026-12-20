@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import dataclasses
+import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -13,6 +15,8 @@ if TYPE_CHECKING:
 
 Basis = Literal["covariance", "draws", "summaries"]
 
+FEW_ITEMS = 300
+FEW_CLUSTERS = 30
 CHUNK = 1 << 22
 
 
@@ -188,6 +192,201 @@ def rank_intervals(
         simultaneous=simultaneous,
         basis=basis,
     )
+
+
+def leaderboard(
+    scores: pd.DataFrame,
+    *,
+    human: pd.DataFrame | None = None,
+    confidence_level: float = 0.95,
+    simultaneous: bool = True,
+    n_simulations: int = 10_000,
+    random_state: int | np.random.Generator | None = None,
+) -> Leaderboard:
+    """
+    Rank the models by their mean score on the items, with rank intervals.
+
+    The input is a long table with the columns model, item, and score; an optional cluster column
+    groups the items that are not independent (such as the questions about one passage), and an optional
+    sample column numbers the repeated runs of a model on an item, which are averaged first.
+
+    For a ratio of sums, such as the corpus word error rate or micro F1, pass the numerator and
+    denominator columns instead of score: the model score is the sum of its numerators divided by
+    the sum of its denominators, and its uncertainty comes from the delta method.
+
+    The models may be scored on different items; each model is averaged over its own items.
+    The covariance of the means is clustered (CR1), and each item is its own cluster unless the
+    cluster column says otherwise. Every model is corrected by C/(C-1) with its own number of
+    clusters C, as Stata's `mean, vce(cluster)` and Inspect do for one model. The covariance of
+    two models is corrected by the geometric mean of their two corrections, which keeps the matrix
+    positive semidefinite; we know of no reference that handles models with different numbers of
+    clusters, so treat the intervals of such differences with care.
+
+    When the scores come from a judge, such as an LLM, pass the human scores of a subset of the
+    items as `human` to correct the judge with PPI++ (Angelopoulos et al., 2023): the result is
+    unbiased whatever the judge, and the better the judge, the narrower the intervals; a useless
+    judge falls back to the human scores alone. The human subset must be a random sample of the
+    items: labelling only the hard or disputed items breaks the guarantee, and no code can check this.
+
+    Args:
+        scores: The long table of scores.
+        human: The long table of human scores on a subset of the items, with the columns model, item, and score.
+        confidence_level: The confidence level.
+        simultaneous: Whether the ranks hold for all the models at once (default), or for each model alone.
+        n_simulations: The number of normal draws for the rank intervals.
+        random_state: The random state.
+
+    Returns:
+        The leaderboard; missing is the share of the items without a score for each model.
+
+    """
+    numerator, denominator, clusters = _score_table(scores)
+    models = numerator.index
+
+    if human is None:
+        point, influence = _ratio(numerator.to_numpy(), denominator.to_numpy(), models)
+    elif "score" not in scores.columns:
+        msg = "judge-corrected scores need the score column, not numerator and denominator"
+        raise ValueError(msg)
+    else:
+        _check_human(scores, human)
+        point, influence = _corrected(numerator, _score_table(human)[0])
+
+    n_clusters = int(np.max(clusters)) + 1
+    scored = np.zeros((len(point), n_clusters))
+    np.add.at(scored.T, clusters, numerator.notna().to_numpy().T)
+    per_model = (scored > 0).sum(axis=1)
+
+    single = models[per_model < 2]  # noqa: PLR2004
+
+    if len(single) > 0:
+        msg = f"every model needs scores in at least two clusters: {single.tolist()}"
+        raise ValueError(msg)
+
+    _warn_if_few(per_model, models, clustered="cluster" in scores.columns)
+
+    sums = np.zeros((len(point), n_clusters))
+    np.add.at(sums.T, clusters, influence.T)
+    correction = np.sqrt(per_model / (per_model - 1))
+    covariance = correction[:, np.newaxis] * (sums @ sums.T) * correction
+
+    board = rank_intervals(
+        pd.Series(point, index=models, name="score"),
+        cov=pd.DataFrame(covariance, index=models, columns=models),
+        confidence_level=confidence_level,
+        simultaneous=simultaneous,
+        n_simulations=n_simulations,
+        random_state=random_state,
+    )
+
+    counts = numerator.notna().sum(axis=1).to_numpy()
+    missing = pd.Series(1 - counts / numerator.shape[1], index=models, name="missing")
+
+    return dataclasses.replace(board, missing=missing.reindex(board.scores.index))
+
+
+def _check_human(scores: pd.DataFrame, human: pd.DataFrame) -> None:
+    """Check that the human scores are plain scores and agree with the clusters of the judge scores."""
+    if _check_table(human) != ["score"]:
+        msg = "human needs the score column, not numerator and denominator"
+        raise ValueError(msg)
+
+    if "cluster" not in human.columns:
+        return
+
+    if "cluster" not in scores.columns:
+        msg = "human has a cluster column but scores does not; the clusters come from scores"
+        raise ValueError(msg)
+
+    both = pd.concat([scores[["item", "cluster"]], human[["item", "cluster"]]]).dropna(subset=["cluster"])
+
+    if both.groupby("item")["cluster"].nunique().gt(1).any():
+        msg = "human puts an item in another cluster than scores"
+        raise ValueError(msg)
+
+
+def _ratio(
+    numerator: npt.NDArray[np.float64],
+    denominator: npt.NDArray[np.float64],
+    models: pd.Index,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Return the ratio of sums of every model and the influence of every item on it; a mean is a ratio over 1."""
+    present = ~np.isnan(numerator)
+    few = models[present.sum(axis=1) < 2]  # noqa: PLR2004
+
+    if len(few) > 0:
+        msg = f"every model needs scores on at least two items: {few.tolist()}"
+        raise ValueError(msg)
+
+    numerator = np.where(present, numerator, 0.0)
+    denominator = np.where(present, denominator, 0.0)
+    totals = denominator.sum(axis=1)
+
+    if not (totals > 0).all():
+        msg = "every model needs a positive sum of denominators"
+        raise ValueError(msg)
+
+    point = numerator.sum(axis=1) / totals
+    return point, (numerator - point[:, np.newaxis] * denominator) / totals[:, np.newaxis]
+
+
+def _corrected(
+    judge: pd.DataFrame,
+    human: pd.DataFrame,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Return the PPI++ mean of every model and the influence of every item on it."""
+    unknown = human.index.difference(judge.index).tolist() + human.columns.difference(judge.columns).tolist()
+
+    if unknown:
+        msg = f"every human score needs a judge score on the same model and item: {unknown}"
+        raise ValueError(msg)
+
+    f = judge.to_numpy(dtype=np.float64)
+    y = human.reindex(index=judge.index, columns=judge.columns).to_numpy(dtype=np.float64)
+    labelled = ~np.isnan(y)
+
+    if (labelled & np.isnan(f)).any():
+        msg = "every human score needs a judge score on the same model and item"
+        raise ValueError(msg)
+
+    few = judge.index[labelled.sum(axis=1) < 2]  # noqa: PLR2004
+
+    if len(few) > 0:
+        msg = f"every model needs human scores on at least two items: {few.tolist()}"
+        raise ValueError(msg)
+
+    unlabelled = ~np.isnan(f) & ~labelled
+    point = np.zeros(len(f))
+    influence = np.zeros_like(f)
+
+    for m in range(len(f)):
+        f_labelled, y_labelled, f_unlabelled = f[m, labelled[m]], y[m, labelled[m]], f[m, unlabelled[m]]
+        weight = _judge_weight(y_labelled, f_labelled, f_unlabelled)
+        rectifier = y_labelled - weight * f_labelled
+        point[m] = rectifier.mean()
+        influence[m, labelled[m]] = (rectifier - rectifier.mean()) / len(rectifier)
+
+        if len(f_unlabelled) > 0:
+            point[m] += weight * f_unlabelled.mean()
+            influence[m, unlabelled[m]] = weight * (f_unlabelled - f_unlabelled.mean()) / len(f_unlabelled)
+
+    return point, influence
+
+
+def _judge_weight(
+    y_labelled: npt.NDArray[np.float64],
+    f_labelled: npt.NDArray[np.float64],
+    f_unlabelled: npt.NDArray[np.float64],
+) -> float:
+    """The PPI++ weight of the judge in [0, 1] that minimises the variance; 0 ignores the judge."""
+    variance = float(np.concatenate([f_labelled, f_unlabelled]).var(ddof=1))
+
+    if len(f_unlabelled) == 0 or variance == 0:
+        return 0.0
+
+    covariance = float(np.mean((y_labelled - y_labelled.mean()) * (f_labelled - f_labelled.mean())))
+    ratio = len(y_labelled) / len(f_unlabelled)
+    return float(np.clip(covariance / ((1 + ratio) * variance), 0.0, 1.0))
 
 
 def _scores(scores: pd.Series[float]) -> pd.Series[float]:
@@ -445,3 +644,85 @@ def _critical_value(
     largest = largest[np.isfinite(largest)]
 
     return float(np.quantile(largest, confidence_level))
+
+
+def _score_table(scores: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, npt.NDArray[np.intp]]:
+    """
+    Return the models x items numerators and denominators, and the cluster code of every item.
+
+    A plain score is a numerator with the denominator 1; repeated samples are averaged; a missing score is NaN.
+    """
+    columns = _check_table(scores)
+    data = scores.dropna(subset=columns)
+    models = pd.Index(scores["model"].unique())
+
+    if not np.isfinite(data[columns].to_numpy(dtype=np.float64)).all():
+        msg = "scores must be finite; leave out the rows without a score"
+        raise ValueError(msg)
+
+    if "cluster" in data.columns:
+        labelled = scores.dropna(subset=["cluster"]).groupby("item")["cluster"].nunique().gt(1).any()
+
+        if labelled or data.groupby("item")["cluster"].nunique(dropna=False).gt(1).any():
+            msg = "every item must belong to one cluster"
+            raise ValueError(msg)
+
+        clusters = data.groupby("item", sort=True)["cluster"].first()
+    else:
+        items = data["item"].drop_duplicates()
+        clusters = pd.Series(items.to_numpy(), index=items.to_numpy()).sort_index()
+
+    codes, _ = pd.factorize(clusters.astype(object))
+
+    if (codes < 0).any():
+        msg = "clusters must not be missing"
+        raise ValueError(msg)
+
+    if np.max(codes, initial=-1) < 1:
+        msg = "scores need at least two items, or two clusters"
+        raise ValueError(msg)
+
+    means = data.pivot_table(index="model", columns="item", values=columns, aggfunc="mean", dropna=False)
+    rows = means.index.union(models)
+    numerator = pd.DataFrame(means[columns[0]]).reindex(index=rows, columns=clusters.index)
+
+    if len(columns) == 2:  # noqa: PLR2004
+        denominator = pd.DataFrame(means["denominator"]).reindex(index=rows, columns=clusters.index)
+    else:
+        denominator = numerator.notna().astype(np.float64).where(numerator.notna())
+
+    return numerator.astype(np.float64), denominator.astype(np.float64), codes.astype(np.intp)
+
+
+def _check_table(scores: pd.DataFrame) -> list[str]:
+    """Return the score columns after checking the shape of the table."""
+    if not isinstance(scores, pd.DataFrame):
+        msg = "scores must be a pandas DataFrame with the columns model, item, and score"
+        raise TypeError(msg)
+
+    ratio = {"numerator", "denominator"} <= set(scores.columns)
+
+    if ratio == ("score" in scores.columns) or not {"model", "item"} <= set(scores.columns):
+        msg = "scores needs the columns model, item, and either score or numerator and denominator"
+        raise ValueError(msg)
+
+    keys = ["model", "item", "sample"] if "sample" in scores.columns else ["model", "item"]
+
+    if scores.duplicated(keys).any():
+        msg = "several rows have the same model and item; number the repeated runs in a sample column"
+        raise ValueError(msg)
+
+    return ["numerator", "denominator"] if ratio else ["score"]
+
+
+def _warn_if_few(per_model: npt.NDArray[np.intp], models: pd.Index, *, clustered: bool) -> None:
+    unit, threshold = ("clusters", FEW_CLUSTERS) if clustered else ("items", FEW_ITEMS)
+    few = per_model < threshold
+
+    if few.any():
+        warnings.warn(
+            f"only {np.min(per_model[few])} {unit} for {models[few].tolist()}; with fewer than {threshold}, "
+            "the intervals can be too narrow",
+            UserWarning,
+            stacklevel=3,
+        )

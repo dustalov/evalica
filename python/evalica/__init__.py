@@ -293,7 +293,7 @@ from ._alpha import (  # noqa: E402
     _as_unit_matrix,
     _custom_distance,
 )
-from ._leaderboard import Leaderboard, rank_intervals  # noqa: E402
+from ._leaderboard import Leaderboard, leaderboard, rank_intervals  # noqa: E402
 from ._pairwise import average_win_rate as average_win_rate_naive  # noqa: E402
 from ._pairwise import bradley_terry as bradley_terry_naive  # noqa: E402
 from ._pairwise import compared as compared_naive  # noqa: E402
@@ -2132,6 +2132,7 @@ __all__ = [
     "eigen",
     "elo",
     "indexing",
+    "leaderboard",
     "matrices",
     "newman",
     "pagerank",

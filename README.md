@@ -80,7 +80,7 @@ As a result, we obtain [Elo scores](https://en.wikipedia.org/wiki/Elo_rating_sys
 
 ### Leaderboards
 
-A leaderboard should say which models are clearly apart and which are not. `rank_intervals` takes scores you already have, given their standard errors, covariance, or bootstrap draws, and returns every model's score with its confidence interval and its range of plausible ranks (Mogstad et al., 2024).
+A leaderboard should say which models are clearly apart and which are not. `leaderboard` takes per-item scores in a long table (columns `model`, `item`, and `score`, or `numerator` and `denominator` for ratios such as the word error rate; optional `cluster` and `sample`) and returns every model's score with its confidence interval and its range of plausible ranks (Mogstad et al., 2024). `rank_intervals` does the same for scores you already have, given their standard errors, covariance, or bootstrap draws.
 
 ```pycon
 >>> import pandas as pd
