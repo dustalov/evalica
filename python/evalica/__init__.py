@@ -395,7 +395,7 @@ def _wrap_indices(indices: Collection[int], total: int) -> npt.NDArray[np.uintp]
 def indexing(
     xs: Collection[T],
     ys: Collection[T],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
 ) -> tuple[list[int], list[int], pd.Index]:
     """
     Map the input elements into their numerical representations.
@@ -427,10 +427,12 @@ def _as_index(xs: Collection[T]) -> pd.Index:
 def _indexing(
     xs: Collection[T],
     ys: Collection[T],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
 ) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp], pd.Index]:
     if index is None:
         index = pd.Index(list(dict.fromkeys(chain(_unique(xs), _unique(ys)))))
+    elif not isinstance(index, pd.Index):
+        index = _as_index(index)
 
     xi = index.get_indexer(_as_index(xs))
     yi = index.get_indexer(_as_index(ys))
@@ -447,7 +449,7 @@ def _prepare(
     ys: Collection[T],
     winners: Collection[Winner] | npt.NDArray[Any],
     weights: Collection[float] | npt.NDArray[np.float64] | None,
-    index: pd.Index | None,
+    index: pd.Index | Collection[Hashable] | None,
 ) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp], npt.NDArray[np.uint8], npt.NDArray[np.float64], pd.Index]:
     xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
 
@@ -609,7 +611,7 @@ class RankingMethod(Protocol[T_contra]):
         xs: Collection[T_contra],
         ys: Collection[T_contra],
         winners: Collection[Winner],
-        index: pd.Index | None = None,
+        index: pd.Index | Collection[Hashable] | None = None,
         weights: Collection[float] | None = None,
         *,
         win_weight: float = ...,
@@ -663,7 +665,7 @@ def counting(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
     tie_weight: float = 0.5,
@@ -745,7 +747,7 @@ def average_win_rate(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
     tie_weight: float = 0.5,
@@ -839,7 +841,7 @@ def bradley_terry(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
     tie_weight: float = 0.5,
@@ -942,7 +944,7 @@ def bradley_terry_covariance(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     *,
     clusters: Collection[Hashable] | None = None,
@@ -1117,7 +1119,7 @@ def newman(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     v_init: float = 0.5,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -1251,7 +1253,7 @@ def elo(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     initial: float = 1000.0,
     base: float = 10.0,
     scale: float = 400.0,
@@ -1374,7 +1376,7 @@ def eigen(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
     tie_weight: float = 0.5,
@@ -1487,7 +1489,7 @@ def pagerank(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     damping: float = 0.85,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -1668,7 +1670,7 @@ def bootstrap(
     ys: Collection[T],
     winners: Collection[Winner],
     weights: Collection[float] | None = None,
-    index: pd.Index | None = None,
+    index: pd.Index | Collection[Hashable] | None = None,
     win_weight: float | None = None,
     tie_weight: float | None = None,
     solver: SolverName = SOLVER,

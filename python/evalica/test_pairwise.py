@@ -109,6 +109,28 @@ def test_reindexing(comparison: Comparison) -> None:
 
 
 @given(comparison=comparisons())
+def test_reindexing_with_labels(comparison: Comparison) -> None:
+    xs, ys, *_ = comparison
+
+    xs_indexed, ys_indexed, index = evalica.indexing(xs, ys)
+    xs_reindexed, ys_reindexed, reindex = evalica.indexing(xs, ys, index.tolist())
+
+    assert xs_reindexed == xs_indexed
+    assert ys_reindexed == ys_indexed
+    pd.testing.assert_index_equal(reindex, index)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_range_index(solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    result = evalica.counting([0, 1], [1, 2], [evalica.Winner.X, evalica.Winner.Y], index=range(4), solver=solver)
+
+    pd.testing.assert_index_equal(result.index, pd.Index([0, 1, 2, 3]), exact=True)
+
+
+@given(comparison=comparisons())
 def test_reindexing_unknown(comparison: Comparison) -> None:
     xs, ys, *_ = comparison
 
