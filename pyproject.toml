@@ -72,6 +72,7 @@ docs = [
     "requests",
     "sphinx",
     "sphinx-design",
+    "statsmodels",
 ]
 gradio = [
     "gradio",
