@@ -140,7 +140,6 @@ jobs:
         - python-version: "3.10"
           smoke: true
         - python-version: "3.15"
-          smoke: true
           primary: true
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -197,7 +196,7 @@ jobs:
       with:
         report_type: test_results
         use_oidc: true
-    - if: matrix.smoke
+    - if: matrix.smoke || matrix.primary
       name: Run the command-line interface
       run: make cli
     - if: matrix.smoke
@@ -211,17 +210,6 @@ jobs:
           docs/tutorial.ipynb
         mv docs/index.html jupyter/
         cp Evalica.svg jupyter/
-    - if: matrix.primary
-      name: Upload Jupyter
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: jupyter
-        path: jupyter
-        if-no-files-found: error
-        retention-days: 5
-    - if: matrix.primary
-      name: Run Sphinx
-      run: make docs
     - name: Run tests (naïve)
       run: make naive
     - if: always() && github.event_name != 'pull_request'
@@ -230,6 +218,56 @@ jobs:
       with:
         path: .hypothesis/
         key: hypothesis-${{ runner.os }}-${{ matrix.python-version }}-${{ github.run_id }}-${{ github.run_attempt }}
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: build
+    env:
+      PYTHONPATH: ${{ github.workspace }}/python
+      RUN: ''
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Set up uv
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        python-version: "3.15"
+        activate-environment: true
+        cache-dependency-glob: |
+          **/Cargo.toml
+          **/pyproject.toml
+    - name: Download wheel
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: wheel-release
+        path: dist
+    - name: Set up pandoc
+      uses: pandoc/actions/setup@86321b6dd4675f5014c611e05088e10d4939e09e # v1.1.1
+    - name: Install wheel
+      run: |
+        WHEEL=$(ls dist/*.whl)
+        uv pip install "evalica[dev,docs,gradio] @ ./$WHEEL"
+        unzip -o -j "$WHEEL" 'evalica/_brzo*.so' -d python/evalica/
+    - name: Run Jupyter
+      run: |
+        mkdir jupyter
+        jupyter trust docs/tutorial.ipynb
+        jupyter nbconvert --to html --output index.html --execute \
+          --KernelManager.transport=ipc \
+          --KernelManager.ip="$RUNNER_TEMP/kernel" \
+          docs/tutorial.ipynb
+        mv docs/index.html jupyter/
+        cp Evalica.svg jupyter/
+    - name: Upload Jupyter
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: jupyter
+        path: jupyter
+        if-no-files-found: error
+        retention-days: 5
+    - name: Run Sphinx
+      run: make docs
   bench:
     runs-on: ubuntu-latest
     timeout-minutes: 30
