@@ -65,7 +65,7 @@ fn main() -> Result<(), evalica::error::Error> {
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap`, `bootstrap`, `bradleyTerryCovariance`, `rankIntervals`, `rankIntervalsFromCovariance` and `nextPairs`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function.
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap`, `bootstrap`, `bradleyTerryCovariance`, `rankIntervals`, `rankIntervalsFromCovariance` and `nextPairs`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function. The full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
 
 ```javascript
 const { bradleyTerry } = require("evalica");

@@ -2,6 +2,10 @@
 
 Rankings, leaderboards and inter-rater reliability from [Evalica](https://github.com/dustalov/evalica), compiled from Rust to WebAssembly. The functions take items as indices from 0 and winners as `1` when X won, `2` when Y won, and `0` for a draw.
 
+```console
+$ npm install evalica
+```
+
 In Node.js:
 
 ```javascript
@@ -24,4 +28,4 @@ import init, { bradleyTerry } from "evalica";
 await init();
 ```
 
-See the [documentation](https://evalica.readthedocs.io/en/latest/languages.html) for all functions.
+See the [documentation](https://evalica.readthedocs.io/latest/languages.html) for more examples and [jsDocs.io](https://www.jsdocs.io/package/evalica) for the full API.

@@ -4,7 +4,7 @@
   "description": "Rankings, leaderboards and inter-rater reliability, compiled from Rust to WebAssembly.",
   "license": "Apache-2.0",
   "author": "Dmitry Ustalov",
-  "homepage": "https://evalica.readthedocs.io/en/latest/languages.html",
+  "homepage": "https://evalica.readthedocs.io/latest/languages.html",
   "repository": {"type": "git", "url": "git+https://github.com/dustalov/evalica.git"},
   "keywords": ["evaluation", "ranking", "leaderboard", "bradley-terry", "elo", "krippendorff-alpha", "webassembly"],
   "main": "./node/evalica.js",

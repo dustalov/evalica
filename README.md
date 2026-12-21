@@ -7,6 +7,8 @@
 [![PyPI Version][pypi_badge]][pypi_link]
 [![Anaconda.org][conda_badge]][conda_link]
 [![crates.io][crates_badge]][crates_link]
+[![docs.rs][docsrs_badge]][docsrs_link]
+[![npm][npm_badge]][npm_link]
 [![Codecov][codecov_badge]][codecov_link]
 [![CodSpeed Badge][codspeed_badge]][codspeed_link]
 
@@ -20,6 +22,10 @@
 [conda_link]: https://anaconda.org/conda-forge/evalica
 [crates_badge]: https://img.shields.io/crates/v/evalica
 [crates_link]: https://crates.io/crates/evalica
+[docsrs_badge]: https://img.shields.io/docsrs/evalica
+[docsrs_link]: https://docs.rs/evalica
+[npm_badge]: https://img.shields.io/npm/v/evalica
+[npm_link]: https://www.npmjs.com/package/evalica
 [codecov_badge]: https://codecov.io/gh/dustalov/evalica/branch/master/graph/badge.svg
 [codecov_link]: https://codecov.io/gh/dustalov/evalica
 [codspeed_badge]: https://img.shields.io/endpoint?url=https://codspeed.io/badge.json
@@ -30,8 +36,10 @@
 ## Installation
 
 - Python: `pip install evalica` or `conda install conda-forge::evalica`
-- Rust: `cargo add evalica`
-- JavaScript: `npm install evalica` (see [Rust and JavaScript](https://evalica.readthedocs.io/en/latest/languages.html))
+- Rust: `cargo add evalica ndarray` (API on [docs.rs](https://docs.rs/evalica))
+- JavaScript: `npm install evalica` (API on [jsDocs.io](https://www.jsdocs.io/package/evalica))
+
+[Rust and JavaScript](https://evalica.readthedocs.io/latest/languages.html) shows how to call Evalica from both.
 
 ## Example
 
@@ -50,7 +58,7 @@ Name: bradley_terry, dtype: float64
 
 ```
 
-Evalica also computes Elo, eigenvector, PageRank and other ratings; leaderboards with confidence and rank intervals; Krippendorff's alpha; and checks of LLM judges against human annotators. The [documentation](https://evalica.readthedocs.io/) has a [tutorial](https://evalica.readthedocs.io/en/latest/tutorial.html), case studies on WebDev Arena, SWE-bench, Agent Arena and human versus AI raters, and the [command-line interface](https://evalica.readthedocs.io/en/latest/cli.html). Try it in the [web demo](https://huggingface.co/spaces/dustalov/evalica).
+Evalica also computes Elo, eigenvector, PageRank and other ratings; leaderboards with confidence and rank intervals; Krippendorff's alpha; and checks of LLM judges against human annotators. The [documentation](https://evalica.readthedocs.io/) has a [tutorial](https://evalica.readthedocs.io/latest/tutorial.html), case studies on WebDev Arena, SWE-bench, Agent Arena and human versus AI raters, and the [command-line interface](https://evalica.readthedocs.io/latest/cli.html). Try it in the [web demo](https://huggingface.co/spaces/dustalov/evalica).
 
 ## Citation
 
