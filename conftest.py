@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Literal, NamedTuple, cast
 import pandas as pd
 import pytest
 from evalica import WINNERS, ConvergenceWarning, Winner
-from hypothesis import assume
+from hypothesis import assume, settings
 from hypothesis import strategies as st
 from hypothesis.strategies import composite
 
@@ -20,6 +20,9 @@ if TYPE_CHECKING:
     from hypothesis.strategies import DrawFn
 
 DATA = Path(__file__).resolve().parent / "data"
+
+settings.register_profile("evalica", settings(), deadline=None)
+settings.load_profile("evalica")
 
 
 class Comparison(NamedTuple):

@@ -55,6 +55,7 @@ dev = [
     "pytest",
     "pytest-codspeed",
     "pytest-cov",
+    "pytest-xdist",
     "ruff",
     "twine",
     "ty",

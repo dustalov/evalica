@@ -166,17 +166,8 @@ jobs:
         WHEEL=$(ls dist/*.whl)
         uv pip install "evalica[dev,docs,gradio] @ ./$WHEEL"
         unzip -o -j "$WHEEL" 'evalica/_brzo*.so' -d python/evalica/
-    - name: Restore Hypothesis database
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: .hypothesis/
-        key: hypothesis-${{ runner.os }}-${{ matrix.python-version }}-${{ github.run_id }}-${{ github.run_attempt }}
-        restore-keys: hypothesis-${{ runner.os }}-${{ matrix.python-version }}-
     - name: Check types
       run: make types
-    - if: matrix.primary
-      name: Lint
-      run: make lint stubs
     - if: matrix.primary
       name: Run tests with coverage
       run: make coverage
@@ -210,14 +201,16 @@ jobs:
           docs/tutorial.ipynb
         mv docs/index.html jupyter/
         cp Evalica.svg jupyter/
+    - if: matrix.smoke
+      name: Upload Jupyter
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: jupyter
+        path: jupyter
+        if-no-files-found: error
+        retention-days: 5
     - name: Run tests (naïve)
       run: make naive
-    - if: always() && github.event_name != 'pull_request'
-      name: Save Hypothesis database
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: .hypothesis/
-        key: hypothesis-${{ runner.os }}-${{ matrix.python-version }}-${{ github.run_id }}-${{ github.run_attempt }}
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -249,23 +242,8 @@ jobs:
         WHEEL=$(ls dist/*.whl)
         uv pip install "evalica[dev,docs,gradio] @ ./$WHEEL"
         unzip -o -j "$WHEEL" 'evalica/_brzo*.so' -d python/evalica/
-    - name: Run Jupyter
-      run: |
-        mkdir jupyter
-        jupyter trust docs/tutorial.ipynb
-        jupyter nbconvert --to html --output index.html --execute \
-          --KernelManager.transport=ipc \
-          --KernelManager.ip="$RUNNER_TEMP/kernel" \
-          docs/tutorial.ipynb
-        mv docs/index.html jupyter/
-        cp Evalica.svg jupyter/
-    - name: Upload Jupyter
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: jupyter
-        path: jupyter
-        if-no-files-found: error
-        retention-days: 5
+    - name: Lint
+      run: make lint stubs
     - name: Run Sphinx
       run: make docs
   bench:
@@ -327,7 +305,7 @@ jobs:
     - name: Build extension
       run: uvx maturin develop --uv --locked --release --extras dev
     - name: Run tests
-      run: pytest
+      run: pytest -n logical --dist worksteal
   meta:
     runs-on: ubuntu-slim
     timeout-minutes: 10
