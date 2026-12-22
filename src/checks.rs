@@ -2,6 +2,21 @@ use num_traits::Float;
 
 use crate::error::Error;
 
+/// With fewer clusters, the intervals can be too narrow (Cameron and Miller, 2015, Section VI).
+/// They give no exact limit: few means fewer than 20 to 50 clusters, and 30 lies in this range.
+pub const FEW_CLUSTERS: usize = 30;
+
+/// With fewer draws, elements can look clearly better by chance.
+///
+/// A standard error very seldom needs more than 200 draws (Efron and Tibshirani, 1993, p. 52), and about ten
+/// draws must lie beyond the quantile that gives the critical value.
+#[must_use]
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn few_draws(confidence_level: f64) -> usize {
+    let beyond = (10.0 / (1.0 - confidence_level) * 1e6).round() / 1e6;
+    (beyond.ceil() as usize).max(200)
+}
+
 /// Whether a value is finite and non-negative, as every weight must be.
 pub fn is_non_negative<A: Float>(value: A) -> bool {
     value.is_finite() && value >= A::zero()

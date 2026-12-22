@@ -1,7 +1,7 @@
 use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::bradley_terry::bradley_terry_covariance;
-use crate::checks::check_confidence_level;
+use crate::checks::{FEW_CLUSTERS, check_confidence_level, few_draws};
 use crate::error::Error;
 use crate::leaderboard::{next_pairs, rank_covariance, rank_draws};
 use crate::method::{
@@ -625,12 +625,26 @@ pub fn rank_intervals_wasm(
     }
 
     let draws = ArrayView2::from_shape((draws.len().checked_div(n).unwrap_or(0), n), draws)?;
+    let confidence_level = confidence_level.unwrap_or(CONFIDENCE_LEVEL);
     let result = rank_draws(
         &ArrayView1::from(scores),
         &draws,
-        confidence_level.unwrap_or(CONFIDENCE_LEVEL),
+        confidence_level,
         simultaneous.unwrap_or(true),
     )?;
+    let threshold = few_draws(confidence_level);
+    let present: Vec<usize> = draws
+        .columns()
+        .into_iter()
+        .map(|column| column.iter().filter(|draw| !draw.is_nan()).count())
+        .collect();
+    let few: Vec<usize> = (0..n).filter(|&i| present[i] < threshold).collect();
+
+    if let Some(fewest) = few.iter().map(|&i| present[i]).min() {
+        warn(&format!(
+            "only {fewest} draws for {few:?}; with fewer than {threshold}, elements can look clearly better by chance"
+        ));
+    }
 
     Ok(RankIntervals {
         rank_low: result
@@ -761,6 +775,14 @@ pub fn next_pairs_wasm(
     Ok(Pairs { xs, ys })
 }
 
+fn warn_if_few_clusters(n_clusters: usize) {
+    if n_clusters < FEW_CLUSTERS {
+        warn(&format!(
+            "only {n_clusters} clusters; with fewer than {FEW_CLUSTERS}, the intervals can be too narrow"
+        ));
+    }
+}
+
 /// Codes every cluster by its first appearance, as `pandas.factorize` does; without clusters, every comparison is its own.
 fn groups(clusters: Option<Vec<usize>>, n: usize) -> Result<Vec<usize>, Error> {
     let Some(clusters) = clusters else {
@@ -814,6 +836,7 @@ pub fn bootstrap_wasm(
         return Err(Error::LengthMismatch);
     }
 
+    let clustered = clusters.is_some();
     let groups = groups(clusters, xs.len())?;
     let n_groups = groups.iter().max().map_or(0, |&group| group + 1);
     let n_resamples = n_resamples.unwrap_or(BOOTSTRAP_N_RESAMPLES);
@@ -868,6 +891,10 @@ pub fn bootstrap_wasm(
         warn(&format!(
             "{undefined} of {n_resamples} resamples have no scores and are left out, which can narrow the intervals"
         ));
+    }
+
+    if clustered {
+        warn_if_few_clusters(n_groups);
     }
 
     let point = result.fit.expanded();
@@ -936,6 +963,7 @@ pub fn bradley_terry_covariance_wasm(
     method.check(win_weight, tie_weight)?;
 
     let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
+    let clustered = clusters.is_some();
     let groups = groups(clusters, xs.len())?;
     let comparisons = comparisons(xs, ys, winners, total, win_weight, tie_weight)?;
     let result = bradley_terry_covariance(
@@ -947,6 +975,21 @@ pub fn bradley_terry_covariance_wasm(
         smoothing,
     )?;
     let ranking = Ranking::from_fit(&method, &result.fit);
+
+    if clustered && !ranking.elements.is_empty() {
+        let kept: std::collections::HashSet<usize> = (0..xs.len())
+            .filter(|&i| {
+                let points = if winners[i] == 0 {
+                    tie_weight
+                } else {
+                    win_weight
+                };
+                xs[i] != ys[i] && weights[i] * points > 0.0
+            })
+            .map(|i| groups[i])
+            .collect();
+        warn_if_few_clusters(kept.len());
+    }
 
     Ok(BradleyTerryCovariance {
         scores: ranking.scores,
