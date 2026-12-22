@@ -11,12 +11,14 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import ndtri
 
+import evalica
+
 from . import PYO3_AVAILABLE, SOLVER, SolverError, _brzo
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Hashable, Iterator
 
-    from . import SolverName
+    from . import BootstrapResult, CovarianceResult, SolverName
 
 Basis = Literal["covariance", "draws", "summaries"]
 
@@ -90,8 +92,38 @@ class Leaderboard:
         )
 
 
+def _estimate(
+    scores: pd.Series[float] | BootstrapResult | CovarianceResult,
+    cov: pd.DataFrame | npt.ArrayLike | None,
+    draws: pd.DataFrame | npt.ArrayLike | None,
+    stderr: pd.Series[float] | npt.ArrayLike | None,
+) -> tuple[pd.Series[float], pd.DataFrame | npt.ArrayLike | None, pd.DataFrame | npt.ArrayLike | None]:
+    """Return the scores to subtract from each other, with their covariance or draws."""
+    given = sum(value is not None for value in (cov, draws, stderr))
+
+    if not isinstance(scores, (evalica.BootstrapResult, evalica.CovarianceResult)):
+        if given != 1:
+            msg = "pass exactly one of cov, draws, or stderr"
+            raise ValueError(msg)
+
+        return scores, cov, draws
+
+    if given:
+        msg = "the result has its own uncertainty; pass no cov, draws, or stderr with it"
+        raise ValueError(msg)
+
+    if isinstance(scores, evalica.CovarianceResult):
+        return scores.scores, scores.cov, None
+
+    if isinstance(scores.result, (evalica.BradleyTerryResult, evalica.NewmanResult)):
+        # Bradley and Terry (1952), Davidson (1970): the probabilities depend only on the ratios of the scores.
+        return scores.result.scores.transform(np.log), None, scores.distribution.transform(np.log)
+
+    return scores.result.scores, None, scores.distribution
+
+
 def rank_intervals(
-    scores: pd.Series[float],
+    scores: pd.Series[float] | BootstrapResult | CovarianceResult,
     *,
     cov: pd.DataFrame | npt.ArrayLike | None = None,
     draws: pd.DataFrame | npt.ArrayLike | None = None,
@@ -105,12 +137,19 @@ def rank_intervals(
     """
     Turn scores and their uncertainty into a leaderboard with rank intervals.
 
+    Pass the result of `covariance` or `bootstrap`, or any scores with their cov, draws, or stderr:
+
+        >>> rank_intervals(covariance(bradley_terry, xs, ys, winners))
+        >>> rank_intervals(bootstrap(pagerank, xs, ys, winners))
+        >>> rank_intervals(scores, stderr=stderr)
+
     An element is clearly better than another when their difference stays positive in simultaneous
     confidence intervals for all the differences, refined step by step (Mogstad et al., 2024).
     Then rank_low is 1 plus the number of clearly better elements, and rank_high is the number
     of elements minus the number of clearly worse ones. Only differences matter,
     so the scores may have any location, as Elo scores do. Bradley-Terry and Newman compare the elements
-    by the ratios of their scores: pass the logarithms of their scores and draws.
+    by the ratios of their scores, so the results of these methods are ranked and shown as logarithms;
+    pass logarithms too when passing the scores yourself.
 
     Quote:
         Mogstad, M., Romano, J.P., Shaikh, A.M., Wilhelm, D.: Inference for Ranks with Applications
@@ -118,9 +157,9 @@ def rank_intervals(
         The Review of Economic Studies 91(1), 476--518 (2024). https://doi.org/10.1093/restud/rdad006
 
     Args:
-        scores: The point estimates, one per element.
+        scores: The result of `covariance` or `bootstrap`, or the point estimates, one per element.
         cov: The covariance matrix of the scores.
-        draws: The bootstrap draws (resamples x elements), such as BootstrapResult.distribution;
+        draws: The bootstrap draws (resamples x elements);
             NaN is a missing draw, and a pair is compared only on the draws where both are present;
             every element needs at least two draws, and a warning names those with too few to be reliable.
         stderr: The standard errors of the scores, taken as independent; positive.
@@ -135,15 +174,12 @@ def rank_intervals(
         The leaderboard.
 
     """
+    scores, cov, draws = _estimate(scores, cov, draws, stderr)
     scores = _scores(scores)
     _check_level(confidence_level)
 
     if solver == "pyo3" and not PYO3_AVAILABLE:
         raise SolverError(solver)
-
-    if sum(value is not None for value in (cov, draws, stderr)) != 1:
-        msg = "pass exactly one of cov, draws, or stderr"
-        raise ValueError(msg)
 
     point = scores.to_numpy().astype(np.float64)
     basis: Basis
@@ -251,7 +287,7 @@ def next_pairs(
     a uniformly random other element. With no undecided elements, the top is found and no pairs
     come back. Which element is x is random.
 
-        >>> board = rank_intervals(np.log(result.scores), cov=cov)
+        >>> board = rank_intervals(covariance(bradley_terry, xs, ys, winners))
         >>> next_pairs(board, top=5, index=models, size=10)
 
     Quote:

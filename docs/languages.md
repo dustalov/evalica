@@ -110,7 +110,7 @@ result.elements.forEach((element, i) =>
 // sushi 1.284 0.682 2.027
 ```
 
-`rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python; for Bradley–Terry and Newman, pass the [logarithms](methods.md#getting-intervals-for-any-method) of both. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
+The results of `bootstrap` and `covariance` rank themselves: `result.rankIntervals()` is `rank_intervals(result)` in Python. Its options are `confidenceLevel` and `simultaneous`, and for `covariance` also `nSimulations` and `randomState`, a `BigInt`. For your own scores, `rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python; for Bradley–Terry and Newman, pass the [logarithms](methods.md#getting-intervals-for-any-method) of both. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
 
 ```javascript
 const { rankIntervals } = require("evalica");
@@ -122,17 +122,17 @@ console.log(Array.from(result.rankLow), Array.from(result.rankHigh));
 // [ 1, 2, 3 ] [ 1, 2, 3 ]
 ```
 
-`covariance(method, xs, ys, winners, total)` fits `Method.bradleyTerry()` or `Method.newman()` and returns the logarithms of its scores in `scores`, their `cov`, row-major, and `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options follow in the order `weights`, `winWeight`, `tieWeight` and `clusters`. `rankIntervalsFromCovariance(scores, cov)` turns it into rank intervals, as `rank_intervals(scores, cov=cov)` in Python; its options are `confidenceLevel`, `simultaneous`, `nSimulations` and `randomState`, a `BigInt`.
+`covariance(method, xs, ys, winners, total)` fits `Method.bradleyTerry()` or `Method.newman()` and returns the logarithms of its scores in `scores`, their `cov`, row-major, and `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options follow in the order `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous`, `nSimulations` and `randomState`, a `BigInt`.
 
 ```javascript
-const { Method, covariance, rankIntervalsFromCovariance } = require("evalica");
+const { Method, covariance } = require("evalica");
 
 const items = ["pizza", "burger", "sushi"];
 const xs = [0, 1, 0, 1, 2, 0, 2, 1];
 const ys = [1, 2, 2, 0, 0, 1, 1, 0];
 const winners = [1, 2, 0, 1, 2, 1, 1, 2];
 const fit = covariance(Method.bradleyTerry(), xs, ys, winners, items.length);
-const result = rankIntervalsFromCovariance(fit.scores, fit.cov, 0.95, true, 10000, 42n);
+const result = fit.rankIntervals(0.95, true, 10000, 42n);
 
 fit.elements.forEach((element, i) =>
     console.log(items[element], fit.scores[i].toFixed(3), result.rankLow[i], result.rankHigh[i]));
