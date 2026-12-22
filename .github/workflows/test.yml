@@ -169,9 +169,6 @@ jobs:
     - name: Check types
       run: make types
     - if: matrix.primary
-      name: Lint
-      run: make lint stubs
-    - if: matrix.primary
       name: Run tests with coverage
       run: make coverage
       env:
@@ -245,6 +242,8 @@ jobs:
         WHEEL=$(ls dist/*.whl)
         uv pip install "evalica[dev,docs,gradio] @ ./$WHEEL"
         unzip -o -j "$WHEEL" 'evalica/_brzo*.so' -d python/evalica/
+    - name: Lint
+      run: make lint stubs
     - name: Run Sphinx
       run: make docs
   bench:
