@@ -828,7 +828,7 @@ def clustered_ratings(draw: st.DrawFn) -> tuple[pd.DataFrame, list[int]]:
 
 def _has_interval(codes: pd.DataFrame, clusters: Collection[int], distance: DistanceName = "nominal") -> bool:
     try:
-        evalica.alpha_confidence_interval(codes, distance, "naive", clusters=clusters)
+        evalica.alpha_confidence_interval(codes, distance, clusters=clusters, solver="naive")
     except ValueError:
         return False
 
@@ -869,7 +869,7 @@ def test_alpha_confidence_interval_is_the_limit_of_the_jackknife(
     copies = codes.take(np.tile(np.arange(n_units), times), axis=1).set_axis(range(times * n_units), axis=1)
     copied = np.concatenate([np.array(clusters) + 4 * copy for copy in range(times)])
     assume(_has_interval(copies, copied, distance))
-    result = evalica.alpha_confidence_interval(copies, distance, solver, clusters=copied)
+    result = evalica.alpha_confidence_interval(copies, distance, clusters=copied, solver=solver)
 
     present = np.unique(np.array(clusters)[codes.notna().sum(axis=0).to_numpy() > 1])
     rest = [copies.drop(columns=copies.columns[copied == cluster]) for cluster in present]
@@ -894,14 +894,14 @@ def test_alpha_confidence_interval_properties(
 
     codes, clusters = ratings
     assume(_has_interval(codes, clusters, distance))
-    result = evalica.alpha_confidence_interval(codes, distance, solver, clusters=clusters)
+    result = evalica.alpha_confidence_interval(codes, distance, clusters=clusters, solver=solver)
 
     point = evalica.alpha(codes, distance, solver)
     assert (result.alpha, result.observed, result.expected) == (point.alpha, point.observed, point.expected)
     assert result.stderr > 0
     assert -1 <= result.low < result.alpha < result.high <= 1
 
-    wider = evalica.alpha_confidence_interval(codes, distance, solver, clusters=clusters, confidence_level=0.99)
+    wider = evalica.alpha_confidence_interval(codes, distance, clusters=clusters, confidence_level=0.99, solver=solver)
     assert wider.low <= result.low
     assert result.high <= wider.high
 
@@ -911,8 +911,8 @@ def test_alpha_confidence_interval_properties(
     shuffled = evalica.alpha_confidence_interval(
         codes.iloc[raters, units],
         distance,
-        solver,
         clusters=[names[clusters[unit]] for unit in units],
+        solver=solver,
     )
     np.testing.assert_allclose(
         [shuffled.stderr, shuffled.low, shuffled.high],

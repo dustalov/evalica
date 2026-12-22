@@ -2169,10 +2169,10 @@ def alpha(
 def alpha_confidence_interval(
     data: pd.DataFrame,
     distance: DistanceFunc[float] | DistanceName = "nominal",
-    solver: SolverName = SOLVER,
     *,
     clusters: Collection[Hashable] | None = None,
     confidence_level: float = 0.95,
+    solver: SolverName = SOLVER,
 ) -> AlphaConfidenceIntervalResult:
     """
     Compute a confidence interval for Krippendorff's alpha in closed form.
@@ -2193,9 +2193,9 @@ def alpha_confidence_interval(
     Args:
         data: Ratings by observer (rows) and unit (columns).
         distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
-        solver: The solver to use (naive or pyo3).
         clusters: The cluster of every unit, such as the question that several units share.
         confidence_level: The confidence level.
+        solver: The solver to use (naive or pyo3).
 
     Returns:
         The alpha result with its confidence interval.
