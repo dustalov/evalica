@@ -715,12 +715,14 @@ fn bradley_terry_covariance_pyo3<'py>(
 #[pyo3(name = "_brzo")]
 mod brzo {
     #[pymodule_export]
+    use super::alpha_confidence_interval_pyo3;
+
+    #[pymodule_export]
     use super::{
-        alpha_bootstrap_pyo3, alpha_confidence_interval_pyo3, alpha_pyo3, average_win_rate_pyo3,
-        bootstrap_pyo3, bradley_terry_covariance_pyo3, bradley_terry_pyo3, clearly_better_pyo3,
-        compared_pyo3, counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3,
-        newman_pyo3, next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3,
-        separation_pyo3,
+        alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3,
+        bradley_terry_covariance_pyo3, bradley_terry_pyo3, clearly_better_pyo3, compared_pyo3,
+        counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3,
+        next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3, separation_pyo3,
     };
 
     /// The version of Evalica Brzo module.

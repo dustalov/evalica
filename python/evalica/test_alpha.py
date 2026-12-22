@@ -872,9 +872,8 @@ def test_alpha_confidence_interval_is_the_limit_of_the_jackknife(
     result = evalica.alpha_confidence_interval(copies, distance, solver, clusters=copied)
 
     present = np.unique(np.array(clusters)[codes.notna().sum(axis=0).to_numpy() > 1])
-    left_out = np.array(
-        [evalica.alpha(copies.loc[:, copied != cluster], distance, solver).alpha for cluster in present],
-    )
+    rest = [copies.drop(columns=copies.columns[copied == cluster]) for cluster in present]
+    left_out = np.array([evalica.alpha(data, distance, solver).alpha for data in rest])
     n_clusters = times * len(present)
     jackknife = np.sqrt((n_clusters - 1) * np.mean((left_out - np.mean(left_out)) ** 2))
 
