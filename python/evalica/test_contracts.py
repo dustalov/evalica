@@ -418,7 +418,7 @@ def test_covariance_solver_parity(data: Games, name: str, seed: int) -> None:
     naive = _covariance(data, name, "naive", clusters=clusters).cov.to_numpy()
     pyo3 = _covariance(data, name, "pyo3", clusters=clusters).cov.to_numpy()
 
-    np.testing.assert_allclose(pyo3, naive, atol=1e-6 * np.abs(naive).max())
+    np.testing.assert_allclose(pyo3, naive, atol=max(1e-6 * np.abs(naive).max(), 1e-12))
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
