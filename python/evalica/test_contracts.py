@@ -756,6 +756,55 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ValueError,
         "at least two units with two or more ratings",
     ),
+    "agreement to resample": (
+        partial(evalica.alpha_bootstrap, pd.DataFrame([[1.0, 2.0], [1.0, 2.0]])),
+        evalica.IntervalUndefinedError,
+        "alpha has no confidence interval: the raters never disagree",
+    ),
+    "interval without disagreement": (
+        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 2.0], [1.0, 2.0]])),
+        evalica.IntervalUndefinedError,
+        "alpha has no confidence interval: the raters never disagree",
+    ),
+    "interval of equal units": (
+        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 2.0], [2.0, 1.0]])),
+        evalica.IntervalUndefinedError,
+        "every unit or cluster changes alpha equally",
+    ),
+    "interval of a low alpha": (
+        partial(
+            evalica.alpha_confidence_interval,
+            pd.DataFrame([[1.0, 3.0], [2.0, 4.0]]),
+            distance=lambda left, right: float({left, right} in ({1.0, 2.0}, {3.0, 4.0})),
+        ),
+        evalica.IntervalUndefinedError,
+        "alpha must be above -1",
+    ),
+    "interval without variation": (
+        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [1.0, 1.0]])),
+        evalica.NoVariationError,
+        "the ratings do not vary",
+    ),
+    "interval of one unit": (
+        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [2.0, None]])),
+        ValueError,
+        "at least two units with two or more ratings, or two clusters",
+    ),
+    "interval of one cluster": (
+        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [2.0, 1.0]]), clusters=["a", "a"]),
+        ValueError,
+        "at least two units with two or more ratings, or two clusters",
+    ),
+    "interval cluster length": (
+        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [2.0, 1.0]]), clusters=["a"]),
+        evalica.LengthMismatchError,
+        "clusters must have one entry per unit",
+    ),
+    "interval confidence level": (
+        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [2.0, 1.0]]), confidence_level=1.0),
+        ValueError,
+        "confidence_level must be between 0 and 1",
+    ),
     "fractional index": (
         partial(evalica.matrices, cast("list[int]", [0.5]), [0], [Winner.X], index=pd.Index(["a"])),
         TypeError,

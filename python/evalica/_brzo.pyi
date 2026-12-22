@@ -6,6 +6,7 @@ __all__ = [
     "__version__",
     "alpha",
     "alpha_bootstrap",
+    "alpha_confidence_interval",
     "average_win_rate",
     "bootstrap",
     "bradley_terry",
@@ -37,6 +38,13 @@ def alpha_bootstrap(
     distance: Any,
     counts: Any,
 ) -> tuple[float, float, float, Incomplete]: ...
+def alpha_confidence_interval(
+    codes: Any,
+    unique_values: Any,
+    distance: Any,
+    clusters: Any,
+    confidence_level: SupportsFloat | SupportsIndex,
+) -> tuple[float, float, float, float, float, float]: ...
 def average_win_rate(matrix: Any) -> Incomplete: ...
 def bootstrap(
     method: str,

@@ -17,6 +17,8 @@ pub enum Error {
     InsufficientRatings,
     /// The ratings do not vary, so alpha is undefined.
     NoVariation,
+    /// Alpha exists, but the ratings cannot tell how uncertain it is.
+    IntervalUndefined(&'static str),
     /// A weight is negative or not finite.
     InvalidWeight,
     /// The weights overflow when summed.
@@ -47,6 +49,7 @@ impl Error {
             Self::UnknownDistance(_) => "UnknownDistanceError",
             Self::InsufficientRatings => "InsufficientRatingsError",
             Self::NoVariation => "NoVariationError",
+            Self::IntervalUndefined(_) => "IntervalUndefinedError",
             Self::InvalidWeight | Self::WeightOverflow => "WeightError",
             Self::Separated { .. } => "SeparationError",
             Self::ScoreRange => "ScoreRangeError",
@@ -67,6 +70,9 @@ impl fmt::Display for Error {
             Self::NoVariation => f.write_str(
                 "alpha is undefined because the expected disagreement is zero: the ratings do not vary",
             ),
+            Self::IntervalUndefined(reason) => {
+                write!(f, "alpha has no confidence interval: {reason}")
+            }
             Self::InvalidWeight => f.write_str("weights must be finite and non-negative"),
             Self::WeightOverflow => f.write_str("weights overflow when summed"),
             Self::Separated { groups, hint } => {

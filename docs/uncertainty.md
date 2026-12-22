@@ -18,6 +18,8 @@ The intervals assume that the items, or the votes, are independent. They are not
 
 Clustered intervals need many clusters. With few, they come out too narrow. There is no exact limit: "few" ranges from fewer than 20 to fewer than 50 clusters ([Cameron and Miller, 2015](https://doi.org/10.3368/jhr.50.2.317), Section VI). `leaderboard`, `covariance` and `bootstrap` warn below 30, our choice within that range. Without clusters, `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, so the case study reports the unclustered intervals and says so.
 
+The units of [Krippendorff's alpha](alpha.md#related-units) can be related too, such as answers to the same question. `alpha_confidence_interval` takes `clusters=`, and warns below 30 units or clusters.
+
 ## Few Draws
 
 `rank_intervals(..., draws=...)` estimates both the standard errors and the critical value from the draws. With too few, equal models look clearly better than others by chance. Take ten equal models and count how often some model is called clearly better, which should happen in at most 5% of the cases:
@@ -59,7 +61,7 @@ An LLM judge is cheap and biased: it can prefer longer answers or answers from i
 
 The human scores, not the judge's, decide how far to trust these intervals: 1,000 judged items do not help if only ten have a human score. So `leaderboard` counts the items, or the clusters, with human scores, both for its warning and for the correction C / (C − 1) of the variance. This correction is ours; the paper has none, as it makes no difference for large samples. We count the human scores because PPI++ with a useless judge is the classical estimate from the human scores alone (Angelopoulos et al., 2023, Section 2.2), and the intervals must then be the same as those of `leaderboard(human_scores)`.
 
-Before trusting a judge at all, check that the humans agree with each other (`alpha`) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [Same Words](case-studies/same-words.ipynb) case study does both.
+Before trusting a judge at all, check that the humans agree with each other (`alpha`, with `alpha_confidence_interval` for [its interval](alpha.md#confidence-interval)) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [Same Words](case-studies/same-words.ipynb) case study does both.
 
 ## What to Report
 

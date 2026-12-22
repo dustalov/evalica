@@ -9,6 +9,8 @@ An iterative method that stops at its iteration limit before converging warns wi
 
 .. autoclass:: evalica.InsufficientRatingsError
 
+.. autoclass:: evalica.IntervalUndefinedError
+
 .. autoclass:: evalica.LengthMismatchError
 
 .. autoclass:: evalica.NonNumericRatingsError
