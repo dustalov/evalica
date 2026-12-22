@@ -20,7 +20,7 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import ndtr, ndtri
 
-__version__ = "0.6.0rc1"
+__version__ = "0.6.0rc2"
 """The version of Evalica."""
 
 
