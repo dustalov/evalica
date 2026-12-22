@@ -746,6 +746,31 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ValueError,
         "requires finite ratings",
     ),
+    "interval too wide": (
+        partial(evalica.alpha, pd.DataFrame([[0.0, 1e200], [1e200, 1e200]]), distance="interval"),
+        ValueError,
+        "squared differences fit in floating-point numbers",
+    ),
+    "interval too narrow": (
+        partial(evalica.alpha, pd.DataFrame([[0.0, 1e-200], [1e-200, 1e-200]]), distance="interval"),
+        ValueError,
+        "squared differences fit in floating-point numbers",
+    ),
+    "infinite custom distance": (
+        partial(evalica.alpha, pd.DataFrame([[1.0, 2.0], [2.0, 2.0]]), distance=lambda _left, _right: np.inf),
+        ValueError,
+        "a custom distance must be finite and non-negative",
+    ),
+    "negative custom distance": (
+        partial(evalica.alpha, pd.DataFrame([[1.0, 2.0], [2.0, 2.0]]), distance=lambda _left, _right: -1.0),
+        ValueError,
+        "a custom distance must be finite and non-negative",
+    ),
+    "overflowing custom distance": (
+        partial(evalica.alpha, pd.DataFrame([[1.0, 2.0], [2.0, 2.0]]), distance=lambda _left, _right: 1e308),
+        ValueError,
+        "the distances overflow when summed",
+    ),
     "constant ratings": (
         partial(evalica.alpha, pd.DataFrame([[1.0, 1.0], [1.0, 1.0]])),
         evalica.NoVariationError,

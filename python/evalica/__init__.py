@@ -342,6 +342,7 @@ from ._alpha import (  # noqa: E402
     _alpha_confidence_interval_naive,
     _alpha_naive,
     _as_unit_matrix,
+    _check_span,
     _custom_distance,
 )
 from ._judge import JudgeCheck, judge_check  # noqa: E402
@@ -2074,7 +2075,12 @@ def _factorize_matrix(matrix: npt.NDArray[np.object_]) -> tuple[npt.NDArray[np.i
 def _alpha_inputs(
     data: pd.DataFrame,
     distance: DistanceFunc[float] | DistanceName,
-) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.object_], npt.NDArray[np.float64]]:
+) -> tuple[
+    npt.NDArray[np.int64],
+    npt.NDArray[np.object_],
+    npt.NDArray[np.float64],
+    npt.NDArray[np.float64] | DistanceName,
+]:
     """
     Factorize the ratings and validate them against the distance once for both solvers.
 
@@ -2083,13 +2089,16 @@ def _alpha_inputs(
         distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
 
     Returns:
-        A tuple of (coded matrix, sorted unique labels, numeric values of the labels).
+        A tuple of (coded matrix, sorted unique labels, numeric values of the labels, distance name or matrix).
         The numeric values are meaningful only for interval and ratio distances.
 
     """
     codes, labels = _factorize_matrix(_as_unit_matrix(data))
 
-    if not callable(distance) and distance in ("interval", "ratio"):
+    if callable(distance):
+        return codes, labels, np.arange(len(labels), dtype=np.float64), _custom_distance(distance, labels, codes.size)
+
+    if distance in ("interval", "ratio"):
         for label in labels:
             if not isinstance(label, numbers.Real):
                 raise NonNumericRatingsError(distance, label)
@@ -2103,9 +2112,12 @@ def _alpha_inputs(
                 msg = f"The 'ratio' distance requires non-negative ratings, got {label!r}"
                 raise ValueError(msg)
 
-        return codes, labels, np.asarray(labels, dtype=np.float64)
+        if distance == "interval":
+            _check_span(float(labels[-1]) - float(labels[0]), codes.size)
 
-    return codes, labels, np.arange(len(labels), dtype=np.float64)
+        return codes, labels, np.asarray(labels, dtype=np.float64), distance
+
+    return codes, labels, np.arange(len(labels), dtype=np.float64), distance
 
 
 def alpha(
@@ -2132,8 +2144,7 @@ def alpha(
         The alpha result.
 
     """
-    codes, unique_values, numeric_values = _alpha_inputs(data, distance)
-    metric = _custom_distance(distance, unique_values) if callable(distance) else distance
+    codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -2188,8 +2199,7 @@ def alpha_confidence_interval(
     """
     _check_confidence_level(confidence_level)
 
-    codes, unique_values, numeric_values = _alpha_inputs(data, distance)
-    metric = _custom_distance(distance, unique_values) if callable(distance) else distance
+    codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
     pairable = data.notna().sum(axis=0).to_numpy() > 1
     _, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
 
@@ -2293,8 +2303,7 @@ def alpha_bootstrap(
 
     point = alpha(data, distance=distance, solver=solver)
 
-    codes, unique_values, numeric_values = _alpha_inputs(data, distance)
-    metric = _custom_distance(distance, unique_values) if callable(distance) else distance
+    codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
     pairable = data.notna().sum(axis=0).to_numpy() > 1
     codes_of_groups, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
     n_groups = len(codes_of_groups)

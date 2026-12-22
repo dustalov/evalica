@@ -19,7 +19,7 @@
 //! [zapf]: https://doi.org/10.1186/s12874-016-0200-9
 //! [hughes]: https://arxiv.org/abs/2210.13265
 
-use crate::checks::check_confidence_level;
+use crate::checks::{check_confidence_level, is_non_negative};
 use crate::error::Error;
 use crate::method::Interval;
 use crate::utils::{quantile, standard_deviation, student_quantile};
@@ -199,7 +199,10 @@ fn ratio_distance(unique_values: &[f64]) -> Array2<f64> {
 }
 
 /// Checks that the ratings fit the numeric distance.
-fn check_values(distance: &Distance, unique_values: &[f64]) -> Result<(), Error> {
+///
+/// The squared differences must neither overflow when summed nor all vanish. No resample has more pairs of ratings
+/// than the square of `size`, the size of the coded matrix.
+fn check_values(distance: &Distance, unique_values: &[f64], size: usize) -> Result<(), Error> {
     let name = match distance {
         Distance::Interval => "interval",
         Distance::Ratio => "ratio",
@@ -218,9 +221,44 @@ fn check_values(distance: &Distance, unique_values: &[f64]) -> Result<(), Error>
                 "The 'ratio' distance requires non-negative ratings, got {value}"
             )));
         }
+    } else {
+        let low = unique_values.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = unique_values
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let span = high - low;
+
+        if span > f64::MAX.sqrt() / size as f64 || (span > 0.0 && span < f64::MIN_POSITIVE.sqrt()) {
+            return Err(Error::Value(
+                "The 'interval' distance requires ratings whose squared differences fit in floating-point numbers; \
+                 rescale the ratings, which does not change alpha"
+                    .to_owned(),
+            ));
+        }
     }
 
     Ok(())
+}
+
+/// Checks that the custom distances are finite, non-negative and do not overflow when summed, as in [`check_values`].
+fn check_distances(delta: Array2<f64>, size: usize) -> Result<Array2<f64>, Error> {
+    if !delta.iter().all(|&distance| is_non_negative(distance)) {
+        return Err(Error::Value(
+            "a custom distance must be finite and non-negative".to_owned(),
+        ));
+    }
+
+    let largest = delta.iter().copied().fold(0.0, f64::max);
+
+    if largest > f64::MAX / size as f64 / size as f64 {
+        return Err(Error::Value(
+            "the distances overflow when summed; divide them all by the same number, which does not change alpha"
+                .to_owned(),
+        ));
+    }
+
+    Ok(delta)
 }
 
 /// Compute the expected disagreement from the coincidence marginals.
@@ -289,11 +327,18 @@ struct Units {
 }
 
 impl Units {
-    fn new(matrix_indices: &ArrayView2<i64>, unique_values: &[f64], distance: Distance) -> Self {
+    fn new(
+        matrix_indices: &ArrayView2<i64>,
+        unique_values: &[f64],
+        distance: Distance,
+    ) -> Result<Self, Error> {
+        let size = matrix_indices.len();
+        check_values(&distance, unique_values, size)?;
+
         let n_unique = unique_values.len();
         let mut counts = vec![0.0; n_unique];
 
-        Self {
+        Ok(Self {
             coincidences: matrix_indices
                 .rows()
                 .into_iter()
@@ -305,10 +350,10 @@ impl Units {
                 Distance::Ordinal => None,
                 Distance::Interval => Some(interval_distance(unique_values)),
                 Distance::Ratio => Some(ratio_distance(unique_values)),
-                Distance::CustomFunc(func) => Some(func(unique_values)),
-                Distance::CustomMatrix(matrix) => Some(matrix),
+                Distance::CustomFunc(func) => Some(check_distances(func(unique_values), size)?),
+                Distance::CustomMatrix(matrix) => Some(check_distances(matrix, size)?),
             },
-        }
+        })
     }
 
     /// The observed and the expected disagreement when every unit is taken the given number of times.
@@ -467,8 +512,7 @@ pub fn alpha_from_factorized(
     distance: Distance,
 ) -> Result<(f64, f64, f64), Error> {
     check_codes(matrix_indices, unique_values.len())?;
-    check_values(&distance, unique_values)?;
-    Units::new(matrix_indices, unique_values, distance).alpha()
+    Units::new(matrix_indices, unique_values, distance)?.alpha()
 }
 
 /// The rows of the units with at least two ratings, the only ones that alpha counts and its bootstrap draws.
@@ -510,13 +554,12 @@ pub fn alpha_bootstrap_from_factorized(
     counts: &ArrayView2<f64>,
 ) -> Result<AlphaBootstrap, Error> {
     check_codes(matrix_indices, unique_values.len())?;
-    check_values(&distance, unique_values)?;
 
     if groups.len() != matrix_indices.nrows() {
         return Err(Error::LengthMismatch);
     }
 
-    let units = Units::new(matrix_indices, unique_values, distance);
+    let units = Units::new(matrix_indices, unique_values, distance)?;
     let (alpha, observed, expected) = units.alpha()?;
 
     let present: BTreeSet<usize> = pairable_units(matrix_indices)
@@ -598,13 +641,12 @@ pub fn alpha_confidence_interval_from_factorized(
 ) -> Result<AlphaConfidenceInterval, Error> {
     check_confidence_level(confidence_level)?;
     check_codes(matrix_indices, unique_values.len())?;
-    check_values(&distance, unique_values)?;
 
     if clusters.len() != matrix_indices.nrows() {
         return Err(Error::LengthMismatch);
     }
 
-    let units = Units::new(matrix_indices, unique_values, distance);
+    let units = Units::new(matrix_indices, unique_values, distance)?;
     let (alpha, observed, expected) = units.alpha()?;
     let mut influence: BTreeMap<usize, f64> = units
         .coincidences

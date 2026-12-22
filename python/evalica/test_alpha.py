@@ -210,6 +210,28 @@ def test_alpha_numeric_scale_invariance(
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@given(codes=coded_ratings(), exponent=st.integers(-1000, 1000))
+def test_alpha_interval_is_right_or_rejected_at_any_scale(
+    codes: pd.DataFrame,
+    exponent: int,
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    scaled = _relabel(codes, [label * 2.0**exponent for label in range(6)])
+    expected = evalica.alpha(codes, distance="interval", solver=solver)
+
+    try:
+        actual = evalica.alpha(scaled, distance="interval", solver=solver)
+    except ValueError as error:
+        assert "squared differences" in str(error)  # noqa: PT017
+        assert abs(exponent) > 500
+    else:
+        assert actual.alpha == pytest.approx(expected.alpha)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
 @pytest.mark.parametrize("distance", ["interval", "ratio"])
 @given(
     codes=coded_ratings(),

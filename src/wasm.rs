@@ -1848,6 +1848,17 @@ mod tests {
             Error::UnknownDistance("cosine".to_owned())
         );
 
+        for values in [[0.0, 1e200], [0.0, 1e-200]] {
+            let interval = alpha_wasm(&[0, 1, 1, 1], &values, 2, 2, Some("interval".to_owned()));
+            assert_eq!(
+                interval.unwrap_err(),
+                value(
+                    "The 'interval' distance requires ratings whose squared differences fit in floating-point numbers; \
+                     rescale the ratings, which does not change alpha"
+                )
+            );
+        }
+
         let constant = alpha_wasm(&[0, 0, 0, 0], &[1.0], 2, 2, None);
         assert_eq!(constant.unwrap_err(), Error::NoVariation);
 
