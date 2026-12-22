@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import warnings
 from functools import partial
 from itertools import combinations
@@ -273,7 +274,7 @@ def test_eigen_is_perron_vector(data: Games, solver: SolverName) -> None:
     assume(_primitive(graph))
 
     xs_indexed, ys_indexed, _ = evalica.indexing(data.xs, data.ys, index)
-    matrices = evalica.matrices(xs_indexed, ys_indexed, data.winners, index, data.weights)
+    matrices = evalica.matrices(xs_indexed, ys_indexed, data.winners, index, weights=data.weights)
     matrix = matrices.win_matrix + 0.5 * matrices.tie_matrix
 
     eigenvalues, eigenvectors = np.linalg.eig(matrix)
@@ -678,6 +679,18 @@ def test_bootstrap_keeps_the_defaults_of_the_method(name: str, solver: SolverNam
     pd.testing.assert_series_equal(result.result.scores, expected)
 
 
+def test_options_are_keyword_only() -> None:
+    data = {"method", "xs", "ys", "winners", "xs_indexed", "ys_indexed", "index"}
+    data |= {"data", "distance", "scores", "board", "table", "judge", "humans"}
+
+    for name in evalica.__all__:
+        function = getattr(evalica, name)
+
+        if inspect.isfunction(function):
+            parameters = inspect.signature(function).parameters.values()
+            assert {p.name for p in parameters if p.kind is p.POSITIONAL_OR_KEYWORD} <= data, name
+
+
 X2 = (["a", "b"], ["b", "a"], [Winner.X, Winner.Y])
 BOARD = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0])
 
@@ -746,6 +759,31 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ValueError,
         "requires finite ratings",
     ),
+    "interval too wide": (
+        partial(evalica.alpha, pd.DataFrame([[0.0, 1e200], [1e200, 1e200]]), distance="interval"),
+        ValueError,
+        "squared differences fit in floating-point numbers",
+    ),
+    "interval too narrow": (
+        partial(evalica.alpha, pd.DataFrame([[0.0, 1e-200], [1e-200, 1e-200]]), distance="interval"),
+        ValueError,
+        "squared differences fit in floating-point numbers",
+    ),
+    "infinite custom distance": (
+        partial(evalica.alpha, pd.DataFrame([[1.0, 2.0], [2.0, 2.0]]), distance=lambda _left, _right: np.inf),
+        ValueError,
+        "a custom distance must be finite and non-negative",
+    ),
+    "negative custom distance": (
+        partial(evalica.alpha, pd.DataFrame([[1.0, 2.0], [2.0, 2.0]]), distance=lambda _left, _right: -1.0),
+        ValueError,
+        "a custom distance must be finite and non-negative",
+    ),
+    "overflowing custom distance": (
+        partial(evalica.alpha, pd.DataFrame([[1.0, 2.0], [2.0, 2.0]]), distance=lambda _left, _right: 1e308),
+        ValueError,
+        "the distances overflow when summed",
+    ),
     "constant ratings": (
         partial(evalica.alpha, pd.DataFrame([[1.0, 1.0], [1.0, 1.0]])),
         evalica.NoVariationError,
@@ -766,29 +804,14 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         evalica.LengthMismatchError,
         "clusters must have one entry per unit",
     ),
-    "agreement to resample": (
-        partial(evalica.alpha_bootstrap, pd.DataFrame([[1.0, 2.0], [1.0, 2.0]])),
-        evalica.IntervalUndefinedError,
-        "alpha has no confidence interval: the raters never disagree",
-    ),
-    "interval without disagreement": (
-        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 2.0], [1.0, 2.0]])),
-        evalica.IntervalUndefinedError,
-        "alpha has no confidence interval: the raters never disagree",
-    ),
-    "interval of equal units": (
-        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 2.0], [2.0, 1.0]])),
-        evalica.IntervalUndefinedError,
-        "every unit or cluster changes alpha equally",
-    ),
     "interval of a low alpha": (
         partial(
             evalica.alpha_confidence_interval,
             pd.DataFrame([[1.0, 3.0], [2.0, 4.0]]),
             distance=lambda left, right: float({left, right} in ({1.0, 2.0}, {3.0, 4.0})),
         ),
-        evalica.IntervalUndefinedError,
-        "alpha must be above -1",
+        ValueError,
+        "alpha has no confidence interval: alpha must be above -1",
     ),
     "interval without variation": (
         partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [1.0, 1.0]])),

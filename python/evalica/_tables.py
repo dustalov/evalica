@@ -33,7 +33,7 @@ class TablePairs(TypedDict):
     index: pd.Index
 
 
-def table_pairs(table: pd.DataFrame, weights: Mapping[Any, float] | pd.Series[float] | None = None) -> TablePairs:
+def table_pairs(table: pd.DataFrame, *, weights: Mapping[Any, float] | pd.Series[float] | None = None) -> TablePairs:
     """
     Turn a table of models and benchmarks into pairwise comparisons.
 

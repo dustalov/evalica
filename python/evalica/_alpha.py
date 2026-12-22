@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+import math
+import sys
 from typing import TYPE_CHECKING, TypeAlias
 
 import numpy as np
@@ -10,7 +12,6 @@ from scipy.special import stdtrit
 from . import (
     DistanceName,
     InsufficientRatingsError,
-    IntervalUndefinedError,
     NoVariationError,
     UnknownDistanceError,
 )
@@ -23,11 +24,7 @@ if TYPE_CHECKING:
 MIN_RATERS = 2
 
 EQUAL_INFLUENCE = 1e-12
-"""A standard error this small is a rounding error: the influence of a unit on alpha is relative to alpha itself."""
-
-NO_DISAGREEMENT = "the raters never disagree"
-ALPHA_TOO_LOW = "alpha must be above -1"
-EQUAL_UNITS = "every unit or cluster changes alpha equally"
+"""A standard error this small, relative to 1 - alpha, is a rounding error."""
 
 DistanceMatrix: TypeAlias = "npt.NDArray[np.float64]"
 
@@ -158,6 +155,7 @@ def _ratio_distance(unique_values: npt.NDArray[np.object_]) -> npt.NDArray[np.fl
 def _custom_distance(
     distance_func: DistanceFunc[float],
     unique_values: npt.NDArray[np.object_],
+    size: int,
 ) -> npt.NDArray[np.float64]:
     """
     Compute distance matrix using a custom distance function.
@@ -165,6 +163,7 @@ def _custom_distance(
     Args:
         distance_func: Custom distance function.
         unique_values: The sorted unique values.
+        size: The size of the coded unit matrix.
 
     Returns:
         Distance matrix computed using the custom function.
@@ -176,7 +175,33 @@ def _custom_distance(
     )
     delta: npt.NDArray[np.float64] = vectorized(unique_values[:, None], unique_values[None, :])
     np.fill_diagonal(delta, 0.0)
+
+    if not (np.isfinite(delta) & (delta >= 0.0)).all():
+        msg = "a custom distance must be finite and non-negative"
+        raise ValueError(msg)
+
+    if np.max(delta) > sys.float_info.max / size / size:
+        msg = "the distances overflow when summed; divide them all by the same number, which does not change alpha"
+        raise ValueError(msg)
+
     return delta
+
+
+def _check_span(span: float, size: int) -> None:
+    """
+    Check that the squared differences of the ratings neither overflow when summed nor all vanish.
+
+    Args:
+        span: The difference between the largest and the smallest rating.
+        size: The size of the coded unit matrix, so that no resample has more than its square of pairs.
+
+    """
+    if span > math.sqrt(sys.float_info.max) / size or 0.0 < span < math.sqrt(sys.float_info.min):
+        msg = (
+            "The 'interval' distance requires ratings whose squared differences fit in floating-point numbers; "
+            "rescale the ratings, which does not change alpha"
+        )
+        raise ValueError(msg)
 
 
 def _compute_delta_matrix(
@@ -394,13 +419,14 @@ def _alpha_confidence_interval_naive(
         msg = "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
         raise ValueError(msg)
 
-    if observed <= 0.0:
-        raise IntervalUndefinedError(NO_DISAGREEMENT)
-
     ratio = observed / expected
 
     if not ratio < 2.0:  # noqa: PLR2004
-        raise IntervalUndefinedError(ALPHA_TOO_LOW)
+        msg = "alpha has no confidence interval: alpha must be above -1"
+        raise ValueError(msg)
+
+    if ratio <= 0.0:
+        return alpha, observed, expected, 0.0, alpha, alpha
 
     # Cameron and Miller (2015), Section II: sum within the clusters, with the correction C / (C - 1).
     influence = np.bincount(clusters, _alpha_influence(matrix_indices, unique_values, distance))
@@ -408,7 +434,7 @@ def _alpha_confidence_interval_naive(
     spread = float(np.sqrt(n_clusters / (n_clusters - 1) * np.sum(deviations**2)))
 
     if spread <= EQUAL_INFLUENCE:
-        raise IntervalUndefinedError(EQUAL_UNITS)
+        return alpha, observed, expected, 0.0, alpha, alpha
 
     # Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
     # Hughes (2022): Student's t with one degree of freedom less than there are units.

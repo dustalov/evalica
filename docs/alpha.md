@@ -26,7 +26,7 @@
 
 ```
 
-The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose it by what the labels are: `nominal` for categories, `ordinal` for ranks, `interval` for scores with equal steps, and `ratio` for amounts with a true zero, such as counts or durations. These data are the example of [Krippendorff (2011)](https://repository.upenn.edu/asc_papers/43), which gives alpha with all four distances:
+The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose it by what the labels are: `nominal` for categories, `ordinal` for ranks, `interval` for scores with equal steps, and `ratio` for amounts with a true zero, such as counts or durations. A function must return a finite, non-negative distance. Ratings and distances whose sums do not fit in floating-point numbers are rejected; rescale them, which does not change alpha. These data are the example of [Krippendorff (2011)](https://repository.upenn.edu/asc_papers/43), which gives alpha with all four distances:
 
 ```pycon
 >>> distances = ["nominal", "ordinal", "interval", "ratio"]
@@ -156,44 +156,48 @@ The scale matters when the raters almost always agree. Three raters report one o
 
 ```pycon
 >>> from scipy.stats import t
->>> from evalica import IntervalUndefinedError, alpha_bootstrap
+>>> from evalica import alpha_bootstrap
 >>> rng = np.random.default_rng(0)
 >>> hits = {"Fisher's z": 0, "alpha ± t · stderr": 0, "bootstrap": 0}
->>> studies = 0
 >>> for seed in range(1000):
 ...     labels = rng.random(100) < 0.5
 ...     ratings = pd.DataFrame(np.where(rng.random((3, 100)) < 0.98, labels, ~labels).astype(int))
-...     try:
-...         result = alpha_confidence_interval(ratings)
-...     except IntervalUndefinedError:
-...         continue
-...     studies += 1
+...     result = alpha_confidence_interval(ratings)
 ...     margin = t.ppf(0.975, 99) * result.stderr
 ...     draws = alpha_bootstrap(ratings, n_resamples=500, random_state=seed)
 ...     hits["Fisher's z"] += result.low <= 0.9216 <= result.high
 ...     hits["alpha ± t · stderr"] += bool(abs(result.alpha - 0.9216) <= margin)
 ...     hits["bootstrap"] += draws.low <= 0.9216 <= draws.high
->>> {name: round(count / studies, 3) for name, count in hits.items()}
-{"Fisher's z": 0.962, 'alpha ± t · stderr': 0.937, 'bootstrap': 0.926}
+>>> {name: count / 1000 for name, count in hits.items()}
+{"Fisher's z": 0.96, 'alpha ± t · stderr': 0.935, 'bootstrap': 0.924}
 
 ```
 
 ### Perfect Agreement
 
-When the raters never disagree, alpha is 1, but how certain is it? Both the formula and the bootstrap would answer with the interval [1, 1], as if ten units left no doubt. [Bowyer et al. (2025)](https://arxiv.org/abs/2503.01747) call such a vanishing interval "clearly not right". NaN would hide the problem, so `alpha_confidence_interval` and `alpha_bootstrap` raise `IntervalUndefinedError` before computing anything, while `alpha` still returns 1:
+When the raters never disagree, alpha is 1, and the interval is [1, 1]. This does not mean that alpha is certain. If two raters are each right with probability 0.98, the true alpha is 0.9216, as above, but in most studies with ten units they never disagree:
 
 ```pycon
->>> agreement = pd.DataFrame([[1, 2, 2], [1, 2, 2]])
->>> alpha(agreement).alpha
-1.0
->>> alpha_confidence_interval(agreement)
-Traceback (most recent call last):
-...
-evalica.IntervalUndefinedError: alpha has no confidence interval: the raters never disagree
+>>> round((0.98**2 + 0.02**2) ** 10, 2)
+0.67
 
 ```
 
-`alpha_confidence_interval` raises the same error when every unit changes alpha equally, for example when all the units have the same ratings, and when a custom distance puts alpha at −1 or below, which no named distance does. Report alpha with the number of units then, or rate more units.
+[Bowyer et al. (2025)](https://arxiv.org/abs/2503.01747) call such a vanishing interval "clearly not right", but it is what both the formula and the bootstrap give, and what other packages return: the percentile `bootstrap` in SciPy and `cohens_kappa` in statsmodels give it without a word. So `alpha_confidence_interval` and `alpha_bootstrap` return it with a warning:
+
+```pycon
+>>> agreement = pd.DataFrame([[1, 2, 2], [1, 2, 2]])
+>>> with warnings.catch_warnings(record=True) as caught:
+...     warnings.simplefilter("always")
+...     result = alpha_confidence_interval(agreement)
+>>> (result.low, result.high)
+(1.0, 1.0)
+>>> print(caught[0].message)
+the interval has no width, which does not mean that alpha is certain: the raters never disagree, or every unit changes alpha equally
+
+```
+
+The same happens when every unit changes alpha equally, for example when all the units have the same ratings, and `leaderboard` warns in the same way about a model whose scores do not vary. Report alpha with the number of units then, or rate more units. Only alpha at −1 or below has no interval at all; it takes a custom distance, and `alpha_confidence_interval` raises a `ValueError`.
 
 ## Why the Bootstrap Resamples Whole Units
 

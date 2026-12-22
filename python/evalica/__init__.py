@@ -106,20 +106,6 @@ class NoVariationError(ValueError):
         super().__init__("alpha is undefined because the expected disagreement is zero: the ratings do not vary")
 
 
-class IntervalUndefinedError(ValueError):
-    """Raised when Krippendorff's alpha exists, but the ratings cannot tell how uncertain it is."""
-
-    def __init__(self, reason: str) -> None:
-        """
-        Create and return a new object.
-
-        Args:
-            reason: Why the interval does not exist.
-
-        """
-        super().__init__(f"alpha has no confidence interval: {reason}")
-
-
 class UnknownDistanceError(ValueError):
     """Raised when an unknown distance metric is specified."""
 
@@ -337,11 +323,12 @@ else:
 
 
 from ._alpha import (  # noqa: E402
-    NO_DISAGREEMENT,
+    EQUAL_INFLUENCE,
     _alpha_bootstrap_naive,
     _alpha_confidence_interval_naive,
     _alpha_naive,
     _as_unit_matrix,
+    _check_span,
     _custom_distance,
 )
 from ._judge import JudgeCheck, judge_check  # noqa: E402
@@ -592,6 +579,7 @@ def matrices(
     ys_indexed: Collection[int],
     winners: Collection[Winner],
     index: pd.Index,
+    *,
     weights: Collection[float] | None = None,
     solver: SolverName = SOLVER,
 ) -> MatricesResult:
@@ -669,9 +657,9 @@ class RankingMethod(Protocol[T_contra]):
         xs: Collection[T_contra],
         ys: Collection[T_contra],
         winners: Collection[Winner],
+        *,
         index: pd.Index | Collection[Hashable] | None = None,
         weights: Collection[float] | None = None,
-        *,
         win_weight: float = ...,
         tie_weight: float = ...,
         solver: SolverName = ...,
@@ -723,6 +711,7 @@ def counting(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -805,6 +794,7 @@ def average_win_rate(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -899,6 +889,7 @@ def bradley_terry(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -1035,6 +1026,7 @@ def newman(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     v_init: float = 0.5,
     weights: Collection[float] | None = None,
@@ -1169,6 +1161,7 @@ def elo(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     initial: float = 1000.0,
     base: float = 10.0,
@@ -1292,6 +1285,7 @@ def eigen(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -1405,6 +1399,7 @@ def pagerank(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     damping: float = 0.85,
     weights: Collection[float] | None = None,
@@ -1514,6 +1509,7 @@ class ScoreDimensionError(ValueError):
 
 def pairwise_scores(
     scores: npt.NDArray[np.float64],
+    *,
     solver: SolverName = SOLVER,
 ) -> npt.NDArray[np.float64]:
     """
@@ -1589,12 +1585,12 @@ def bootstrap(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    weights: Collection[float] | None = None,
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
+    weights: Collection[float] | None = None,
     win_weight: float | None = None,
     tie_weight: float | None = None,
     solver: SolverName = SOLVER,
-    *,
     clusters: Collection[Hashable] | None = None,
     n_resamples: int = 1000,
     confidence_level: float = 0.95,
@@ -1619,8 +1615,8 @@ def bootstrap(
         xs: The left-hand side elements.
         ys: The right-hand side elements.
         winners: The winner elements.
-        weights: The example weights.
         index: The index.
+        weights: The example weights.
         win_weight: The win weight; None keeps the default of the method.
         tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
         solver: The solver.
@@ -2074,7 +2070,12 @@ def _factorize_matrix(matrix: npt.NDArray[np.object_]) -> tuple[npt.NDArray[np.i
 def _alpha_inputs(
     data: pd.DataFrame,
     distance: DistanceFunc[float] | DistanceName,
-) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.object_], npt.NDArray[np.float64]]:
+) -> tuple[
+    npt.NDArray[np.int64],
+    npt.NDArray[np.object_],
+    npt.NDArray[np.float64],
+    npt.NDArray[np.float64] | DistanceName,
+]:
     """
     Factorize the ratings and validate them against the distance once for both solvers.
 
@@ -2083,13 +2084,16 @@ def _alpha_inputs(
         distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
 
     Returns:
-        A tuple of (coded matrix, sorted unique labels, numeric values of the labels).
+        A tuple of (coded matrix, sorted unique labels, numeric values of the labels, distance name or matrix).
         The numeric values are meaningful only for interval and ratio distances.
 
     """
     codes, labels = _factorize_matrix(_as_unit_matrix(data))
 
-    if not callable(distance) and distance in ("interval", "ratio"):
+    if callable(distance):
+        return codes, labels, np.arange(len(labels), dtype=np.float64), _custom_distance(distance, labels, codes.size)
+
+    if distance in ("interval", "ratio"):
         for label in labels:
             if not isinstance(label, numbers.Real):
                 raise NonNumericRatingsError(distance, label)
@@ -2103,14 +2107,18 @@ def _alpha_inputs(
                 msg = f"The 'ratio' distance requires non-negative ratings, got {label!r}"
                 raise ValueError(msg)
 
-        return codes, labels, np.asarray(labels, dtype=np.float64)
+        if distance == "interval":
+            _check_span(float(labels[-1]) - float(labels[0]), codes.size)
 
-    return codes, labels, np.arange(len(labels), dtype=np.float64)
+        return codes, labels, np.asarray(labels, dtype=np.float64), distance
+
+    return codes, labels, np.arange(len(labels), dtype=np.float64), distance
 
 
 def alpha(
     data: pd.DataFrame,
     distance: DistanceFunc[float] | DistanceName = "nominal",
+    *,
     solver: SolverName = SOLVER,
 ) -> AlphaResult:
     """
@@ -2132,8 +2140,7 @@ def alpha(
         The alpha result.
 
     """
-    codes, unique_values, numeric_values = _alpha_inputs(data, distance)
-    metric = _custom_distance(distance, unique_values) if callable(distance) else distance
+    codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -2168,7 +2175,8 @@ def alpha_confidence_interval(
     are summed within them. The interval is symmetric for Fisher's z = atanh(alpha) and not for alpha, so it stays
     between -1 and 1, and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
     The units, or the clusters, are taken as independent, and fewer than 30 of them raise a warning.
-    IntervalUndefinedError is raised when the ratings cannot tell the uncertainty, for example without disagreement.
+    When the raters never disagree, or every unit changes alpha equally, the interval has no width, and a warning says
+    that it does not mean certainty. Alpha at -1 or below, possible only with a custom distance, has no interval.
 
     Quote:
         Gwet, K.L.: On Krippendorff's Alpha Coefficient (2015).
@@ -2188,8 +2196,7 @@ def alpha_confidence_interval(
     """
     _check_confidence_level(confidence_level)
 
-    codes, unique_values, numeric_values = _alpha_inputs(data, distance)
-    metric = _custom_distance(distance, unique_values) if callable(distance) else distance
+    codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
     pairable = data.notna().sum(axis=0).to_numpy() > 1
     _, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
 
@@ -2208,6 +2215,8 @@ def alpha_confidence_interval(
         result = _alpha_confidence_interval_naive(codes, unique_values, metric, groups, confidence_level)
 
     _alpha, observed, expected, stderr, low, high = result
+
+    _warn_if_no_width(_alpha, stderr)
 
     if clusters is None:
         _warn_if_few_units(len(codes))
@@ -2232,6 +2241,16 @@ def _check_confidence_level(confidence_level: float) -> None:
         raise ValueError(msg)
 
 
+def _warn_if_no_width(alpha: float, stderr: float) -> None:
+    if stderr <= EQUAL_INFLUENCE * (1.0 - alpha):
+        warnings.warn(
+            "the interval has no width, which does not mean that alpha is certain: "
+            "the raters never disagree, or every unit changes alpha equally",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def _warn_if_few_units(n_units: int) -> None:
     if n_units < FEW_CLUSTERS:
         warnings.warn(
@@ -2245,12 +2264,12 @@ def _warn_if_few_units(n_units: int) -> None:
 def alpha_bootstrap(
     data: pd.DataFrame,
     distance: DistanceFunc[float] | DistanceName = "nominal",
-    solver: SolverName = SOLVER,
     *,
+    solver: SolverName = SOLVER,
     clusters: Collection[Hashable] | None = None,
     n_resamples: int = 5000,
     confidence_level: float = 0.95,
-    random_state: int | None = None,
+    random_state: int | np.random.Generator | None = None,
 ) -> AlphaBootstrapResult:
     """
     Compute a confidence interval for Krippendorff's alpha by resampling the units.
@@ -2262,8 +2281,9 @@ def alpha_bootstrap(
     A resample whose ratings do not vary has no alpha: it is NaN in the distribution and left out of the interval,
     and a warning counts such resamples. When units are related, their clusters are drawn whole instead.
     Fewer than 30 units with two or more ratings, or clusters of them, raise a warning.
-    Without disagreement, every resample has alpha 1, which would make up an interval without uncertainty,
-    so IntervalUndefinedError is raised. alpha_confidence_interval gives an interval without resampling.
+    When the raters never disagree, or every unit changes alpha equally, all the resamples have the same alpha,
+    so the interval has no width, and a warning says that it does not mean certainty.
+    alpha_confidence_interval gives an interval without resampling.
 
     Quote:
         Zapf, A., Castell, S., Morawietz, L., Karch, A.: Measuring inter-rater reliability for nominal data –
@@ -2277,7 +2297,7 @@ def alpha_bootstrap(
         clusters: The cluster of every unit, such as the question that several units share.
         n_resamples: Number of bootstrap samples.
         confidence_level: The confidence level.
-        random_state: The random seed (non-negative integer or None).
+        random_state: The random state.
 
     Returns:
         The alpha bootstrap result.
@@ -2287,14 +2307,11 @@ def alpha_bootstrap(
         msg = "n_resamples must be a positive integer"
         raise ValueError(msg)
     _check_confidence_level(confidence_level)
-    if random_state is not None and random_state < 0:
-        msg = "random_state must be a non-negative integer or None"
-        raise ValueError(msg)
+    rng = np.random.default_rng(random_state)
 
     point = alpha(data, distance=distance, solver=solver)
 
-    codes, unique_values, numeric_values = _alpha_inputs(data, distance)
-    metric = _custom_distance(distance, unique_values) if callable(distance) else distance
+    codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
     pairable = data.notna().sum(axis=0).to_numpy() > 1
     codes_of_groups, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
     n_groups = len(codes_of_groups)
@@ -2303,10 +2320,6 @@ def alpha_bootstrap(
         msg = "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
         raise ValueError(msg)
 
-    if point.observed <= 0.0:
-        raise IntervalUndefinedError(NO_DISAGREEMENT)
-
-    rng = np.random.default_rng(random_state)
     step = max(1, CHUNK // len(codes))
     chunks = []
 
@@ -2341,6 +2354,9 @@ def alpha_bootstrap(
             stacklevel=2,
         )
 
+    stderr = float(defined.std(ddof=1)) if len(defined) > 1 else 0.0
+    _warn_if_no_width(point.alpha, stderr)
+
     if clusters is None:
         _warn_if_few_units(n_groups)
     else:
@@ -2353,7 +2369,7 @@ def alpha_bootstrap(
         alpha=point.alpha,
         observed=point.observed,
         expected=point.expected,
-        stderr=float(defined.std(ddof=1)) if len(defined) > 1 else 0.0,
+        stderr=stderr,
         low=float(low),
         high=float(high),
         distribution=pd.Series(distribution, name="alpha"),
@@ -2381,7 +2397,6 @@ __all__ = [
     "EigenResult",
     "EloResult",
     "InsufficientRatingsError",
-    "IntervalUndefinedError",
     "JudgeCheck",
     "Leaderboard",
     "LengthMismatchError",

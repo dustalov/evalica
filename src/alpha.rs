@@ -19,7 +19,7 @@
 //! [zapf]: https://doi.org/10.1186/s12874-016-0200-9
 //! [hughes]: https://arxiv.org/abs/2210.13265
 
-use crate::checks::check_confidence_level;
+use crate::checks::{check_confidence_level, is_non_negative};
 use crate::error::Error;
 use crate::method::Interval;
 use crate::utils::{quantile, standard_deviation, student_quantile};
@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// Takes a slice of unique values and returns a distance matrix.
 pub type DistanceFunc = fn(&[f64]) -> Array2<f64>;
 const MIN_RATERS: usize = 2;
-/// A standard error this small is a rounding error: the influence of a unit on alpha is relative to alpha itself.
+/// A standard error this small, relative to 1 - alpha, is a rounding error.
 const EQUAL_INFLUENCE: f64 = 1e-12;
 
 /// Distance metric type for Krippendorff's alpha.
@@ -199,7 +199,10 @@ fn ratio_distance(unique_values: &[f64]) -> Array2<f64> {
 }
 
 /// Checks that the ratings fit the numeric distance.
-fn check_values(distance: &Distance, unique_values: &[f64]) -> Result<(), Error> {
+///
+/// The squared differences must neither overflow when summed nor all vanish. No resample has more pairs of ratings
+/// than the square of `size`, the size of the coded matrix.
+fn check_values(distance: &Distance, unique_values: &[f64], size: usize) -> Result<(), Error> {
     let name = match distance {
         Distance::Interval => "interval",
         Distance::Ratio => "ratio",
@@ -218,9 +221,44 @@ fn check_values(distance: &Distance, unique_values: &[f64]) -> Result<(), Error>
                 "The 'ratio' distance requires non-negative ratings, got {value}"
             )));
         }
+    } else {
+        let low = unique_values.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = unique_values
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
+        let span = high - low;
+
+        if span > f64::MAX.sqrt() / size as f64 || (span > 0.0 && span < f64::MIN_POSITIVE.sqrt()) {
+            return Err(Error::Value(
+                "The 'interval' distance requires ratings whose squared differences fit in floating-point numbers; \
+                 rescale the ratings, which does not change alpha"
+                    .to_owned(),
+            ));
+        }
     }
 
     Ok(())
+}
+
+/// Checks that the custom distances are finite, non-negative and do not overflow when summed, as in [`check_values`].
+fn check_distances(delta: Array2<f64>, size: usize) -> Result<Array2<f64>, Error> {
+    if !delta.iter().all(|&distance| is_non_negative(distance)) {
+        return Err(Error::Value(
+            "a custom distance must be finite and non-negative".to_owned(),
+        ));
+    }
+
+    let largest = delta.iter().copied().fold(0.0, f64::max);
+
+    if largest > f64::MAX / size as f64 / size as f64 {
+        return Err(Error::Value(
+            "the distances overflow when summed; divide them all by the same number, which does not change alpha"
+                .to_owned(),
+        ));
+    }
+
+    Ok(delta)
 }
 
 /// Compute the expected disagreement from the coincidence marginals.
@@ -289,11 +327,18 @@ struct Units {
 }
 
 impl Units {
-    fn new(matrix_indices: &ArrayView2<i64>, unique_values: &[f64], distance: Distance) -> Self {
+    fn new(
+        matrix_indices: &ArrayView2<i64>,
+        unique_values: &[f64],
+        distance: Distance,
+    ) -> Result<Self, Error> {
+        let size = matrix_indices.len();
+        check_values(&distance, unique_values, size)?;
+
         let n_unique = unique_values.len();
         let mut counts = vec![0.0; n_unique];
 
-        Self {
+        Ok(Self {
             coincidences: matrix_indices
                 .rows()
                 .into_iter()
@@ -305,10 +350,10 @@ impl Units {
                 Distance::Ordinal => None,
                 Distance::Interval => Some(interval_distance(unique_values)),
                 Distance::Ratio => Some(ratio_distance(unique_values)),
-                Distance::CustomFunc(func) => Some(func(unique_values)),
-                Distance::CustomMatrix(matrix) => Some(matrix),
+                Distance::CustomFunc(func) => Some(check_distances(func(unique_values), size)?),
+                Distance::CustomMatrix(matrix) => Some(check_distances(matrix, size)?),
             },
-        }
+        })
     }
 
     /// The observed and the expected disagreement when every unit is taken the given number of times.
@@ -467,8 +512,7 @@ pub fn alpha_from_factorized(
     distance: Distance,
 ) -> Result<(f64, f64, f64), Error> {
     check_codes(matrix_indices, unique_values.len())?;
-    check_values(&distance, unique_values)?;
-    Units::new(matrix_indices, unique_values, distance).alpha()
+    Units::new(matrix_indices, unique_values, distance)?.alpha()
 }
 
 /// The rows of the units with at least two ratings, the only ones that alpha counts and its bootstrap draws.
@@ -500,7 +544,7 @@ pub fn pairable_units(matrix_indices: &ArrayView2<i64>) -> Vec<usize> {
 /// # Errors
 ///
 /// Returns an error when there are no resamples, fewer than two units or groups have two ratings, the counts
-/// or the groups do not match, the ratings do not vary, the raters never disagree, or the input is invalid as in
+/// or the groups do not match, the ratings do not vary, or the input is invalid as in
 /// [`alpha_from_factorized`].
 pub fn alpha_bootstrap_from_factorized(
     matrix_indices: &ArrayView2<i64>,
@@ -510,13 +554,12 @@ pub fn alpha_bootstrap_from_factorized(
     counts: &ArrayView2<f64>,
 ) -> Result<AlphaBootstrap, Error> {
     check_codes(matrix_indices, unique_values.len())?;
-    check_values(&distance, unique_values)?;
 
     if groups.len() != matrix_indices.nrows() {
         return Err(Error::LengthMismatch);
     }
 
-    let units = Units::new(matrix_indices, unique_values, distance);
+    let units = Units::new(matrix_indices, unique_values, distance)?;
     let (alpha, observed, expected) = units.alpha()?;
 
     let present: BTreeSet<usize> = pairable_units(matrix_indices)
@@ -529,10 +572,6 @@ pub fn alpha_bootstrap_from_factorized(
             "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
                 .to_owned(),
         ));
-    }
-
-    if observed <= 0.0 {
-        return Err(Error::IntervalUndefined("the raters never disagree"));
     }
 
     if counts.nrows() == 0 {
@@ -573,6 +612,7 @@ pub fn alpha_bootstrap_from_factorized(
 /// The standard error is the linearisation of Gwet (2015), with Krippendorff's expected disagreement throughout,
 /// the movement of the ordinal ranks, and the changes summed within the clusters. The interval is symmetric for
 /// Fisher's z and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
+/// It has no width when the raters never disagree or every unit changes alpha equally; see [`has_no_width`].
 ///
 /// # Arguments
 ///
@@ -584,8 +624,7 @@ pub fn alpha_bootstrap_from_factorized(
 ///
 /// # Errors
 ///
-/// Returns [`Error::IntervalUndefined`] when the raters never disagree, every unit changes alpha equally, or
-/// alpha is not above -1, and an error when the confidence level is outside (0, 1), the clusters do not match
+/// Returns an error when alpha is not above -1, the confidence level is outside (0, 1), the clusters do not match
 /// the units, fewer than two units or clusters have two ratings, or the input is invalid as in
 /// [`alpha_from_factorized`].
 #[allow(clippy::suboptimal_flops)]
@@ -598,13 +637,12 @@ pub fn alpha_confidence_interval_from_factorized(
 ) -> Result<AlphaConfidenceInterval, Error> {
     check_confidence_level(confidence_level)?;
     check_codes(matrix_indices, unique_values.len())?;
-    check_values(&distance, unique_values)?;
 
     if clusters.len() != matrix_indices.nrows() {
         return Err(Error::LengthMismatch);
     }
 
-    let units = Units::new(matrix_indices, unique_values, distance);
+    let units = Units::new(matrix_indices, unique_values, distance)?;
     let (alpha, observed, expected) = units.alpha()?;
     let mut influence: BTreeMap<usize, f64> = units
         .coincidences
@@ -622,14 +660,26 @@ pub fn alpha_confidence_interval_from_factorized(
         ));
     }
 
-    if observed <= 0.0 {
-        return Err(Error::IntervalUndefined("the raters never disagree"));
-    }
-
     let ratio = observed / expected;
 
     if ratio.is_nan() || ratio >= 2.0 {
-        return Err(Error::IntervalUndefined("alpha must be above -1"));
+        return Err(Error::Value(
+            "alpha has no confidence interval: alpha must be above -1".to_owned(),
+        ));
+    }
+
+    let without_width = AlphaConfidenceInterval {
+        alpha,
+        observed,
+        expected,
+        stderr: 0.0,
+        low: alpha,
+        high: alpha,
+        n_clusters,
+    };
+
+    if ratio <= 0.0 {
+        return Ok(without_width);
     }
 
     // Cameron and Miller (2015), Section II: sum within the clusters, with the correction C / (C - 1).
@@ -644,9 +694,7 @@ pub fn alpha_confidence_interval_from_factorized(
     let spread = (n_clusters as f64 / (n_clusters - 1) as f64 * squares).sqrt();
 
     if spread <= EQUAL_INFLUENCE {
-        return Err(Error::IntervalUndefined(
-            "every unit or cluster changes alpha equally",
-        ));
+        return Ok(without_width);
     }
 
     // Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
@@ -663,6 +711,12 @@ pub fn alpha_confidence_interval_from_factorized(
         high: (z + margin).tanh(),
         n_clusters,
     })
+}
+
+/// Whether an interval of alpha has no width, which does not mean that alpha is certain.
+#[must_use]
+pub fn has_no_width(alpha: f64, stderr: f64) -> bool {
+    stderr <= EQUAL_INFLUENCE * (1.0 - alpha)
 }
 
 /// The equal-tailed percentile interval of a bootstrap distribution and its standard error, without its undefined draws.
@@ -922,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn test_alpha_confidence_interval_undefined() {
+    fn test_alpha_confidence_interval_without_width() {
         let run = |codes: Array2<i64>, distance: Distance| {
             let clusters: Vec<usize> = (0..codes.nrows()).collect();
             let values = [1.0, 2.0, 3.0, 4.0];
@@ -933,22 +987,23 @@ mod tests {
                 &clusters,
                 0.95,
             )
-            .unwrap_err()
         };
 
-        assert_eq!(
-            run(array![[0, 0], [1, 1]], Distance::Nominal),
-            Error::IntervalUndefined("the raters never disagree")
-        );
-        assert_eq!(
-            run(array![[0, 1], [1, 0]], Distance::Nominal),
-            Error::IntervalUndefined("every unit or cluster changes alpha equally")
-        );
+        for codes in [array![[0, 0], [1, 1]], array![[0, 1], [1, 0]]] {
+            let result = run(codes, Distance::Nominal).unwrap();
+            assert!(has_no_width(result.alpha, result.stderr));
+            assert_eq!(
+                (result.stderr, result.low, result.high),
+                (0.0, result.alpha, result.alpha)
+            );
+        }
 
         let pairs = Array2::from_shape_fn((4, 4), |(i, j)| f64::from(u8::from(i ^ j == 1)));
         assert_eq!(
             run(array![[0, 1], [2, 3]], Distance::CustomMatrix(pairs)),
-            Error::IntervalUndefined("alpha must be above -1")
+            Err(Error::Value(
+                "alpha has no confidence interval: alpha must be above -1".to_owned()
+            ))
         );
     }
 

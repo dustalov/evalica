@@ -347,6 +347,17 @@ def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
     assert (board.high["b"] - board.low["b"]) / (2 * Z) == pytest.approx(expected, rel=1e-12)
 
 
+@pytest.mark.parametrize("score", [0.0, 0.1, 1.0])
+def test_leaderboard_warns_about_intervals_without_width(score: float) -> None:
+    df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster")
+    df.loc[df["model"] == "m0", "score"] = score
+
+    with pytest.warns(UserWarning, match=r"the intervals of \['m0'\] have no width"):
+        board = evalica.leaderboard(df, random_state=0)
+
+    np.testing.assert_allclose([board.low["m0"], board.high["m0"]], score, rtol=1e-12)
+
+
 def test_leaderboard_warns_on_few_items() -> None:
     df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster")
 
