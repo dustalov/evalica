@@ -24,6 +24,7 @@ use crate::utils::{matrices, pairwise_scores};
 
 import_exception!(evalica, LengthMismatchError);
 import_exception!(evalica, InsufficientRatingsError);
+import_exception!(evalica, NoVariationError);
 import_exception!(evalica, UnknownDistanceError);
 import_exception!(evalica, UnknownWinnerError);
 import_exception!(evalica, WeightError);
@@ -68,6 +69,7 @@ impl From<Error> for PyErr {
             Error::UnknownWinner => UnknownWinnerError::new_err(message),
             Error::UnknownDistance(distance) => UnknownDistanceError::new_err(distance),
             Error::InsufficientRatings => InsufficientRatingsError::new_err(()),
+            Error::NoVariation => NoVariationError::new_err(()),
             Error::InvalidWeight | Error::WeightOverflow => WeightError::new_err(message),
             Error::ScoreRange => ScoreRangeError::new_err(message),
             Error::TiesWithoutWins => ScoresUndefinedError::new_err(message),
@@ -393,17 +395,16 @@ fn alpha_pyo3<'py>(
 }
 
 #[pyfunction(name = "alpha_bootstrap")]
-#[pyo3(signature = (codes, unique_values, distance, n_resamples, random_state=None))]
 fn alpha_bootstrap_pyo3<'py>(
     py: Python<'py>,
     codes: &Bound<'py, PyAny>,
     unique_values: &Bound<'py, PyAny>,
     distance: &Bound<'py, PyAny>,
-    n_resamples: i64,
-    random_state: Option<i64>,
+    counts: &Bound<'py, PyAny>,
 ) -> PyResult<(f64, f64, f64, Py<PyArray1<f64>>)> {
     let codes: PyArrayLike2<'py, i64> = codes.extract()?;
     let unique_values: PyArrayLike1<'py, f64> = unique_values.extract()?;
+    let counts: PyArrayLike2<'py, f64> = counts.extract()?;
     let codes_array = codes.as_array();
     let unique_values_array = unique_values.as_array();
     let unique_slice = unique_values_array
@@ -412,29 +413,11 @@ fn alpha_bootstrap_pyo3<'py>(
 
     let distance_enum = alpha_distance_from_py(py, distance, unique_slice)?;
 
-    if n_resamples <= 0 {
-        return Err(PyValueError::new_err(
-            "n_resamples must be a positive integer",
-        ));
-    }
-    let n_resamples = usize::try_from(n_resamples).expect("positive i64 should fit into usize");
-
-    let random_seed = match random_state {
-        Some(value) if value < 0 => {
-            return Err(PyValueError::new_err(
-                "random_state must be a non-negative integer or None",
-            ));
-        }
-        Some(value) => Some(u64::try_from(value).expect("non-negative i64 should fit into u64")),
-        None => None,
-    };
-
     match alpha::alpha_bootstrap_from_factorized(
         &codes_array,
         unique_slice,
         distance_enum,
-        n_resamples,
-        random_seed,
+        &counts.as_array(),
     ) {
         Ok(result) => Ok((
             result.alpha,

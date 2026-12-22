@@ -676,6 +676,16 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ValueError,
         "requires finite ratings",
     ),
+    "constant ratings": (
+        partial(evalica.alpha, pd.DataFrame([[1.0, 1.0], [1.0, 1.0]])),
+        evalica.NoVariationError,
+        "the ratings do not vary",
+    ),
+    "one unit to resample": (
+        partial(evalica.alpha_bootstrap, pd.DataFrame([[1.0], [2.0]])),
+        ValueError,
+        "at least two units with two or more ratings",
+    ),
     "fractional index": (
         partial(evalica.matrices, cast("list[int]", [0.5]), [0], [Winner.X], index=pd.Index(["a"])),
         TypeError,

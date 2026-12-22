@@ -1,16 +1,21 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import contextlib
+from typing import TYPE_CHECKING, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
 
-from . import DistanceFunc, DistanceName, InsufficientRatingsError, UnknownDistanceError
+from . import DistanceName, InsufficientRatingsError, NoVariationError, UnknownDistanceError
 
 if TYPE_CHECKING:
     import pandas as pd
 
+    from . import DistanceFunc
+
 MIN_RATERS = 2
+
+DistanceMatrix: TypeAlias = "npt.NDArray[np.float64]"
 
 
 def _as_unit_matrix(data: pd.DataFrame) -> npt.NDArray[np.object_]:
@@ -161,7 +166,7 @@ def _custom_distance(
 
 
 def _compute_delta_matrix(
-    distance: DistanceFunc[float] | DistanceName,
+    distance: DistanceMatrix | DistanceName,
     unique_values: npt.NDArray[np.object_],
     coincidence: npt.NDArray[np.float64],
 ) -> npt.NDArray[np.float64]:
@@ -169,7 +174,7 @@ def _compute_delta_matrix(
     Compute the delta matrix for the requested distance metric.
 
     Args:
-        distance: The distance name or a custom callable.
+        distance: The distance name or a matrix of distances.
         unique_values: The sorted unique values.
         coincidence: The coincidence matrix (used only for ordinal distance).
 
@@ -177,8 +182,8 @@ def _compute_delta_matrix(
         The delta matrix.
 
     """
-    if callable(distance):
-        return _custom_distance(distance, unique_values)
+    if not isinstance(distance, str):
+        return distance
 
     if distance == "nominal":
         return _nominal_distance(len(unique_values))
@@ -222,7 +227,7 @@ def _compute_expected_matrix(
 def _alpha_components(
     matrix_indices: npt.NDArray[np.int64],
     unique_values: npt.NDArray[np.object_],
-    distance: DistanceFunc[float] | DistanceName,
+    distance: DistanceMatrix | DistanceName,
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """
     Compute the components required for Krippendorff's alpha.
@@ -230,7 +235,7 @@ def _alpha_components(
     Args:
         matrix_indices: The coded unit matrix with -1 for missing values.
         unique_values: The unique values.
-        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a matrix of distances.
 
     Returns:
         A tuple of (coincidence, expected_matrix, delta).
@@ -245,7 +250,7 @@ def _alpha_components(
 def _alpha_naive(
     matrix_indices: npt.NDArray[np.int64],
     unique_values: npt.NDArray[np.object_],
-    distance: DistanceFunc[float] | DistanceName,
+    distance: DistanceMatrix | DistanceName,
 ) -> tuple[float, float, float]:
     """
     Compute Krippendorff's alpha (naive Python implementation).
@@ -253,7 +258,7 @@ def _alpha_naive(
     Args:
         matrix_indices: The coded unit matrix with -1 for missing values.
         unique_values: The unique values.
-        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a matrix of distances.
 
     Returns:
         A tuple of (alpha, observed_disagreement, expected_disagreement).
@@ -262,97 +267,42 @@ def _alpha_naive(
     coincidence, expected_matrix, delta = _alpha_components(matrix_indices, unique_values, distance)
     observed = float(np.sum(coincidence * delta))
     expected = float(np.sum(expected_matrix * delta))
-    _alpha = (1.0 if observed == 0.0 else 0.0) if expected == 0.0 else float(1.0 - observed / expected)
-    return (_alpha, observed, expected)
+
+    # Krippendorff (2006): without variation, alpha is 1 - 0 / 0.
+    if expected <= 0.0:
+        raise NoVariationError
+
+    return (1.0 - observed / expected, observed, expected)
 
 
 def _alpha_bootstrap_naive(
     matrix_indices: npt.NDArray[np.int64],
     unique_values: npt.NDArray[np.object_],
-    distance: DistanceFunc[float] | DistanceName,
-    n_resamples: int,
-    random_state: int | None = None,
+    distance: DistanceMatrix | DistanceName,
+    counts: npt.NDArray[np.int64],
 ) -> npt.NDArray[np.float64]:
     """
-    Compute confidence intervals for Krippendorff's alpha using bootstrap (naive Python).
+    Bootstrap Krippendorff's alpha by resampling whole units (naive Python).
 
     Args:
         matrix_indices: The coded unit matrix with -1 for missing values.
         unique_values: The unique values.
-        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
-        n_resamples: Number of bootstrap samples.
-        random_state: The random seed.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a matrix of distances.
+        counts: How many times every resample (row) draws each unit (column).
 
     Returns:
-        The alpha bootstrap distribution.
+        The alpha of every resample; NaN when its ratings do not vary.
 
     """
-    _, expected_matrix, delta = _alpha_components(matrix_indices, unique_values, distance)
+    distribution = np.full(len(counts), np.nan)
 
-    expected = float(np.sum(expected_matrix * delta))
+    # Zapf et al. (2016): draw the units with replacement, each with all its ratings, and compute alpha again.
+    for resample, times in enumerate(counts):
+        with contextlib.suppress(NoVariationError):
+            distribution[resample], _, _ = _alpha_naive(
+                np.repeat(matrix_indices, times, axis=0),
+                unique_values,
+                distance,
+            )
 
-    if n_resamples <= 0:
-        msg = "n_resamples must be a positive integer."
-        raise ValueError(msg)
-    if expected <= 0.0:
-        msg = "Bootstrapping is not defined when expected disagreement is zero."
-        raise ValueError(msg)
-
-    unit_counts = np.sum(matrix_indices >= 0, axis=1)
-    valid_units_mask = unit_counts >= MIN_RATERS
-
-    unit_counts = unit_counts[valid_units_mask]
-    matrix_indices = matrix_indices[valid_units_mask]
-
-    draws_per_unit = unit_counts * (unit_counts - 1) // 2
-    total_draws = int(draws_per_unit.sum())
-
-    pair_errors_list = []
-
-    for unit_codes in matrix_indices:
-        valid = unit_codes[unit_codes >= 0]
-        n_valid = len(valid)
-
-        i, j = np.triu_indices(n_valid, k=1)
-
-        errors = 2.0 * delta[valid[i], valid[j]] / expected
-
-        pair_errors_list.append(errors)
-
-    pair_errors = np.concatenate(pair_errors_list)
-    n_pair_errors = pair_errors.size
-
-    rng = np.random.default_rng(random_state)
-
-    draws = rng.integers(
-        0,
-        n_pair_errors,
-        size=(n_resamples, total_draws),
-        dtype=np.int64,
-    )
-
-    alphas = np.ones(n_resamples, dtype=np.float64)
-
-    start = 0
-
-    for unit_count, n_draw in zip(unit_counts, draws_per_unit, strict=True):
-        end = start + n_draw
-        unit_draws = draws[:, start:end]
-
-        if n_draw >= 2:  # noqa: PLR2004
-            mask = unit_draws[:, 1] == unit_draws[:, 0]
-            if np.any(mask):
-                unit_draws[mask, 1] = rng.integers(
-                    0,
-                    n_pair_errors,
-                    size=mask.sum(),
-                    dtype=np.int64,
-                )
-
-        alphas -= pair_errors[unit_draws].sum(axis=1) / (unit_count - 1)
-        start = end
-
-    np.maximum(alphas, -1.0, out=alphas)
-
-    result: npt.NDArray[np.float64] = alphas
-    return result
+    return distribution

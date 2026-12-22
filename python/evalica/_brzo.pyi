@@ -35,8 +35,7 @@ def alpha_bootstrap(
     codes: Any,
     unique_values: Any,
     distance: Any,
-    n_resamples: SupportsIndex,
-    random_state: SupportsIndex | None = None,
+    counts: Any,
 ) -> tuple[float, float, float, Incomplete]: ...
 def average_win_rate(matrix: Any) -> Incomplete: ...
 def bootstrap(

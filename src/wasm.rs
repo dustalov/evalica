@@ -118,7 +118,7 @@ pub struct AlphaBootstrap {
     pub low: f64,
     /// The upper bound of the confidence interval.
     pub high: f64,
-    /// The bootstrap distribution of alpha.
+    /// The bootstrap distribution of alpha; `NaN` when the ratings of a resample do not vary.
     pub distribution: Vec<f64>,
 }
 
@@ -537,7 +537,8 @@ impl MethodJs {
 ///
 /// # Errors
 ///
-/// Throws an `Error` named after the Python exception when the distance is unknown or the input is invalid.
+/// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
+/// or the ratings do not vary.
 pub fn alpha_wasm(
     codes: &[i64],
     unique_values: &[f64],
@@ -560,10 +561,13 @@ pub fn alpha_wasm(
 #[wasm_bindgen(js_name = "alphaBootstrap")]
 /// Bootstraps Krippendorff's alpha of factorized ratings, as `evalica.alpha_bootstrap` in Python.
 ///
+/// Every resample draws whole units with replacement. A resample whose ratings do not vary has no alpha:
+/// it is `NaN` in the distribution and left out of the interval.
+///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
-/// or the expected disagreement is zero.
+/// the ratings do not vary, or fewer than two units have two or more ratings.
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn alpha_bootstrap_wasm(
     codes: &[i64],
@@ -579,15 +583,33 @@ pub fn alpha_bootstrap_wasm(
     check_confidence_level(confidence_level)?;
 
     let distance = Distance::parse(distance.as_deref().unwrap_or(DISTANCE))?;
-    let codes = codes_view(codes, n_units, n_raters)?;
+    let codes = alpha::pairable_units(&codes_view(codes, n_units, n_raters)?);
+    let n_resamples = n_resamples.unwrap_or(N_RESAMPLES);
     let result = alpha::alpha_bootstrap_from_factorized(
-        &codes,
+        &codes.view(),
         unique_values,
         distance,
-        n_resamples.unwrap_or(N_RESAMPLES),
-        random_state,
+        &resample_counts(codes.nrows(), n_resamples, random_state).view(),
     )?;
     let (low, high) = alpha::percentile_interval(&result.distribution, confidence_level)?;
+    let undefined = result
+        .distribution
+        .iter()
+        .filter(|draw| draw.is_nan())
+        .count();
+
+    if undefined > 0 {
+        warn(&format!(
+            "{undefined} of {n_resamples} resamples have no alpha and are left out, which can narrow the interval"
+        ));
+    }
+
+    if codes.nrows() < FEW_CLUSTERS {
+        warn(&format!(
+            "only {} units with two or more ratings; with fewer than {FEW_CLUSTERS}, the interval can be too narrow",
+            codes.nrows()
+        ));
+    }
 
     Ok(AlphaBootstrap {
         alpha: result.alpha,
@@ -1632,6 +1654,16 @@ mod tests {
         assert_eq!(
             unknown.unwrap_err(),
             Error::UnknownDistance("cosine".to_owned())
+        );
+
+        let constant = alpha_wasm(&[0, 0, 0, 0], &[1.0], 2, 2, None);
+        assert_eq!(constant.unwrap_err(), Error::NoVariation);
+
+        let unit =
+            alpha_bootstrap_wasm(&[0, 1, 0, -1], &[1.0, 2.0], 2, 2, None, None, None, Some(0));
+        assert_eq!(
+            unit.unwrap_err(),
+            value("alpha_bootstrap needs at least two units with two or more ratings")
         );
 
         let confidence = alpha_bootstrap_wasm(&[0, 0], &[1.0], 1, 2, None, None, Some(1.0), None);
