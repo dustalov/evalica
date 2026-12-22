@@ -104,6 +104,24 @@ pub struct Alpha {
     pub expected: f64,
 }
 
+/// Krippendorff's alpha with its closed-form confidence interval.
+#[wasm_bindgen]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlphaConfidenceInterval {
+    /// The alpha value.
+    pub alpha: f64,
+    /// The observed disagreement.
+    pub observed: f64,
+    /// The expected disagreement.
+    pub expected: f64,
+    /// The standard error of alpha.
+    pub stderr: f64,
+    /// The lower bound of the confidence interval.
+    pub low: f64,
+    /// The upper bound of the confidence interval.
+    pub high: f64,
+}
+
 /// The bootstrap of Krippendorff's alpha.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Debug, PartialEq)]
@@ -558,6 +576,50 @@ pub fn alpha_wasm(
     })
 }
 
+#[wasm_bindgen(js_name = "alphaConfidenceInterval")]
+/// Computes the closed-form confidence interval of Krippendorff's alpha of factorized ratings,
+/// as `evalica.alpha_confidence_interval` in Python.
+///
+/// # Errors
+///
+/// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
+/// the ratings do not vary, fewer than two units or clusters have two or more ratings, or the ratings
+/// cannot tell the uncertainty.
+#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
+pub fn alpha_confidence_interval_wasm(
+    codes: &[i64],
+    unique_values: &[f64],
+    n_units: usize,
+    n_raters: usize,
+    distance: Option<String>,
+    clusters: Option<Vec<usize>>,
+    confidence_level: Option<f64>,
+) -> Result<AlphaConfidenceInterval, Error> {
+    let clustered = clusters.is_some();
+    let result = alpha::alpha_confidence_interval_from_factorized(
+        &codes_view(codes, n_units, n_raters)?,
+        unique_values,
+        Distance::parse(distance.as_deref().unwrap_or(DISTANCE))?,
+        &clusters.unwrap_or_else(|| (0..n_units).collect()),
+        confidence_level.unwrap_or(CONFIDENCE_LEVEL),
+    )?;
+
+    if clustered {
+        warn_if_few_clusters(result.n_clusters);
+    } else {
+        warn_if_few_units(result.n_clusters);
+    }
+
+    Ok(AlphaConfidenceInterval {
+        alpha: result.alpha,
+        observed: result.observed,
+        expected: result.expected,
+        stderr: result.stderr,
+        low: result.low,
+        high: result.high,
+    })
+}
+
 #[wasm_bindgen(js_name = "alphaBootstrap")]
 /// Bootstraps Krippendorff's alpha of factorized ratings, as `evalica.alpha_bootstrap` in Python.
 ///
@@ -567,7 +629,7 @@ pub fn alpha_wasm(
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
-/// the ratings do not vary, or fewer than two units have two or more ratings.
+/// the ratings do not vary, the raters never disagree, or fewer than two units have two or more ratings.
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn alpha_bootstrap_wasm(
     codes: &[i64],
@@ -604,12 +666,7 @@ pub fn alpha_bootstrap_wasm(
         ));
     }
 
-    if codes.nrows() < FEW_CLUSTERS {
-        warn(&format!(
-            "only {} units with two or more ratings; with fewer than {FEW_CLUSTERS}, the interval can be too narrow",
-            codes.nrows()
-        ));
-    }
+    warn_if_few_units(codes.nrows());
 
     Ok(AlphaBootstrap {
         alpha: result.alpha,
@@ -795,6 +852,14 @@ pub fn next_pairs_wasm(
     )?;
 
     Ok(Pairs { xs, ys })
+}
+
+fn warn_if_few_units(n_units: usize) {
+    if n_units < FEW_CLUSTERS {
+        warn(&format!(
+            "only {n_units} units with two or more ratings; with fewer than {FEW_CLUSTERS}, the interval can be too narrow"
+        ));
+    }
 }
 
 fn warn_if_few_clusters(n_clusters: usize) {
@@ -1331,6 +1396,28 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    fn test_alpha_confidence_interval() {
+        let codes = [
+            0, 0, -1, 0, 1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 0, 1, 2, 3, 3, 3, 3, 3, 0,
+            0, 1, 0, 1, 1, 1, 1, -1, 4, 4, 4, -1, -1, 0, 0,
+        ];
+        let values = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let run = |clusters| {
+            alpha_confidence_interval_wasm(&codes, &values, 11, 4, None, clusters, None).unwrap()
+        };
+
+        let result = run(None);
+        assert_abs_diff_eq!(result.alpha, 0.7434211, epsilon = 1e-6);
+        assert_abs_diff_eq!(result.stderr, 0.1419369, epsilon = 1e-6);
+        assert_abs_diff_eq!(result.low, 0.2459452, epsilon = 1e-6);
+        assert_abs_diff_eq!(result.high, 0.9308977, epsilon = 1e-6);
+
+        let clustered = run(Some((0..11).rev().collect()));
+        assert_abs_diff_eq!(clustered.stderr, result.stderr, epsilon = 1e-12);
+        assert_abs_diff_eq!(clustered.low, result.low, epsilon = 1e-12);
+    }
+
+    #[wasm_bindgen_test]
     fn test_alpha_bootstrap() {
         let codes = vec![
             0, 0, -1, 0, 1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 0, 1, 2, 3, 3, 3, 3, 3, 0,
@@ -1658,6 +1745,29 @@ mod tests {
 
         let constant = alpha_wasm(&[0, 0, 0, 0], &[1.0], 2, 2, None);
         assert_eq!(constant.unwrap_err(), Error::NoVariation);
+
+        let interval = |codes: &[i64], clusters| {
+            alpha_confidence_interval_wasm(codes, &[1.0, 2.0], 2, 2, None, clusters, None)
+                .unwrap_err()
+        };
+        assert_eq!(
+            interval(&[0, 0, 1, 1], None),
+            Error::IntervalUndefined("the raters never disagree")
+        );
+        assert_eq!(
+            interval(&[0, 1, 1, 0], None),
+            Error::IntervalUndefined("every unit or cluster changes alpha equally")
+        );
+        assert_eq!(
+            interval(&[0, 1, 1, 1], Some(vec![0, 0])),
+            value(
+                "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
+            )
+        );
+        assert_eq!(
+            interval(&[0, 1, 1, 1], Some(vec![0])),
+            Error::LengthMismatch
+        );
 
         let unit =
             alpha_bootstrap_wasm(&[0, 1, 0, -1], &[1.0, 2.0], 2, 2, None, None, None, Some(0));

@@ -5,8 +5,15 @@ from typing import TYPE_CHECKING, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
+from scipy.special import stdtrit
 
-from . import DistanceName, InsufficientRatingsError, NoVariationError, UnknownDistanceError
+from . import (
+    DistanceName,
+    InsufficientRatingsError,
+    IntervalUndefinedError,
+    NoVariationError,
+    UnknownDistanceError,
+)
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -14,6 +21,13 @@ if TYPE_CHECKING:
     from . import DistanceFunc
 
 MIN_RATERS = 2
+
+EQUAL_INFLUENCE = 1e-12
+"""A standard error this small is a rounding error: the influence of a unit on alpha is relative to alpha itself."""
+
+NO_DISAGREEMENT = "the raters never disagree"
+ALPHA_TOO_LOW = "alpha must be above -1"
+EQUAL_UNITS = "every unit or cluster changes alpha equally"
 
 DistanceMatrix: TypeAlias = "npt.NDArray[np.float64]"
 
@@ -306,3 +320,99 @@ def _alpha_bootstrap_naive(
             )
 
     return distribution
+
+
+def _alpha_influence(
+    matrix_indices: npt.NDArray[np.int64],
+    unique_values: npt.NDArray[np.object_],
+    distance: DistanceMatrix | DistanceName,
+) -> npt.NDArray[np.float64]:
+    """
+    Compute how much every unit changes the logarithm of the disagreement ratio, 1 - alpha.
+
+    Args:
+        matrix_indices: The coded unit matrix with -1 for missing values; every unit has two or more ratings.
+        unique_values: The unique values.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a matrix of distances.
+
+    Returns:
+        The influence of every unit.
+
+    """
+    coincidence, expected_matrix, delta = _alpha_components(matrix_indices, unique_values, distance)
+    expected = np.sum(expected_matrix * delta)
+    ratio = np.sum(coincidence * delta) / expected
+    relative = delta / expected
+
+    counts = np.stack([np.sum(matrix_indices == code, axis=1) for code in range(len(unique_values))], axis=1)
+    m_u = np.sum(counts, axis=1)
+    n_c = np.sum(coincidence, axis=1)
+    n_total = np.sum(n_c)
+
+    # Gwet (2015), Equation (7): the linearised change of the observed and of the expected disagreement.
+    observed_change = np.sum((counts @ relative) * counts, axis=1) / (m_u - 1)
+    expected_change = (counts @ ((relative + relative.T) @ n_c) - m_u) / (n_total - 1)
+
+    if isinstance(distance, str) and distance == "ordinal":
+        # Krippendorff (2018): the ordinal ranks are the cumulative midpoints, so a unit moves them as well.
+        # Derivative of sum_ck M_ck (r_c - r_k)^2 for a symmetric M: 4 sum_c dr_c (r_c sum_k M_ck - sum_k M_ck r_k).
+        midpoints = np.cumsum(n_c) - n_c / 2.0
+        moved = np.cumsum(counts, axis=1) - counts / 2.0
+        slopes = [4.0 * (midpoints * np.sum(m, axis=1) - m @ midpoints) for m in (coincidence, expected_matrix)]
+        observed_change += moved @ (slopes[0] / expected)
+        expected_change += moved @ (slopes[1] / expected)
+
+    result: npt.NDArray[np.float64] = observed_change / ratio - expected_change
+    return result
+
+
+def _alpha_confidence_interval_naive(
+    matrix_indices: npt.NDArray[np.int64],
+    unique_values: npt.NDArray[np.object_],
+    distance: DistanceMatrix | DistanceName,
+    clusters: npt.NDArray[np.int64],
+    confidence_level: float,
+) -> tuple[float, float, float, float, float, float]:
+    """
+    Compute the closed-form confidence interval of Krippendorff's alpha (naive Python).
+
+    Args:
+        matrix_indices: The coded unit matrix with -1 for missing values; every unit has two or more ratings.
+        unique_values: The unique values.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a matrix of distances.
+        clusters: The code of the cluster of every unit.
+        confidence_level: The confidence level.
+
+    Returns:
+        A tuple of (alpha, observed_disagreement, expected_disagreement, stderr, low, high).
+
+    """
+    alpha, observed, expected = _alpha_naive(matrix_indices, unique_values, distance)
+    n_clusters = len(np.unique(clusters))
+
+    if n_clusters < 2:  # noqa: PLR2004
+        msg = "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
+        raise ValueError(msg)
+
+    if observed <= 0.0:
+        raise IntervalUndefinedError(NO_DISAGREEMENT)
+
+    ratio = observed / expected
+
+    if not ratio < 2.0:  # noqa: PLR2004
+        raise IntervalUndefinedError(ALPHA_TOO_LOW)
+
+    # Cameron and Miller (2015), Section II: sum within the clusters, with the correction C / (C - 1).
+    influence = np.bincount(clusters, _alpha_influence(matrix_indices, unique_values, distance))
+    deviations = influence - np.mean(influence)
+    spread = float(np.sqrt(n_clusters / (n_clusters - 1) * np.sum(deviations**2)))
+
+    if spread <= EQUAL_INFLUENCE:
+        raise IntervalUndefinedError(EQUAL_UNITS)
+
+    # Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
+    # Hughes (2022): Student's t with one degree of freedom less than there are units.
+    z = 0.5 * np.log((2.0 - ratio) / ratio)
+    margin = -stdtrit(n_clusters - 1, (1.0 - confidence_level) / 2.0) * spread / (2.0 - ratio)
+
+    return alpha, observed, expected, ratio * spread, float(np.tanh(z - margin)), float(np.tanh(z + margin))

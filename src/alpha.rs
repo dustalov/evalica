@@ -12,21 +12,26 @@
 //! - Zapf, A., Castell, S., Morawietz, L., Karch, A. (2016). [*Measuring inter-rater reliability for nominal
 //!   data – which coefficients and confidence intervals are appropriate?*][zapf]
 //!   BMC Medical Research Methodology 16, 93.
+//! - Gwet, K. L. (2015). *On Krippendorff's Alpha Coefficient*.
+//! - Hughes, J. (2022). [*Toward improved inference for Krippendorff's Alpha agreement coefficient*][hughes].
 //!
 //! [boot-algo]: https://www.asc.upenn.edu/sites/default/files/2021-03/Algorithm%20for%20Bootstrapping%20a%20Distribution%20of%20Alpha.pdf
 //! [zapf]: https://doi.org/10.1186/s12874-016-0200-9
+//! [hughes]: https://arxiv.org/abs/2210.13265
 
 use crate::checks::check_confidence_level;
 use crate::error::Error;
-use crate::utils::quantile;
+use crate::utils::{quantile, student_quantile};
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, CowArray};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Function type for custom distance metrics.
 /// Takes a slice of unique values and returns a distance matrix.
 pub type DistanceFunc = fn(&[f64]) -> Array2<f64>;
 const MIN_RATERS: usize = 2;
+/// A standard error this small is a rounding error: the influence of a unit on alpha is relative to alpha itself.
+const EQUAL_INFLUENCE: f64 = 1e-12;
 
 /// Distance metric type for Krippendorff's alpha.
 #[derive(Clone)]
@@ -145,18 +150,23 @@ fn nominal_distance(n_unique: usize) -> Array2<f64> {
     )
 }
 
-/// Compute ordinal distance matrix based on cumulative frequencies.
-fn ordinal_distance(marginals: &ArrayView1<f64>) -> Array2<f64> {
-    // Krippendorff (2018): the ordinal difference is the squared distance between the cumulative midpoints.
+/// The ordinal ranks of the values: their cumulative midpoints.
+fn midpoints(marginals: &ArrayView1<f64>) -> Array1<f64> {
     let mut cumsum = 0.0;
-    let midpoints: Vec<f64> = marginals
+
+    marginals
         .iter()
         .map(|&n| {
             cumsum += n;
             cumsum - n / 2.0
         })
-        .collect();
+        .collect()
+}
 
+/// Compute ordinal distance matrix based on cumulative frequencies.
+fn ordinal_distance(marginals: &ArrayView1<f64>) -> Array2<f64> {
+    // Krippendorff (2018): the ordinal difference is the squared distance between the cumulative midpoints.
+    let midpoints = midpoints(marginals);
     let n_unique = midpoints.len();
     Array2::from_shape_fn((n_unique, n_unique), |(i, j)| {
         (midpoints[i] - midpoints[j]).powi(2)
@@ -250,6 +260,25 @@ pub struct AlphaBootstrap {
     pub distribution: Vec<f64>,
 }
 
+/// Alpha of the ratings with its closed-form confidence interval.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AlphaConfidenceInterval {
+    /// The alpha value.
+    pub alpha: f64,
+    /// The observed disagreement.
+    pub observed: f64,
+    /// The expected disagreement.
+    pub expected: f64,
+    /// The standard error of alpha.
+    pub stderr: f64,
+    /// The lower bound of the confidence interval.
+    pub low: f64,
+    /// The upper bound of the confidence interval.
+    pub high: f64,
+    /// The number of clusters that have units with two or more ratings.
+    pub n_clusters: usize,
+}
+
 /// The coincidences of every unit and what the distance needs to compare them.
 struct Units {
     coincidences: Vec<Vec<(usize, usize, f64)>>,
@@ -315,6 +344,67 @@ impl Units {
             observed,
             compute_expected_disagreement(&marginals.view(), &delta.view()),
         )
+    }
+
+    /// How much every unit changes the logarithm of the disagreement ratio, 1 - alpha.
+    #[allow(clippy::suboptimal_flops)]
+    fn influence(&self, observed: f64, expected: f64) -> Vec<f64> {
+        let mut marginals = Array1::<f64>::zeros(self.n_unique);
+
+        for &(a, _, value) in self.coincidences.iter().flatten() {
+            marginals[a] += value;
+        }
+
+        let n_total = marginals.sum();
+        let ratio = observed / expected;
+        let relative = self
+            .delta
+            .as_ref()
+            .map_or_else(
+                || CowArray::from(ordinal_distance(&marginals.view())),
+                |delta| CowArray::from(delta.view()),
+            )
+            .mapv(|distance| distance / expected);
+
+        // Gwet (2015), Equation (7): the linearised change of the observed and of the expected disagreement.
+        let mut weights = (relative.dot(&marginals) + relative.t().dot(&marginals) - 1.0)
+            .mapv(|change| -change / (n_total - 1.0));
+
+        if self.delta.is_none() {
+            // Krippendorff (2018): the ordinal ranks are the cumulative midpoints, so a unit moves them as well.
+            // Derivative of sum_ck M_ck (r_c - r_k)^2 for a symmetric M: 4 sum_c dr_c (r_c sum_k M_ck - sum_k M_ck r_k).
+            let midpoints = midpoints(&marginals.view());
+            let mut products = Array1::<f64>::zeros(self.n_unique);
+
+            for &(a, b, value) in self.coincidences.iter().flatten() {
+                products[a] += value * midpoints[b];
+            }
+
+            let centre = marginals.dot(&midpoints);
+            let mut above = 0.0;
+
+            for c in (0..self.n_unique).rev() {
+                let observed_slope =
+                    4.0 * (midpoints[c] * marginals[c] - products[c]) / expected / ratio;
+                let expected_slope = 4.0 * marginals[c] * (midpoints[c] * n_total - centre)
+                    / (n_total - 1.0)
+                    / expected;
+                let slope = observed_slope - expected_slope;
+
+                weights[c] += above + slope / 2.0;
+                above += slope;
+            }
+        }
+
+        self.coincidences
+            .iter()
+            .map(|coincidences| {
+                coincidences
+                    .iter()
+                    .map(|&(a, b, value)| value * (relative[[a, b]] / ratio + weights[a]))
+                    .sum()
+            })
+            .collect()
     }
 
     /// Alpha of the units as they are, with its observed and expected disagreement.
@@ -410,7 +500,8 @@ pub fn pairable_units(matrix_indices: &ArrayView2<i64>) -> Array2<i64> {
 /// # Errors
 ///
 /// Returns an error when there are no resamples, fewer than two units have two ratings, the counts do not
-/// match the units, the ratings do not vary, or the input is invalid as in [`alpha_from_factorized`].
+/// match the units, the ratings do not vary, the raters never disagree, or the input is invalid as in
+/// [`alpha_from_factorized`].
 pub fn alpha_bootstrap_from_factorized(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
@@ -427,6 +518,10 @@ pub fn alpha_bootstrap_from_factorized(
         return Err(Error::Value(
             "alpha_bootstrap needs at least two units with two or more ratings".to_owned(),
         ));
+    }
+
+    if observed <= 0.0 {
+        return Err(Error::IntervalUndefined("the raters never disagree"));
     }
 
     if counts.nrows() == 0 {
@@ -458,6 +553,103 @@ pub fn alpha_bootstrap_from_factorized(
         observed,
         expected,
         distribution,
+    })
+}
+
+/// Computes the closed-form confidence interval of Krippendorff's alpha.
+///
+/// The standard error is the linearisation of Gwet (2015), with Krippendorff's expected disagreement throughout,
+/// the movement of the ordinal ranks, and the changes summed within the clusters. The interval is symmetric for
+/// Fisher's z and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
+///
+/// # Arguments
+///
+/// * `matrix_indices` - Coded matrix with -1 for missing values
+/// * `unique_values` - Unique values corresponding to the codes
+/// * `distance` - Distance metric to use
+/// * `clusters` - The cluster of every unit; without clusters, give every unit its own
+/// * `confidence_level` - The confidence level
+///
+/// # Errors
+///
+/// Returns [`Error::IntervalUndefined`] when the raters never disagree, every unit changes alpha equally, or
+/// alpha is not above -1, and an error when the confidence level is outside (0, 1), the clusters do not match
+/// the units, fewer than two units or clusters have two ratings, or the input is invalid as in
+/// [`alpha_from_factorized`].
+#[allow(clippy::suboptimal_flops)]
+pub fn alpha_confidence_interval_from_factorized(
+    matrix_indices: &ArrayView2<i64>,
+    unique_values: &[f64],
+    distance: Distance,
+    clusters: &[usize],
+    confidence_level: f64,
+) -> Result<AlphaConfidenceInterval, Error> {
+    check_confidence_level(confidence_level)?;
+    check_codes(matrix_indices, unique_values.len())?;
+    check_values(&distance, unique_values)?;
+
+    if clusters.len() != matrix_indices.nrows() {
+        return Err(Error::LengthMismatch);
+    }
+
+    let units = Units::new(matrix_indices, unique_values, distance);
+    let (alpha, observed, expected) = units.alpha()?;
+    let mut influence: BTreeMap<usize, f64> = units
+        .coincidences
+        .iter()
+        .zip(clusters)
+        .filter(|(coincidences, _)| !coincidences.is_empty())
+        .map(|(_, &cluster)| (cluster, 0.0))
+        .collect();
+    let n_clusters = influence.len();
+
+    if n_clusters < 2 {
+        return Err(Error::Value(
+            "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
+                .to_owned(),
+        ));
+    }
+
+    if observed <= 0.0 {
+        return Err(Error::IntervalUndefined("the raters never disagree"));
+    }
+
+    let ratio = observed / expected;
+
+    if ratio.is_nan() || ratio >= 2.0 {
+        return Err(Error::IntervalUndefined("alpha must be above -1"));
+    }
+
+    // Cameron and Miller (2015), Section II: sum within the clusters, with the correction C / (C - 1).
+    for (change, cluster) in units.influence(observed, expected).iter().zip(clusters) {
+        if let Some(total) = influence.get_mut(cluster) {
+            *total += change;
+        }
+    }
+
+    let mean = influence.values().sum::<f64>() / n_clusters as f64;
+    let squares: f64 = influence.values().map(|total| (total - mean).powi(2)).sum();
+    let spread = (n_clusters as f64 / (n_clusters - 1) as f64 * squares).sqrt();
+
+    if spread <= EQUAL_INFLUENCE {
+        return Err(Error::IntervalUndefined(
+            "every unit or cluster changes alpha equally",
+        ));
+    }
+
+    // Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
+    // Hughes (2022): Student's t with one degree of freedom less than there are units.
+    let z = 0.5 * ((2.0 - ratio) / ratio).ln();
+    let margin = student_quantile(n_clusters - 1, confidence_level) * spread / (2.0 - ratio);
+
+    Ok(AlphaConfidenceInterval {
+        alpha,
+        observed,
+        expected,
+        stderr: ratio * spread,
+        low: (z - margin).tanh(),
+        high: (z + margin).tanh(),
+        n_clusters,
     })
 }
 
@@ -655,6 +847,78 @@ mod tests {
             ))
         );
         assert_eq!(run(array![[1.0, 1.0]]), Err(Error::LengthMismatch));
+    }
+
+    #[test]
+    fn test_alpha_confidence_interval() {
+        let codes = array![
+            [0, 0, -1, 0],
+            [1, 1, 2, 1],
+            [2, 2, 2, 2],
+            [0, 1, 2, 3],
+            [-1, -1, 4, -1],
+            [3, 3, 3, 3]
+        ];
+        let values = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let run = |clusters: &[usize], level: f64| {
+            alpha_confidence_interval_from_factorized(
+                &codes.view(),
+                &values,
+                Distance::Ordinal,
+                clusters,
+                level,
+            )
+        };
+
+        let result = run(&[7, 1, 2, 3, 9, 5], 0.95).unwrap();
+        assert_eq!(result.n_clusters, 5);
+        assert!(result.low < result.alpha && result.alpha < result.high);
+        assert!(-1.0 < result.low && result.high < 1.0);
+
+        let clustered = run(&[1, 1, 2, 2, 9, 5], 0.95).unwrap();
+        assert_eq!(clustered.n_clusters, 3);
+        assert_approx_eq!(clustered.alpha, result.alpha, epsilon = f64::EPSILON);
+
+        assert_eq!(run(&[0, 1], 0.95), Err(Error::LengthMismatch));
+        assert!(matches!(
+            run(&[0, 0, 0, 0, 1, 0], 0.95),
+            Err(Error::Value(_))
+        ));
+        assert!(matches!(
+            run(&[0, 1, 2, 3, 4, 5], 1.0),
+            Err(Error::Value(_))
+        ));
+    }
+
+    #[test]
+    fn test_alpha_confidence_interval_undefined() {
+        let run = |codes: Array2<i64>, distance: Distance| {
+            let clusters: Vec<usize> = (0..codes.nrows()).collect();
+            let values = [1.0, 2.0, 3.0, 4.0];
+            alpha_confidence_interval_from_factorized(
+                &codes.view(),
+                &values,
+                distance,
+                &clusters,
+                0.95,
+            )
+            .unwrap_err()
+        };
+
+        assert_eq!(
+            run(array![[0, 0], [1, 1]], Distance::Nominal),
+            Error::IntervalUndefined("the raters never disagree")
+        );
+        assert_eq!(
+            run(array![[0, 1], [1, 0]], Distance::Nominal),
+            Error::IntervalUndefined("every unit or cluster changes alpha equally")
+        );
+
+        let pairs = Array2::from_shape_fn((4, 4), |(i, j)| f64::from(u8::from(i ^ j == 1)));
+        assert_eq!(
+            run(array![[0, 1], [2, 3]], Distance::CustomMatrix(pairs)),
+            Error::IntervalUndefined("alpha must be above -1")
+        );
     }
 
     #[test]

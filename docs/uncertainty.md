@@ -14,9 +14,9 @@ By default, the rank intervals hold for all the models at once: with 95% confide
 
 ## Dependent Items
 
-The intervals assume that the items, or the votes, are independent. They are not when several questions share a passage or a repository, or when one user casts many votes. Pass the shared unit as a cluster: a `cluster` column to `leaderboard`, `clusters=` to `bradley_terry_covariance` and `bootstrap`. The intervals then account for the dependence.
+The intervals assume that the items, or the votes, are independent. They are not when several questions share a passage or a repository, or when one user casts many votes. Pass the shared unit as a cluster: a `cluster` column to `leaderboard`, `clusters=` to `bradley_terry_covariance`, `bootstrap` and `alpha_confidence_interval`. The intervals then account for the dependence.
 
-Clustered intervals need many clusters. With few, they come out too narrow. There is no exact limit: "few" ranges from fewer than 20 to fewer than 50 clusters ([Cameron and Miller, 2015](https://doi.org/10.3368/jhr.50.2.317), Section VI). `leaderboard`, `bradley_terry_covariance` and `bootstrap` warn below 30, our choice within that range. Without clusters, `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, so the case study reports the unclustered intervals and says so.
+Clustered intervals need many clusters. With few, they come out too narrow. There is no exact limit: "few" ranges from fewer than 20 to fewer than 50 clusters ([Cameron and Miller, 2015](https://doi.org/10.3368/jhr.50.2.317), Section VI). `leaderboard`, `bradley_terry_covariance`, `bootstrap` and `alpha_confidence_interval` warn below 30, our choice within that range. Without clusters, `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, so the case study reports the unclustered intervals and says so.
 
 ## Few Draws
 
@@ -59,7 +59,7 @@ An LLM judge is cheap and biased: it can prefer longer answers or answers from i
 
 The human scores, not the judge's, decide how far to trust these intervals: 1,000 judged items do not help if only ten have a human score. So `leaderboard` counts the items, or the clusters, with human scores, both for its warning and for the correction C / (C − 1) of the variance. This correction is ours; the paper has none, as it makes no difference for large samples. We count the human scores because PPI++ with a useless judge is the classical estimate from the human scores alone (Angelopoulos et al., 2023, Section 2.2), and the intervals must then be the same as those of `leaderboard(human_scores)`.
 
-Before trusting a judge at all, check that the humans agree with each other (`alpha`) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [Same Words](case-studies/same-words.ipynb) case study does both.
+Before trusting a judge at all, check that the humans agree with each other (`alpha`, with `alpha_confidence_interval` for [its interval](alpha.md#confidence-interval)) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [Same Words](case-studies/same-words.ipynb) case study does both.
 
 ## What to Report
 

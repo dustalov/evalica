@@ -24,6 +24,7 @@ use crate::utils::{matrices, pairwise_scores};
 
 import_exception!(evalica, LengthMismatchError);
 import_exception!(evalica, InsufficientRatingsError);
+import_exception!(evalica, IntervalUndefinedError);
 import_exception!(evalica, NoVariationError);
 import_exception!(evalica, UnknownDistanceError);
 import_exception!(evalica, UnknownWinnerError);
@@ -70,6 +71,7 @@ impl From<Error> for PyErr {
             Error::UnknownDistance(distance) => UnknownDistanceError::new_err(distance),
             Error::InsufficientRatings => InsufficientRatingsError::new_err(()),
             Error::NoVariation => NoVariationError::new_err(()),
+            Error::IntervalUndefined(reason) => IntervalUndefinedError::new_err(reason),
             Error::InvalidWeight | Error::WeightOverflow => WeightError::new_err(message),
             Error::ScoreRange => ScoreRangeError::new_err(message),
             Error::TiesWithoutWins => ScoresUndefinedError::new_err(message),
@@ -394,6 +396,40 @@ fn alpha_pyo3<'py>(
     )?)
 }
 
+#[pyfunction(name = "alpha_confidence_interval")]
+fn alpha_confidence_interval_pyo3<'py>(
+    py: Python<'py>,
+    codes: &Bound<'py, PyAny>,
+    unique_values: &Bound<'py, PyAny>,
+    distance: &Bound<'py, PyAny>,
+    clusters: &Bound<'py, PyAny>,
+    confidence_level: f64,
+) -> PyResult<(f64, f64, f64, f64, f64, f64)> {
+    let codes: PyArrayLike2<'py, i64> = codes.extract()?;
+    let unique_values: PyArrayLike1<'py, f64> = unique_values.extract()?;
+    let clusters: PyArrayLike1<'py, usize> = clusters.extract()?;
+    let unique_values_array = unique_values.as_array();
+    let unique_slice = unique_values_array
+        .as_slice()
+        .ok_or_else(|| PyValueError::new_err("unique_values must be contiguous"))?;
+    let result = alpha::alpha_confidence_interval_from_factorized(
+        &codes.as_array(),
+        unique_slice,
+        alpha_distance_from_py(py, distance, unique_slice)?,
+        &clusters.as_array().to_vec(),
+        confidence_level,
+    )?;
+
+    Ok((
+        result.alpha,
+        result.observed,
+        result.expected,
+        result.stderr,
+        result.low,
+        result.high,
+    ))
+}
+
 #[pyfunction(name = "alpha_bootstrap")]
 fn alpha_bootstrap_pyo3<'py>(
     py: Python<'py>,
@@ -680,10 +716,11 @@ fn bradley_terry_covariance_pyo3<'py>(
 mod brzo {
     #[pymodule_export]
     use super::{
-        alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3,
-        bradley_terry_covariance_pyo3, bradley_terry_pyo3, clearly_better_pyo3, compared_pyo3,
-        counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3,
-        next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3, separation_pyo3,
+        alpha_bootstrap_pyo3, alpha_confidence_interval_pyo3, alpha_pyo3, average_win_rate_pyo3,
+        bootstrap_pyo3, bradley_terry_covariance_pyo3, bradley_terry_pyo3, clearly_better_pyo3,
+        compared_pyo3, counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3,
+        newman_pyo3, next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3,
+        separation_pyo3,
     };
 
     /// The version of Evalica Brzo module.

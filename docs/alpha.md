@@ -37,9 +37,167 @@ The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose
 
 Strings are categorical labels, so `interval` and `ratio` need numbers; convert strings with `pd.to_numeric` first.
 
-## Why the Interval Resamples Whole Units
+## Confidence Interval
 
-`alpha` follows Krippendorff's definition. Its interval does not follow the algorithm that [Krippendorff (2006)](https://www.asc.upenn.edu/sites/default/files/2021-03/Algorithm%20for%20Bootstrapping%20a%20Distribution%20of%20Alpha.pdf) proposed for it, although KALPHA, the macro for SPSS and SAS, does. The two differ in what they draw:
+`alpha_confidence_interval` gives alpha with its standard error and confidence interval. It is a formula, so there are no resamples and no seed:
+
+::::{tab-set}
+:sync-group: language
+
+:::{tab-item} Python
+:sync: python
+
+```pycon
+>>> from evalica import alpha_confidence_interval
+>>> result = alpha_confidence_interval(data, distance="nominal")
+>>> print(f"{result.alpha:.3f} ± {result.stderr:.3f}, 95% CI [{result.low:.3f}, {result.high:.3f}]")
+0.743 ± 0.142, 95% CI [0.246, 0.931]
+
+```
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```rust
+use evalica::alpha::{Distance, alpha_confidence_interval_from_factorized};
+use ndarray::array;
+
+fn main() -> Result<(), evalica::error::Error> {
+    // one row per unit, one column per rater: the index of the rating in `values`, or -1 if missing
+    let codes = array![
+        [0, 0, -1, 0],
+        [1, 1, 2, 1],
+        [2, 2, 2, 2],
+        [2, 2, 2, 2],
+        [1, 1, 1, 1],
+        [0, 1, 2, 3],
+        [3, 3, 3, 3],
+        [0, 0, 1, 0],
+        [1, 1, 1, 1],
+        [-1, 4, 4, 4],
+        [-1, -1, 0, 0]
+    ];
+    let values = [1.0, 2.0, 3.0, 4.0, 5.0];
+    let clusters: Vec<usize> = (0..codes.nrows()).collect(); // every unit is its own cluster
+
+    let result = alpha_confidence_interval_from_factorized(&codes.view(), &values, Distance::Nominal, &clusters, 0.95)?;
+
+    println!("{:.3} ± {:.3}, 95% CI [{:.3}, {:.3}]", result.alpha, result.stderr, result.low, result.high);
+    // 0.743 ± 0.142, 95% CI [0.246, 0.931]
+
+    Ok(())
+}
+```
+:::
+
+:::{tab-item} JavaScript
+:sync: javascript
+
+```javascript
+const { alphaConfidenceInterval } = require("evalica");
+
+// one row per unit, one column per rater: the index of the rating in `values`, or -1 if missing
+const codes = [
+    [0, 0, -1, 0], [1, 1, 2, 1], [2, 2, 2, 2], [2, 2, 2, 2], [1, 1, 1, 1], [0, 1, 2, 3],
+    [3, 3, 3, 3], [0, 0, 1, 0], [1, 1, 1, 1], [-1, 4, 4, 4], [-1, -1, 0, 0],
+];
+const values = [1, 2, 3, 4, 5];
+
+const result = alphaConfidenceInterval(BigInt64Array.from(codes.flat(), BigInt), values, codes.length, 4, "nominal");
+
+const [estimate, stderr, low, high] =
+    [result.alpha, result.stderr, result.low, result.high].map((value) => value.toFixed(3));
+console.log(`${estimate} ± ${stderr}, 95% CI [${low}, ${high}]`);
+// 0.743 ± 0.142, 95% CI [0.246, 0.931]
+```
+:::
+::::
+
+Eleven units are few, so the interval is wide. With fewer than 30, Evalica also warns that the interval can be too narrow: [Hughes (2022)](https://arxiv.org/abs/2210.13265) and [Zapf et al. (2016)](https://doi.org/10.1186/s12874-016-0200-9) both found this for alpha with few units, and 30 is the limit that `leaderboard` uses for [clusters](uncertainty.md#dependent-items).
+
+### Related Units
+
+The interval takes the units as independent. They are not when several units share a question, a document or a conversation. Pass what they share as `clusters`, with one entry per column of the data. The next example has 40 questions with five units each, and the raters guess on 30% of the questions. The interval should contain the true alpha, 0.567, in 95% of the studies:
+
+```pycon
+>>> import warnings
+>>> import numpy as np
+>>> warnings.simplefilter("ignore")
+>>> rng = np.random.default_rng(0)
+>>> questions = np.repeat(np.arange(40), 5)
+>>> hits = {"units": 0, "questions": 0}
+>>> for _ in range(1000):
+...     labels = rng.random(200) < 0.5
+...     correct = np.where(rng.random(40) < 0.3, 0.5, 0.95)[questions]
+...     ratings = pd.DataFrame(np.where(rng.random((3, 200)) < correct, labels, ~labels).astype(int))
+...     for name, clusters in [("units", None), ("questions", questions)]:
+...         result = alpha_confidence_interval(ratings, clusters=clusters)
+...         hits[name] += result.low <= 0.567 <= result.high
+>>> {name: count / 1000 for name, count in hits.items()}
+{'units': 0.797, 'questions': 0.945}
+
+```
+
+### Where the Formula Comes From
+
+[Gwet (2015)](https://www.researchgate.net/publication/267823285) measures how much alpha changes when the weight of one unit changes a little, and sums the squares of these changes (Equation 7). We checked his formula by hand and against the numeric derivative of alpha, and changed four things:
+
+| | Gwet (2015) | `alpha_confidence_interval` | Why |
+|---|---|---|---|
+| Observed agreement | mixes Krippendorff's with a version for many units | Krippendorff's throughout | the mix is not the derivative of alpha; the two differ by a share of about 1/n, so his Table 3 has a standard error of 0.1455 for the eleven units above, and we get 0.142 |
+| `ordinal` | fixed weights | adds how a unit moves the ranks | Krippendorff's ordinal distance depends on how often every value occurs, so every unit changes the distances too |
+| Related units | none | sums the changes within the clusters | the same correction as in `leaderboard` ([Cameron and Miller, 2015](https://doi.org/10.3368/jhr.50.2.317), Section II) |
+| Interval | alpha ± t · stderr | the same on the scale of Fisher's z = atanh(alpha), then back | alpha ends at 1, so its errors are lopsided near 1, and alpha ± t · stderr can pass 1 |
+
+Hughes (2022) recommends such a scale and Student's t with one degree of freedom less than there are units; for two raters, his scale is Fisher's z. For more raters, it depends on their number, which has no single value when ratings are missing, so we use Fisher's z for all. The tests check that the standard error is the limit of the jackknife for every distance, with and without clusters.
+
+The scale matters when the raters almost always agree. Three raters report one of two equally likely labels, each correctly with probability 0.98, for 100 units. The true alpha is 1 − 2 · 0.98 · 0.02 / 0.5 = 0.9216:
+
+```pycon
+>>> from scipy.stats import t
+>>> from evalica import IntervalUndefinedError, alpha_bootstrap
+>>> rng = np.random.default_rng(0)
+>>> hits = {"Fisher's z": 0, "alpha ± t · stderr": 0, "bootstrap": 0}
+>>> studies = 0
+>>> for seed in range(1000):
+...     labels = rng.random(100) < 0.5
+...     ratings = pd.DataFrame(np.where(rng.random((3, 100)) < 0.98, labels, ~labels).astype(int))
+...     try:
+...         result = alpha_confidence_interval(ratings)
+...     except IntervalUndefinedError:
+...         continue
+...     studies += 1
+...     margin = t.ppf(0.975, 99) * result.stderr
+...     draws = alpha_bootstrap(ratings, n_resamples=500, random_state=seed)
+...     hits["Fisher's z"] += result.low <= 0.9216 <= result.high
+...     hits["alpha ± t · stderr"] += bool(abs(result.alpha - 0.9216) <= margin)
+...     hits["bootstrap"] += draws.low <= 0.9216 <= draws.high
+>>> {name: round(count / studies, 3) for name, count in hits.items()}
+{"Fisher's z": 0.962, 'alpha ± t · stderr': 0.937, 'bootstrap': 0.926}
+
+```
+
+### Perfect Agreement
+
+When the raters never disagree, alpha is 1, but how certain is it? Both the formula and the bootstrap would answer with the interval [1, 1], as if ten units left no doubt. [Bowyer et al. (2025)](https://arxiv.org/abs/2503.01747) call such a vanishing interval "clearly not right". NaN would hide the problem, so `alpha_confidence_interval` and `alpha_bootstrap` raise `IntervalUndefinedError` before computing anything, while `alpha` still returns 1:
+
+```pycon
+>>> agreement = pd.DataFrame([[1, 2, 2], [1, 2, 2]])
+>>> alpha(agreement).alpha
+1.0
+>>> alpha_confidence_interval(agreement)
+Traceback (most recent call last):
+...
+evalica.IntervalUndefinedError: alpha has no confidence interval: the raters never disagree
+
+```
+
+`alpha_confidence_interval` raises the same error when every unit changes alpha equally, for example when all the units have the same ratings, and when a custom distance puts alpha at −1 or below, which no named distance does. Report alpha with the number of units then, or rate more units.
+
+## Why the Bootstrap Resamples Whole Units
+
+`alpha_bootstrap` gives the interval by resampling, for when you need the draws themselves. It does not follow the algorithm that [Krippendorff (2006)](https://www.asc.upenn.edu/sites/default/files/2021-03/Algorithm%20for%20Bootstrapping%20a%20Distribution%20of%20Alpha.pdf) proposed for it, although KALPHA, the macro for SPSS and SAS, does. The two differ in what they draw:
 
 | | Krippendorff (2006) | `alpha_bootstrap` |
 |---|---|---|
@@ -51,8 +209,6 @@ Strings are categorical labels, so `interval` and `ratio` need numbers; convert 
 You can check the coverage yourself. Ten raters report one of two equally likely labels, each correctly with probability 0.8. Two raters then differ with probability 2 · 0.8 · 0.2 = 0.32, and by chance with probability 0.5, so the true alpha is 1 − 0.32 / 0.5 = 0.36:
 
 ```pycon
->>> import numpy as np
->>> from evalica import alpha_bootstrap
 >>> rng = np.random.default_rng(0)
 >>> hits = 0
 >>> for seed in range(400):
@@ -65,7 +221,7 @@ You can check the coverage yourself. Ten raters report one of two equally likely
 
 ```
 
-Expect other numbers than from KALPHA: about the same with two raters, and usually a wider interval with more. The interval assumes that the units are independent and many; with fewer than 30, `alpha_bootstrap` warns, as `leaderboard` does for clusters. It describes the raters at hand, not other raters.
+Expect other numbers than from KALPHA: about the same with two raters, and usually a wider interval with more. The bootstrap also takes the units as independent and warns below 30; for related units, use `alpha_confidence_interval` with `clusters`. Both intervals describe the raters at hand, not other raters.
 
 ## Ratings without Variation
 
@@ -84,6 +240,11 @@ The raters may agree perfectly, or may never have seen a unit that deserves anot
 .. autofunction:: evalica.alpha
 
 .. autoclass:: evalica.AlphaResult
+   :members:
+
+.. autofunction:: evalica.alpha_confidence_interval
+
+.. autoclass:: evalica.AlphaConfidenceIntervalResult
    :members:
 
 .. autofunction:: evalica.alpha_bootstrap

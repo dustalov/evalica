@@ -1,5 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::f64::consts::{FRAC_2_PI, FRAC_PI_2};
 use std::hash::Hash;
 use std::ops::AddAssign;
 
@@ -383,6 +384,41 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     }
 }
 
+/// The value that Student's t with the given degrees of freedom does not exceed in absolute value
+/// with the given probability, as `-scipy.special.stdtrit(degrees, (1 - probability) / 2)`.
+///
+/// Abramowitz, M., Stegun, I.A.: Handbook of Mathematical Functions, Equations 26.7.3 and 26.7.4 (1964):
+/// for t = tan(angle) sqrt(degrees), the probability is a finite sum. It is concave in the angle, so Newton's
+/// method started at 0 approaches the solution from below.
+#[must_use]
+#[allow(clippy::suboptimal_flops)]
+pub fn student_quantile(degrees: usize, probability: f64) -> f64 {
+    let mut angle = 0.0_f64;
+
+    loop {
+        let (sin, cos) = angle.sin_cos();
+        let (mut sum, mut slope, mut power, first) = if degrees % 2 == 1 {
+            (angle * FRAC_2_PI, FRAC_2_PI, 1.0, 1)
+        } else {
+            (sin, 1.0, cos, 2)
+        };
+
+        for j in (first..degrees).step_by(2) {
+            sum += slope * sin * power * cos / j as f64;
+            slope *= (j + 1) as f64 / j as f64;
+            power *= cos * cos;
+        }
+
+        let next = (angle + (probability - sum) / (slope * power)).min(FRAC_PI_2);
+
+        if next.is_nan() || next <= angle * (1.0 + f64::EPSILON) {
+            return angle.tan() * (degrees as f64).sqrt();
+        }
+
+        angle = next;
+    }
+}
+
 #[allow(clippy::suboptimal_flops)]
 fn polynomial(coefficients: &[f64], x: f64) -> f64 {
     coefficients
@@ -515,7 +551,7 @@ pub mod fixtures {
 mod tests {
     use super::{
         Array2, Error, Winner, compared, fsum, index, matrices, ndtri, pairwise_scores, quantile,
-        separation,
+        separation, student_quantile,
     };
 
     #[test]
@@ -535,6 +571,25 @@ mod tests {
         assert!((ndtri(0.025) + 1.959_963_984_540_054).abs() < 1e-15);
         assert!((ndtri(1e-20) + 9.262_340_089_798_409).abs() < 1e-13);
         assert!(ndtri(0.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn test_student_quantile() {
+        for (degrees, probability, expected) in [
+            (1, 0.95, 12.706_204_736_174_694),
+            (2, 0.95, 4.302_652_729_749_462),
+            (3, 0.5, 0.764_892_328_404_344),
+            (10, 0.95, 2.228_138_851_986_274),
+            (39, 0.99, 2.707_913_183_517_662),
+            (1000, 0.999, 3.300_282_648_423_913),
+        ] {
+            let actual = student_quantile(degrees, probability);
+            assert!((actual / expected - 1.0).abs() < 1e-12);
+        }
+
+        assert!(student_quantile(1, 1.0 - f64::EPSILON / 2.0).is_finite());
+        assert!(student_quantile(1_000_000, 1e-300) >= 0.0);
+        assert!((student_quantile(1_000_000, 0.95) - 1.959_966).abs() < 1e-6);
     }
 
     #[test]
