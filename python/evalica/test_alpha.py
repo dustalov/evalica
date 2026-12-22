@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+import re
 import string
 import sys
 import unittest.mock
@@ -20,7 +21,7 @@ from evalica.__main__ import read_alpha_csv
 from evalica._alpha import _coincidence_matrix, _compute_expected_matrix
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Collection, Sequence
 
     from pytest_codspeed import BenchmarkFixture
 
@@ -379,7 +380,7 @@ def test_alpha_bootstrap_solvers_hypothesis(
 ) -> None:
     alpha_pyo3 = evalica.alpha(data, distance=distance, solver="pyo3")
     alpha_naive = evalica.alpha(data, distance=distance, solver="naive")
-    assume(alpha_pyo3.expected > 0.0 and alpha_naive.expected > 0.0)
+    assume(alpha_pyo3.expected > 0.0 and alpha_naive.observed > 0.0)
     assume((data.notna().sum(axis=0) > 1).sum() > 1)
 
     n_resamples = 1000
@@ -694,7 +695,7 @@ def test_alpha_bootstrap_leaves_out_undefined(solver: SolverName) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
-    data = pd.DataFrame([[1, 2], [1, 2]])
+    data = pd.DataFrame([[1, 1], [1, 2]])
 
     with pytest.warns(UserWarning, match="have no alpha") as caught:
         result = evalica.alpha_bootstrap(data, n_resamples=100, random_state=0, solver=solver)
@@ -706,9 +707,9 @@ def test_alpha_bootstrap_leaves_out_undefined(solver: SolverName) -> None:
     assert messages[0].startswith(f"{undefined} of 100 resamples have no alpha")
     assert messages[1].startswith("only 2 units with two or more ratings; with fewer than 30")
     assert result.n_resamples == 100
-    assert result.low == result.high == 1.0
+    assert np.isfinite([result.low, result.high]).all()
 
-    seed = next(seed for seed in range(50) if 2 in np.random.default_rng(seed).multinomial(2, [0.5, 0.5]))
+    seed = next(seed for seed in range(50) if np.random.default_rng(seed).multinomial(2, [0.5, 0.5])[0] == 2)
 
     with pytest.raises(ValueError, match="no resample has an alpha; increase n_resamples"):
         evalica.alpha_bootstrap(data, n_resamples=1, random_state=seed, solver=solver)
@@ -772,6 +773,9 @@ def test_alpha_bootstrap_solver_error() -> None:
         with pytest.raises(evalica.SolverError, match="The 'pyo3' solver is not available"):
             evalica.alpha_bootstrap(data, solver="pyo3")
 
+        with pytest.raises(evalica.SolverError, match="The 'pyo3' solver is not available"):
+            evalica.alpha_confidence_interval(data, solver="pyo3")
+
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
 @pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
@@ -788,7 +792,7 @@ def test_alpha_bootstrap_draws_whole_units(
 
     units = codes.loc[:, codes.notna().sum(axis=0) > 1]
     n_units = units.shape[1]
-    assume(n_units > 1)
+    assume(n_units > 1 and evalica.alpha(codes, distance, solver).observed > 0.0)
     draws = np.random.default_rng(seed).multinomial(n_units, np.full(n_units, 1 / n_units), size=5)
     expected = []
 
@@ -813,3 +817,173 @@ def test_alpha_bootstrap_chunks_change_nothing(codings: pd.DataFrame, solver: So
         chunked = evalica.alpha_bootstrap(codings, n_resamples=50, random_state=0, solver=solver)
 
     pd.testing.assert_series_equal(chunked.distribution, whole.distribution)
+
+
+@st.composite
+def clustered_ratings(draw: st.DrawFn) -> tuple[pd.DataFrame, list[int]]:
+    codes = draw(coded_ratings())
+    clusters = draw(st.lists(st.integers(0, 3), min_size=codes.shape[1], max_size=codes.shape[1]))
+    return codes, clusters
+
+
+def _has_interval(codes: pd.DataFrame, clusters: Collection[int], distance: DistanceName = "nominal") -> bool:
+    try:
+        evalica.alpha_confidence_interval(codes, distance, clusters=clusters, solver="naive")
+    except ValueError:
+        return False
+
+    return True
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_alpha_confidence_interval_reference(codings: pd.DataFrame, solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    result = evalica.alpha_confidence_interval(codings, solver=solver)
+
+    # Gwet (2015), Table 3, prints 0.1455: he mixes two versions of the agreement, which differ by O(1 / n).
+    assert result.alpha == pytest.approx(904 / 1216)
+    assert result.stderr == pytest.approx(0.1455, rel=0.03)
+    assert result.stderr == pytest.approx(0.1419369)
+
+    margin = 2.228138851986274 * result.stderr / (1 - result.alpha**2)
+    assert np.arctanh(result.low) == pytest.approx(np.arctanh(result.alpha) - margin)
+    assert np.arctanh(result.high) == pytest.approx(np.arctanh(result.alpha) + margin)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
+@settings(max_examples=25, deadline=None)
+@given(ratings=clustered_ratings())
+def test_alpha_confidence_interval_is_the_limit_of_the_jackknife(
+    ratings: tuple[pd.DataFrame, list[int]],
+    distance: DistanceName,
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    codes, clusters = ratings
+    times, n_units = 200, codes.shape[1]
+    copies = codes.take(np.tile(np.arange(n_units), times), axis=1).set_axis(range(times * n_units), axis=1)
+    copied = np.concatenate([np.array(clusters) + 4 * copy for copy in range(times)])
+    assume(_has_interval(copies, copied, distance))
+    result = evalica.alpha_confidence_interval(copies, distance, clusters=copied, solver=solver)
+
+    present = np.unique(np.array(clusters)[codes.notna().sum(axis=0).to_numpy() > 1])
+    rest = [copies.drop(columns=copies.columns[copied == cluster]) for cluster in present]
+    left_out = np.array([evalica.alpha(data, distance, solver).alpha for data in rest])
+    n_clusters = times * len(present)
+    jackknife = np.sqrt((n_clusters - 1) * np.mean((left_out - np.mean(left_out)) ** 2))
+
+    assert result.stderr == pytest.approx(jackknife, rel=0.02, abs=1e-4)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
+@given(ratings=clustered_ratings(), data=st.data())
+def test_alpha_confidence_interval_properties(
+    ratings: tuple[pd.DataFrame, list[int]],
+    data: st.DataObject,
+    distance: DistanceName,
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    codes, clusters = ratings
+    assume(_has_interval(codes, clusters, distance))
+    result = evalica.alpha_confidence_interval(codes, distance, clusters=clusters, solver=solver)
+
+    point = evalica.alpha(codes, distance, solver)
+    assert (result.alpha, result.observed, result.expected) == (point.alpha, point.observed, point.expected)
+    assert result.stderr > 0
+    assert -1 <= result.low < result.alpha < result.high <= 1
+
+    wider = evalica.alpha_confidence_interval(codes, distance, clusters=clusters, confidence_level=0.99, solver=solver)
+    assert wider.low <= result.low
+    assert result.high <= wider.high
+
+    units = data.draw(st.permutations(range(codes.shape[1])))
+    raters = data.draw(st.permutations(range(codes.shape[0])))
+    names = data.draw(st.permutations(["a", "b", "c", "d"]))
+    shuffled = evalica.alpha_confidence_interval(
+        codes.iloc[raters, units],
+        distance,
+        clusters=[names[clusters[unit]] for unit in units],
+        solver=solver,
+    )
+    np.testing.assert_allclose(
+        [shuffled.stderr, shuffled.low, shuffled.high],
+        [result.stderr, result.low, result.high],
+        atol=1e-9,
+    )
+
+
+@pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
+@pytest.mark.parametrize(
+    "distance",
+    ["nominal", "ordinal", "interval", "ratio", lambda left, right: max(left - right, 0) ** 0.5],
+)
+@given(ratings=clustered_ratings(), confidence_level=st.floats(0.01, 0.999), clustered=st.booleans())
+def test_alpha_confidence_interval_solvers_match(
+    ratings: tuple[pd.DataFrame, list[int]],
+    confidence_level: float,
+    distance: DistanceName | Callable[[float, float], float],
+    clustered: bool,  # noqa: FBT001
+) -> None:
+    codes, clusters = ratings
+    interval = partial(
+        evalica.alpha_confidence_interval,
+        codes,
+        distance,
+        clusters=clusters if clustered else None,
+        confidence_level=confidence_level,
+    )
+
+    try:
+        naive = interval(solver="naive")
+    except ValueError as error:
+        with pytest.raises(type(error), match=re.escape(str(error))):
+            interval(solver="pyo3")
+
+        return
+
+    pyo3 = interval(solver="pyo3")
+    np.testing.assert_allclose(
+        [pyo3.alpha, pyo3.stderr, pyo3.low, pyo3.high],
+        [naive.alpha, naive.stderr, naive.low, naive.high],
+        rtol=1e-9,
+        atol=1e-9,
+    )
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@given(ratings=clustered_ratings())
+def test_alpha_confidence_interval_own_clusters_change_nothing(
+    ratings: tuple[pd.DataFrame, list[int]],
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    codes, _ = ratings
+    assume(_has_interval(codes, range(codes.shape[1])))
+
+    result = evalica.alpha_confidence_interval(codes, solver=solver)
+    assert evalica.alpha_confidence_interval(codes, solver=solver, clusters=range(codes.shape[1])) == result
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_alpha_confidence_interval_warns_about_few_units(codings: pd.DataFrame, solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    n_units = codings.shape[1]
+
+    with pytest.warns(UserWarning, match=r"only \d+ units with two or more ratings"):
+        evalica.alpha_confidence_interval(codings, solver=solver)
+
+    with pytest.warns(UserWarning, match="only 4 clusters"):
+        evalica.alpha_confidence_interval(codings, solver=solver, clusters=np.arange(n_units) % 4)

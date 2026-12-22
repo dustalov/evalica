@@ -106,6 +106,20 @@ class NoVariationError(ValueError):
         super().__init__("alpha is undefined because the expected disagreement is zero: the ratings do not vary")
 
 
+class IntervalUndefinedError(ValueError):
+    """Raised when Krippendorff's alpha exists, but the ratings cannot tell how uncertain it is."""
+
+    def __init__(self, reason: str) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            reason: Why the interval does not exist.
+
+        """
+        super().__init__(f"alpha has no confidence interval: {reason}")
+
+
 class UnknownDistanceError(ValueError):
     """Raised when an unknown distance metric is specified."""
 
@@ -245,6 +259,29 @@ class AlphaBootstrapResult(AlphaResult):
     confidence_level: float
 
 
+@dataclass(frozen=True)
+class AlphaConfidenceIntervalResult(AlphaResult):
+    """
+    Krippendorff's alpha with its closed-form confidence interval.
+
+    Attributes:
+        alpha: The alpha value.
+        observed: The observed disagreement.
+        expected: The expected disagreement.
+        stderr: The standard error of alpha.
+        low: The lower bound of the confidence interval.
+        high: The upper bound of the confidence interval.
+        confidence_level: The confidence level.
+        solver: The solver used.
+
+    """
+
+    stderr: float
+    low: float
+    high: float
+    confidence_level: float
+
+
 T_distance_contra = TypeVar("T_distance_contra", bound=float, contravariant=True)
 
 
@@ -298,7 +335,9 @@ else:
 
 
 from ._alpha import (  # noqa: E402
+    NO_DISAGREEMENT,
     _alpha_bootstrap_naive,
+    _alpha_confidence_interval_naive,
     _alpha_naive,
     _as_unit_matrix,
     _custom_distance,
@@ -1931,13 +1970,17 @@ def _check_bootstrap(
         raise ValueError(msg)
 
 
-def _clusters(clusters: Collection[Hashable] | None, n: int) -> npt.NDArray[np.int64]:
-    """Map every comparison to the code of its cluster; without clusters, every comparison is its own."""
+def _clusters(
+    clusters: Collection[Hashable] | None,
+    n: int,
+    entry: str = "comparison",
+) -> npt.NDArray[np.int64]:
+    """Map every entry to the code of its cluster; without clusters, every entry is its own."""
     if clusters is None:
         return np.arange(n, dtype=np.int64)
 
     if len(clusters) != n:
-        msg = "clusters must have one entry per comparison"
+        msg = f"clusters must have one entry per {entry}"
         raise LengthMismatchError(msg)
 
     codes, _ = pd.factorize(pd.Series(list(clusters), dtype=object))
@@ -2123,6 +2166,93 @@ def alpha(
     )
 
 
+def alpha_confidence_interval(
+    data: pd.DataFrame,
+    distance: DistanceFunc[float] | DistanceName = "nominal",
+    *,
+    clusters: Collection[Hashable] | None = None,
+    confidence_level: float = 0.95,
+    solver: SolverName = SOLVER,
+) -> AlphaConfidenceIntervalResult:
+    """
+    Compute a confidence interval for Krippendorff's alpha in closed form.
+
+    The standard error is the linearisation of Gwet (2015), Equation (7), for any distance. It differs from his
+    in three ways: the expected disagreement is Krippendorff's throughout, where he mixes it with a version for
+    many units; the ordinal distance adds how every unit moves the ranks; and with clusters, the changes
+    are summed within them. The interval is symmetric for Fisher's z = atanh(alpha) and not for alpha, so it stays
+    between -1 and 1, and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
+    The units, or the clusters, are taken as independent, and fewer than 30 of them raise a warning.
+    IntervalUndefinedError is raised when the ratings cannot tell the uncertainty, for example without disagreement.
+
+    Quote:
+        Gwet, K.L.: On Krippendorff's Alpha Coefficient (2015).
+        Hughes, J.: Toward improved inference for Krippendorff's Alpha agreement coefficient. arXiv:2210.13265 (2022).
+        <https://arxiv.org/abs/2210.13265>.
+
+    Args:
+        data: Ratings by observer (rows) and unit (columns).
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
+        clusters: The cluster of every unit, such as the question that several units share.
+        confidence_level: The confidence level.
+        solver: The solver to use (naive or pyo3).
+
+    Returns:
+        The alpha result with its confidence interval.
+
+    """
+    if not 0.0 < confidence_level < 1.0:
+        msg = "confidence_level must be between 0 and 1"
+        raise ValueError(msg)
+
+    codes, unique_values, numeric_values = _alpha_inputs(data, distance)
+    metric = _custom_distance(distance, unique_values) if callable(distance) else distance
+    pairable = data.notna().sum(axis=0).to_numpy() > 1
+    _, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
+
+    if solver == "pyo3":
+        if not PYO3_AVAILABLE:
+            raise SolverError(solver)
+
+        result = _brzo.alpha_confidence_interval(
+            codes,
+            numeric_values,
+            metric,
+            groups.astype(np.uintp),
+            confidence_level,
+        )
+    else:
+        result = _alpha_confidence_interval_naive(codes, unique_values, metric, groups, confidence_level)
+
+    _alpha, observed, expected, stderr, low, high = result
+
+    if clusters is None:
+        _warn_if_few_units(len(codes))
+    else:
+        warn_if_few_clusters(groups, clustered=True)
+
+    return AlphaConfidenceIntervalResult(
+        alpha=_alpha,
+        observed=observed,
+        expected=expected,
+        stderr=stderr,
+        low=low,
+        high=high,
+        confidence_level=confidence_level,
+        solver=solver,
+    )
+
+
+def _warn_if_few_units(n_units: int) -> None:
+    if n_units < FEW_CLUSTERS:
+        warnings.warn(
+            f"only {n_units} units with two or more ratings; with fewer than {FEW_CLUSTERS}, "
+            "the interval can be too narrow",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def alpha_bootstrap(
     data: pd.DataFrame,
     distance: DistanceFunc[float] | DistanceName = "nominal",
@@ -2141,6 +2271,8 @@ def alpha_bootstrap(
     disagreement: Zapf et al. (2016) found that its 95% intervals contain the true alpha in only 60% of the cases.
     A resample whose ratings do not vary has no alpha: it is NaN in the distribution and left out of the interval,
     and a warning counts such resamples. Fewer than 30 units with two or more ratings raise a warning.
+    Without disagreement, every resample has alpha 1, which would make up an interval without uncertainty,
+    so IntervalUndefinedError is raised. alpha_confidence_interval gives an interval without resampling.
 
     Quote:
         Zapf, A., Castell, S., Morawietz, L., Karch, A.: Measuring inter-rater reliability for nominal data –
@@ -2179,6 +2311,9 @@ def alpha_bootstrap(
         msg = "alpha_bootstrap needs at least two units with two or more ratings"
         raise ValueError(msg)
 
+    if point.observed <= 0.0:
+        raise IntervalUndefinedError(NO_DISAGREEMENT)
+
     rng = np.random.default_rng(random_state)
     step = max(1, CHUNK // n_units)
     chunks = []
@@ -2208,13 +2343,7 @@ def alpha_bootstrap(
             stacklevel=2,
         )
 
-    if n_units < FEW_CLUSTERS:
-        warnings.warn(
-            f"only {n_units} units with two or more ratings; with fewer than {FEW_CLUSTERS}, "
-            "the interval can be too narrow",
-            UserWarning,
-            stacklevel=2,
-        )
+    _warn_if_few_units(n_units)
 
     tail = (1.0 - confidence_level) / 2.0
     low, high = np.quantile(defined, [tail, 1.0 - tail])
@@ -2237,6 +2366,7 @@ __all__ = [
     "SOLVER",
     "WINNERS",
     "AlphaBootstrapResult",
+    "AlphaConfidenceIntervalResult",
     "AlphaResult",
     "AverageWinRateResult",
     "BootstrapResult",
@@ -2248,6 +2378,7 @@ __all__ = [
     "EigenResult",
     "EloResult",
     "InsufficientRatingsError",
+    "IntervalUndefinedError",
     "JudgeCheck",
     "Leaderboard",
     "LengthMismatchError",
@@ -2273,6 +2404,7 @@ __all__ = [
     "__version__",
     "alpha",
     "alpha_bootstrap",
+    "alpha_confidence_interval",
     "average_win_rate",
     "bootstrap",
     "bradley_terry",

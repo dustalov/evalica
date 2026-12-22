@@ -6,7 +6,7 @@ STUBS=python/evalica/_brzo.pyi
 OUT=$(mktemp -d "${TMPDIR:-/tmp}/evalica-stubs.XXXXXX")
 trap 'rm -r "$OUT"' EXIT
 
-uvx maturin generate-stubs --quiet --features stubs --out "$OUT"
+uvx maturin@1.16.0 generate-stubs --quiet --features stubs --out "$OUT"
 cp "$OUT/evalica/_brzo.pyi" "$STUBS"
 
 # The generated stubs are unformatted; the second pass of the formatter explodes the lines that got trailing commas.

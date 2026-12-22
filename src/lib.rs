@@ -40,6 +40,38 @@
 //! # Ok::<(), evalica::error::Error>(())
 //! ```
 //!
+//! [`alpha`] measures the agreement of annotators beyond chance, with a closed-form confidence interval:
+//!
+//! ```
+//! use evalica::alpha::{Distance, alpha_confidence_interval_from_factorized};
+//! use ndarray::array;
+//!
+//! // one row per unit, one column per rater: the index of the rating in `values`, or -1 if missing
+//! let codes = array![
+//!     [0, 0, -1, 0],
+//!     [1, 1, 2, 1],
+//!     [2, 2, 2, 2],
+//!     [2, 2, 2, 2],
+//!     [1, 1, 1, 1],
+//!     [0, 1, 2, 3],
+//!     [3, 3, 3, 3],
+//!     [0, 0, 1, 0],
+//!     [1, 1, 1, 1],
+//!     [-1, 4, 4, 4],
+//!     [-1, -1, 0, 0]
+//! ];
+//! let values = [1.0, 2.0, 3.0, 4.0, 5.0];
+//! let clusters: Vec<usize> = (0..codes.nrows()).collect(); // every unit is its own cluster
+//!
+//! let result = alpha_confidence_interval_from_factorized(&codes.view(), &values, Distance::Nominal, &clusters, 0.95)?;
+//!
+//! assert_eq!(
+//!     format!("{:.3} ± {:.3}, 95% CI [{:.3}, {:.3}]", result.alpha, result.stderr, result.low, result.high),
+//!     "0.743 ± 0.142, 95% CI [0.246, 0.931]"
+//! );
+//! # Ok::<(), evalica::error::Error>(())
+//! ```
+//!
 //! Every check runs before the computation and returns a named [`error::Error`].
 //! The Python package, its documentation and the walkthroughs on public data are at <https://evalica.readthedocs.io/>.
 

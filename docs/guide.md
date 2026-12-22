@@ -93,7 +93,7 @@ To rank models across benchmarks that not every model ran, turn the table into p
 
 When an LLM judge produces the scores:
 
-- `alpha` shows whether the human annotators agree beyond chance in the first place; statsmodels has Cohen's and Fleiss' kappa.
+- `alpha` shows whether the human annotators agree beyond chance in the first place, and `alpha_confidence_interval` how certain that is; statsmodels has Cohen's and Fleiss' kappa.
 - `judge_check` tests whether the judge can replace them; it needs items labelled by at least two humans.
 - `leaderboard(judge_scores, human=human_scores)` corrects the judge with human scores on a random subset of the items. The subset must be random: labelling only hard or disputed items breaks the correction.
 
