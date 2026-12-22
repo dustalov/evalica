@@ -57,9 +57,8 @@ cli:
 	$(RUN) evalica --input=data/food.csv pairwise counting >/dev/null
 	$(RUN) evalica --input=data/codings.csv alpha --distance=ordinal >/dev/null
 
-# Sphinx shares the pages out in batches: with more workers, the slow notebooks do not wait for each other.
 docs:
-	$(RUN) sphinx-build -j 16 -W --keep-going -q -b html docs "$$(mktemp -d)"
+	$(RUN) sphinx-build -j auto -W --keep-going -q -b html docs "$$(mktemp -d)"
 
 meta:
 	uvx cffconvert --validate
