@@ -68,17 +68,17 @@ def test_alpha_bootstrap_coverage(raters: int) -> None:
 
 
 @pytest.mark.parametrize("strengths", [np.zeros(5), np.linspace(-0.5, 0.5, 5)])
-def test_bradley_terry_covariance_coverage(strengths: npt.NDArray[np.float64]) -> None:
+def test_covariance_coverage(strengths: npt.NDArray[np.float64]) -> None:
     def study(rng: np.random.Generator) -> bool:
         votes = _votes(rng, strengths, 600)
-        scores = evalica.bradley_terry(*votes).scores.map(np.log)
-        cov = evalica.bradley_terry_covariance(*votes)
-        return _contains(evalica.rank_intervals(scores, cov=cov, n_simulations=1000, random_state=rng), strengths)
+        fit = evalica.covariance(evalica.bradley_terry, *votes)
+        board = evalica.rank_intervals(fit.scores, cov=fit.cov, n_simulations=1000, random_state=rng)
+        return _contains(board, strengths)
 
     _covers(study, 200)
 
 
-def test_bradley_terry_covariance_coverage_in_clusters() -> None:
+def test_covariance_coverage_in_clusters() -> None:
     def study(rng: np.random.Generator) -> bool:
         users = np.repeat(np.arange(60), 10)
         tastes = rng.normal(0, 1, (60, 4))
@@ -86,10 +86,27 @@ def test_bradley_terry_covariance_coverage_in_clusters() -> None:
         ys = (xs + rng.integers(1, 4, 600)) % 4
         wins = rng.random(600) < expit(tastes[users, xs] - tastes[users, ys])
         votes = xs.tolist(), ys.tolist(), np.where(wins, Winner.X, Winner.Y).tolist()
-        scores = evalica.bradley_terry(*votes).scores.map(np.log)
-        cov = evalica.bradley_terry_covariance(*votes, clusters=users.tolist())
-        board = evalica.rank_intervals(scores, cov=cov, n_simulations=1000, random_state=rng)
+        fit = evalica.covariance(evalica.bradley_terry, *votes, clusters=users.tolist())
+        board = evalica.rank_intervals(fit.scores, cov=fit.cov, n_simulations=1000, random_state=rng)
         return _contains(board, np.zeros(4))
+
+    _covers(study, 200)
+
+
+@pytest.mark.parametrize("v", [0.05, 0.5])
+def test_newman_covariance_coverage(v: float) -> None:
+    strengths = np.linspace(-0.5, 0.5, 5)
+
+    def study(rng: np.random.Generator) -> bool:
+        xs = rng.integers(0, 5, 600)
+        ys = (xs + rng.integers(1, 5, 600)) % 5
+        half = np.exp((strengths[xs] - strengths[ys]) / 2)
+        won, lost, tied = half, 1 / half, np.full(600, 2 * v)
+        draw = rng.random(600) * (won + lost + tied)
+        winners = np.select([draw < won, draw < won + lost], [Winner.X, Winner.Y], Winner.Draw).tolist()
+        fit = evalica.covariance(evalica.newman, xs.tolist(), ys.tolist(), winners)
+        board = evalica.rank_intervals(fit.scores, cov=fit.cov, n_simulations=1000, random_state=rng)
+        return _contains(board, strengths)
 
     _covers(study, 200)
 

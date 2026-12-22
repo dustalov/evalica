@@ -14,9 +14,9 @@ By default, the rank intervals hold for all the models at once: with 95% confide
 
 ## Dependent Items
 
-The intervals assume that the items, or the votes, are independent. They are not when several questions share a passage or a repository, or when one user casts many votes. Pass the shared unit as a cluster: a `cluster` column to `leaderboard`, `clusters=` to `bradley_terry_covariance` and `bootstrap`. The intervals then account for the dependence.
+The intervals assume that the items, or the votes, are independent. They are not when several questions share a passage or a repository, or when one user casts many votes. Pass the shared unit as a cluster: a `cluster` column to `leaderboard`, `clusters=` to `covariance` and `bootstrap`. The intervals then account for the dependence.
 
-Clustered intervals need many clusters. With few, they come out too narrow. There is no exact limit: "few" ranges from fewer than 20 to fewer than 50 clusters ([Cameron and Miller, 2015](https://doi.org/10.3368/jhr.50.2.317), Section VI). `leaderboard`, `bradley_terry_covariance` and `bootstrap` warn below 30, our choice within that range. Without clusters, `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, so the case study reports the unclustered intervals and says so.
+Clustered intervals need many clusters. With few, they come out too narrow. There is no exact limit: "few" ranges from fewer than 20 to fewer than 50 clusters ([Cameron and Miller, 2015](https://doi.org/10.3368/jhr.50.2.317), Section VI). `leaderboard`, `covariance` and `bootstrap` warn below 30, our choice within that range. Without clusters, `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, so the case study reports the unclustered intervals and says so.
 
 ## Few Draws
 
@@ -47,7 +47,7 @@ The score intervals, `low` and `high`, are percentiles of the draws, and percent
 
 ## Few Comparisons
 
-`bradley_terry_covariance` is a sandwich estimator: correct for many comparisons, too small for few ([Kauermann and Carroll, 2001](https://doi.org/10.1198/016214501753382309)). A model with a handful of votes gets an interval that looks reasonable and means nothing; in the [WebDev Arena](case-studies/webdev-arena.ipynb) data, one model has a single vote. Count the comparisons of every model before reading its interval.
+`covariance` is a sandwich estimator: correct for many comparisons, too small for few ([Kauermann and Carroll, 2001](https://doi.org/10.1198/016214501753382309)). A model with a handful of votes gets an interval that looks reasonable and means nothing; in the [WebDev Arena](case-studies/webdev-arena.ipynb) data, one model has a single vote. Count the comparisons of every model before reading its interval.
 
 ## Missing Results
 

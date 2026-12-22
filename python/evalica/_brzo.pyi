@@ -9,10 +9,10 @@ __all__ = [
     "average_win_rate",
     "bootstrap",
     "bradley_terry",
-    "bradley_terry_covariance",
     "clearly_better",
     "compared",
     "counting",
+    "covariance",
     "eigen",
     "elo",
     "indices",
@@ -66,19 +66,6 @@ def bradley_terry(
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
 ) -> tuple[Incomplete, int, bool]: ...
-def bradley_terry_covariance(
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
-    total: SupportsIndex,
-    win_weight: SupportsFloat | SupportsIndex,
-    tie_weight: SupportsFloat | SupportsIndex,
-    groups: Any,
-    tolerance: SupportsFloat | SupportsIndex,
-    limit: SupportsIndex,
-    smoothing: SupportsFloat | SupportsIndex,
-) -> tuple[Incomplete, list[bool], int, bool]: ...
 def clearly_better(
     scores: Any,
     deviations: Any,
@@ -96,6 +83,22 @@ def compared(
     tie_weight: SupportsFloat | SupportsIndex,
 ) -> tuple[Incomplete, Incomplete, Incomplete]: ...
 def counting(matrix: Any) -> Incomplete: ...
+def covariance(
+    method: str,
+    xs: Any,
+    ys: Any,
+    winners: Any,
+    weights: Any,
+    total: SupportsIndex,
+    win_weight: SupportsFloat | SupportsIndex,
+    tie_weight: SupportsFloat | SupportsIndex,
+    groups: Any,
+    *,
+    tolerance: SupportsFloat | SupportsIndex | None = None,
+    limit: SupportsIndex | None = None,
+    smoothing: SupportsFloat | SupportsIndex | None = None,
+    v_init: SupportsFloat | SupportsIndex | None = None,
+) -> Incomplete: ...
 def eigen(
     matrix: Any,
     tolerance: SupportsFloat | SupportsIndex,
