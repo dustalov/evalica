@@ -15,6 +15,8 @@ from scipy.special import ndtri
 import evalica
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import numpy.typing as npt
 
     from evalica import SolverName
@@ -406,24 +408,27 @@ def test_leaderboard_errors(frame: pd.DataFrame, match: str) -> None:
             evalica.leaderboard(frame)
 
 
-def test_bradley_terry_covariance_matches_bootstrap() -> None:
+@pytest.mark.parametrize("method", [evalica.bradley_terry, evalica.newman])
+def test_covariance_matches_bootstrap(method: Callable[..., evalica.BradleyTerryResult | evalica.NewmanResult]) -> None:
     rng = np.random.default_rng(0)
     strengths = np.linspace(-1, 1, 5)
     xs = rng.integers(0, 5, 3000)
     ys = (xs + rng.integers(1, 5, 3000)) % 5
+    draws = rng.random(3000) < 0.25
     wins = rng.random(3000) < 1 / (1 + np.exp(strengths[ys] - strengths[xs]))
-    winners = np.where(wins, evalica.Winner.X, evalica.Winner.Y).tolist()
-    xs_labels, ys_labels = [f"m{i}" for i in xs], [f"m{i}" for i in ys]
+    winners = np.select([draws, wins], [evalica.Winner.Draw, evalica.Winner.X], evalica.Winner.Y).tolist()
+    votes = [f"m{i}" for i in xs], [f"m{i}" for i in ys], winners
+    clusters = (np.arange(3000) // 10).tolist()
 
-    cov = evalica.bradley_terry_covariance(xs_labels, ys_labels, winners)
-    result = evalica.bootstrap(evalica.bradley_terry, xs_labels, ys_labels, winners, n_resamples=500, random_state=0)
-    draws = result.distribution.apply(np.log)
-    draws = draws.sub(draws.mean(axis=1), axis=0)
+    cov = evalica.covariance(method, *votes, clusters=clusters).cov
+    result = evalica.bootstrap(method, *votes, clusters=clusters, n_resamples=500, random_state=0)
+    logs = result.distribution.apply(np.log)
+    logs = logs.sub(logs.mean(axis=1), axis=0)
 
-    np.testing.assert_allclose(np.sqrt(np.diag(cov)), draws.std()[cov.index], rtol=0.15)
+    np.testing.assert_allclose(np.sqrt(np.diag(cov)), logs.std()[cov.index], rtol=0.15)
 
 
-def test_bradley_terry_covariance_is_centred_with_many_votes() -> None:
+def test_covariance_is_centred_with_many_votes() -> None:
     rng = np.random.default_rng(1)
     strengths = np.linspace(-1, 1, 6)
     xs = rng.integers(0, 6, 3000)
@@ -432,7 +437,8 @@ def test_bradley_terry_covariance_is_centred_with_many_votes() -> None:
     wins = rng.random(3000) < 1 / (1 + np.exp(strengths[ys] - strengths[xs]))
     winners = np.select([draws, wins], [evalica.Winner.Draw, evalica.Winner.X], evalica.Winner.Y).tolist()
 
-    cov = evalica.bradley_terry_covariance(xs.tolist(), ys.tolist(), winners, clusters=(xs * 6 + ys).tolist())
+    clusters = (xs * 6 + ys).tolist()
+    cov = evalica.covariance(evalica.bradley_terry, xs.tolist(), ys.tolist(), winners, clusters=clusters).cov
     matrix = cov.to_numpy()
 
     np.testing.assert_allclose(matrix.sum(axis=1), 0, atol=1e-12 * np.abs(matrix).max())

@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_check
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from scipy.special import expit, ndtr, ndtri
+from scipy.special import ndtr, ndtri
 
 __version__ = "0.6.0rc1"
 """The version of Evalica."""
@@ -356,6 +356,7 @@ from ._pairwise import average_win_rate as average_win_rate_naive  # noqa: E402
 from ._pairwise import bradley_terry as bradley_terry_naive  # noqa: E402
 from ._pairwise import compared as compared_naive  # noqa: E402
 from ._pairwise import counting as counting_naive  # noqa: E402
+from ._pairwise import covariance as covariance_naive  # noqa: E402
 from ._pairwise import eigen as eigen_naive  # noqa: E402
 from ._pairwise import elo as elo_naive  # noqa: E402
 from ._pairwise import matrices as matrices_naive  # noqa: E402
@@ -993,161 +994,6 @@ def bradley_terry(
         limit=limit,
         smoothing=smoothing,
     )
-
-
-def _outcomes(
-    winners: npt.NDArray[np.uint8],
-    weights: npt.NDArray[np.float64],
-    win_weight: float,
-    tie_weight: float,
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """Return the weighted wins and losses of the first element of every comparison."""
-    wins = np.select([winners == Winner.Draw, winners == Winner.X], [tie_weight, win_weight], 0.0)
-    losses = np.select([winners == Winner.Draw, winners == Winner.Y], [tie_weight, win_weight], 0.0)
-    return weights * wins, weights * losses
-
-
-def bradley_terry_covariance(
-    xs: Collection[T],
-    ys: Collection[T],
-    winners: Collection[Winner],
-    index: pd.Index | Collection[Hashable] | None = None,
-    weights: Collection[float] | None = None,
-    *,
-    clusters: Collection[Hashable] | None = None,
-    win_weight: float = 1.0,
-    tie_weight: float = 0.5,
-    smoothing: float = 0.0,
-    solver: SolverName = SOLVER,
-    tolerance: float = 1e-6,
-    limit: int = 100,
-) -> pd.DataFrame:
-    """
-    Estimate how uncertain the Bradley-Terry scores are, also when the comparisons come in clusters.
-
-    Return the sandwich covariance H⁻¹JH⁻¹ of the logarithms of the scores of `bradley_terry`
-    called with the same arguments, where J sums the score contributions within each cluster.
-    The log-scores are centred to sum to zero, which leaves their differences and ranks unchanged;
-    with `smoothing`, H includes the curvature of the penalty, as in arena-rank.
-    Pass it to `rank_intervals` with these logarithms:
-
-        >>> result = bradley_terry(xs, ys, winners)
-        >>> cov = bradley_terry_covariance(xs, ys, winners, clusters=prompts)
-        >>> rank_intervals(np.log(result.scores), cov=cov)
-
-    The covariance does not change when all weights are multiplied by the same number,
-    so weights say how much each comparison counts relative to the others.
-
-    Args:
-        xs: The left-hand side elements.
-        ys: The right-hand side elements.
-        winners: The winner elements.
-        index: The index.
-        weights: The example weights.
-        clusters: The cluster of every comparison, such as its prompt or its user; without it,
-            every comparison is its own cluster. Fewer than 30 clusters raise a warning.
-        win_weight: The win weight.
-        tie_weight: The tie weight.
-        smoothing: The pseudo-count of wins and comparisons added to every element.
-        solver: The solver.
-        tolerance: The convergence tolerance.
-        limit: The maximum number of iterations.
-
-    Returns:
-        The covariance of the log-scores, indexed by the elements that have scores.
-
-    """
-    _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
-    _check_limit(limit)
-    _check_tolerance(tolerance)
-    _check_non_negative(smoothing=smoothing)
-
-    xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
-    groups = _clusters(clusters, len(xs_indexed))
-    wins, losses = _outcomes(winners_array, weights_array, win_weight, tie_weight)
-    keep = (xs_indexed != ys_indexed) & ((wins > 0) | (losses > 0))
-
-    if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
-
-        cov, present, _, converged = _brzo.bradley_terry_covariance(
-            xs_indexed,
-            ys_indexed,
-            winners_array,
-            weights_array,
-            len(index),
-            win_weight,
-            tie_weight,
-            groups,
-            tolerance,
-            limit,
-            smoothing,
-        )
-        _warn_unless_converged(bradley_terry.__name__, limit, converged=converged)
-        labels = index[np.asarray(present, dtype=bool)]
-
-        warn_if_few_clusters(groups[keep], clustered=clusters is not None)
-        return pd.DataFrame(cov, index=labels, columns=labels)
-
-    result = bradley_terry(
-        xs,
-        ys,
-        winners,
-        index=index,
-        weights=weights,
-        win_weight=win_weight,
-        tie_weight=tie_weight,
-        solver=solver,
-        tolerance=tolerance,
-        limit=limit,
-        smoothing=smoothing,
-    )
-
-    labels = index.difference(result.absent, sort=False)
-    position = labels.get_indexer(index)
-    log_scores = np.log(result.scores.reindex(labels).to_numpy())
-
-    x, y, group = position[xs_indexed[keep]], position[ys_indexed[keep]], groups[keep]
-    scale = float((wins + losses)[keep].max(initial=0.0)) or 1.0
-    wins, losses = wins[keep] / scale, losses[keep] / scale
-
-    n_clusters = len(np.unique(group))
-
-    if len(labels) > 0 and n_clusters < 2:  # noqa: PLR2004
-        msg = "the comparisons must come from at least two clusters"
-        raise ValueError(msg)
-
-    warn_if_few_clusters(group, clustered=clusters is not None)
-
-    share = expit(log_scores[x] - log_scores[y])
-    residual = wins - (wins + losses) * share
-    curvature = (wins + losses) * share * (1 - share)
-
-    information = np.zeros((len(labels), len(labels)))
-    np.add.at(information, (x, x), curvature)
-    np.add.at(information, (y, y), curvature)
-    np.add.at(information, (x, y), -curvature)
-    np.add.at(information, (y, x), -curvature)
-
-    if smoothing > 0:
-        scores = np.exp(log_scores)
-        information[np.diag_indices_from(information)] += smoothing / scale * scores / scores.mean()
-        bread = np.linalg.inv(information)
-    else:
-        mean = np.full_like(information, 1 / max(len(labels), 1))
-        bread = np.linalg.inv(information + mean) - mean  # Gutman & Xiao (2004), doi:10.2298/BMAT0429015G
-
-    contributions = np.zeros((n_clusters, len(labels)))
-    _, group = np.unique(group, return_inverse=True)
-    np.add.at(contributions, (group, x), residual)
-    np.add.at(contributions, (group, y), -residual)
-
-    meat = n_clusters / max(n_clusters - 1, 1) * contributions.T @ contributions
-    centre = np.eye(len(labels)) - 1 / max(len(labels), 1)
-    cov = centre @ bread @ meat @ bread @ centre
-
-    return pd.DataFrame((cov + cov.T) / 2, index=labels, columns=labels)
 
 
 @dataclass(frozen=True)
@@ -1885,6 +1731,138 @@ def bootstrap(
     )
 
 
+@dataclass(frozen=True)
+class CovarianceResult:
+    """
+    The log-scores of a pairwise method with their covariance, for `rank_intervals(scores, cov=cov)`.
+
+    Attributes:
+        result: The result of the method, with the scores themselves.
+        scores: The logarithms of the scores, which sum to zero.
+        cov: The covariance of the log-scores.
+
+    """
+
+    result: BradleyTerryResult | NewmanResult
+    scores: pd.Series[float]
+    cov: pd.DataFrame
+
+
+def covariance(
+    method: Callable[..., BradleyTerryResult | NewmanResult],
+    xs: Collection[T],
+    ys: Collection[T],
+    winners: Collection[Winner],
+    *,
+    index: pd.Index | Collection[Hashable] | None = None,
+    weights: Collection[float] | None = None,
+    win_weight: float | None = None,
+    tie_weight: float | None = None,
+    clusters: Collection[Hashable] | None = None,
+    solver: SolverName = SOLVER,
+    **kwargs: object,
+) -> CovarianceResult:
+    """
+    Estimate how uncertain the Bradley-Terry or Newman scores are, also when the comparisons come in clusters.
+
+    Fit the method and return the logarithms of its scores with their sandwich covariance H⁻¹JH⁻¹, where J sums
+    the score contributions within each cluster. For Newman, the model of Davidson (1970), the covariance includes
+    the uncertainty of the tie parameter; without ties, it is the one of Bradley-Terry. The log-scores sum to zero;
+    with the `smoothing` of Bradley-Terry, H includes the curvature of the penalty, as in arena-rank.
+    Pass both to `rank_intervals`:
+
+        >>> fit = covariance(bradley_terry, xs, ys, winners, clusters=prompts)
+        >>> rank_intervals(fit.scores, cov=fit.cov)
+
+    The covariance does not change when all weights are multiplied by the same number,
+    so weights say how much each comparison counts relative to the others.
+    The other methods have no closed form here: use `bootstrap`.
+
+    Quote:
+        Davidson, R.R.: On Extending the Bradley-Terry Model to Accommodate Ties in Paired Comparison Experiments.
+        Journal of the American Statistical Association. 65, 317–328 (1970).
+        <https://doi.org/10.1080/01621459.1970.10481082>.
+
+    Args:
+        method: The ranking method: bradley_terry or newman, also wrapped in functools.partial.
+        xs: The left-hand side elements.
+        ys: The right-hand side elements.
+        winners: The winner elements.
+        index: The index.
+        weights: The example weights.
+        win_weight: The win weight; None keeps the default of the method.
+        tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
+        clusters: The cluster of every comparison, such as its prompt or its user; without it,
+            every comparison is its own cluster. Fewer than 30 clusters raise a warning.
+        solver: The solver.
+        **kwargs: The additional arguments for the ranking method, such as smoothing.
+
+    Returns:
+        The log-scores with their covariance, and the result of the method.
+
+    """
+    options: dict[str, Any] = {
+        **{
+            name: value for name, value in (("win_weight", win_weight), ("tie_weight", tie_weight)) if value is not None
+        },
+        **kwargs,
+    }
+    name, arguments = _native(method, options) or (getattr(method, "__name__", type(method).__name__), {})
+
+    if name not in {bradley_terry.__name__, newman.__name__}:
+        msg = f"covariance needs bradley_terry or newman, not {name}; use bootstrap"
+        raise ValueError(msg)
+
+    groups = _clusters(clusters, len(xs))
+    result = method(xs=xs, ys=ys, winners=winners, weights=weights, index=index, solver=solver, **options)
+
+    xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
+    labels = index.difference(result.absent, sort=False)
+    ties = winners_array == Winner.Draw
+    points = weights_array * np.where(ties, arguments["tie_weight"], arguments["win_weight"])
+    keep = (xs_indexed != ys_indexed) & (points > 0)
+    warn_if_few_clusters(groups[keep], clustered=clusters is not None)
+
+    cov: npt.NDArray[np.float64]
+
+    if solver == "pyo3":
+        cov = _brzo.covariance(
+            name,
+            xs_indexed,
+            ys_indexed,
+            winners_array,
+            weights_array,
+            total=len(index),
+            groups=groups.astype(np.uintp),
+            **arguments,
+        )
+    else:
+        position = labels.get_indexer(index)
+        scores: npt.NDArray[np.float64] = np.asarray(result.scores.reindex(labels), dtype=np.float64)
+        wins, losses = points * (winners_array == Winner.X), points * (winners_array == Winner.Y)
+
+        if name == bradley_terry.__name__:
+            wins, losses = wins + points * ties, losses + points * ties
+
+        cov = covariance_naive(
+            xs=position[xs_indexed[keep]],
+            ys=position[ys_indexed[keep]],
+            wins=wins[keep],
+            losses=losses[keep],
+            ties=points[keep] * ties[keep] if name == newman.__name__ else np.zeros(keep.sum()),
+            groups=groups[keep],
+            scores=scores,
+            v=result.v if isinstance(result, NewmanResult) else 0.0,
+            smoothing=arguments.get("smoothing", 0.0),
+        )
+
+    return CovarianceResult(
+        result=result,
+        scores=result.scores.transform(np.log),
+        cov=pd.DataFrame(cov, index=labels, columns=labels),
+    )
+
+
 def _geometric_mean(scores: npt.NDArray[np.floating[Any]]) -> float:
     return float(np.exp(np.mean(np.log(scores))))
 
@@ -1897,7 +1875,7 @@ _SCALE_NORMS: dict[type, Callable[[npt.NDArray[np.floating[Any]]], float]] = {
 }
 
 
-_BOOTSTRAP_NATIVE: dict[Callable[..., Any], str] = {
+_NATIVE: dict[Callable[..., Any], str] = {
     counting: "counting",
     average_win_rate: "average_win_rate",
     bradley_terry: "bradley_terry",
@@ -1908,7 +1886,7 @@ _BOOTSTRAP_NATIVE: dict[Callable[..., Any], str] = {
 }
 
 
-_BOOTSTRAP_OPTIONS = frozenset(
+_NATIVE_OPTIONS = frozenset(
     {
         "win_weight",
         "tie_weight",
@@ -1926,18 +1904,18 @@ _BOOTSTRAP_OPTIONS = frozenset(
 
 
 def _native(method: Callable[..., Any], kwargs: dict[str, object]) -> tuple[str, dict[str, Any]] | None:
-    """Return the name and options of a method that Rust bootstraps, also through functools.partial, or None."""
+    """Return the name and options of a method that Rust implements, also through functools.partial, or None."""
     unwrapped, bound = (
         (method.func, method.keywords) if isinstance(method, functools.partial) and not method.args else (method, {})
     )
-    name = _BOOTSTRAP_NATIVE.get(unwrapped)
+    name = _NATIVE.get(unwrapped)
 
     if name is None:
         return None
 
     options = inspect.signature(unwrapped).bind_partial(**{**bound, **kwargs})
     options.apply_defaults()
-    return name, {key: value for key, value in options.arguments.items() if key in _BOOTSTRAP_OPTIONS}
+    return name, {key: value for key, value in options.arguments.items() if key in _NATIVE_OPTIONS}
 
 
 def _check_bootstrap(
@@ -2373,6 +2351,7 @@ __all__ = [
     "BradleyTerryResult",
     "ConvergenceWarning",
     "CountingResult",
+    "CovarianceResult",
     "DistanceFunc",
     "DistanceName",
     "EigenResult",
@@ -2408,8 +2387,8 @@ __all__ = [
     "average_win_rate",
     "bootstrap",
     "bradley_terry",
-    "bradley_terry_covariance",
     "counting",
+    "covariance",
     "eigen",
     "elo",
     "indexing",

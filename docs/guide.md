@@ -58,7 +58,7 @@ For ratios of sums, such as word error rate, pass `numerator` and `denominator` 
 
 ## 4. Rank from Pairwise Comparisons
 
-Arena-style data has no per-item scores, only which of two models won. Fit Bradley–Terry and get the covariance of its log-scores in closed form; `rank_intervals` turns them into the same leaderboard.
+Arena-style data has no per-item scores, only which of two models won. `covariance` fits Bradley–Terry and gives its log-scores with their covariance in closed form; `rank_intervals` turns them into the same leaderboard.
 
 ```pycon
 >>> xs = ["a", "a", "b", "b", "c", "a", "c", "b"] * 30
@@ -73,9 +73,8 @@ Arena-style data has no per-item scores, only which of two models won. Fit Bradl
 ...     evalica.Winner.Draw,
 ...     evalica.Winner.X,
 ... ] * 30
->>> bt = evalica.bradley_terry(xs, ys, w)
->>> cov = evalica.bradley_terry_covariance(xs, ys, w)
->>> evalica.rank_intervals(np.log(bt.scores), cov=cov, random_state=0).to_frame().round(3)
+>>> fit = evalica.covariance(evalica.bradley_terry, xs, ys, w)
+>>> evalica.rank_intervals(fit.scores, cov=fit.cov, random_state=0).to_frame().round(3)
    score    low   high  rank_low  rank_high  tied_with_leader  missing
 a  0.962  0.658  1.266         1          1              True      0.0
 b -0.265 -0.398 -0.131         2          2             False      0.0
@@ -83,7 +82,7 @@ c -0.697 -0.983 -0.412         3          3             False      0.0
 
 ```
 
-When many comparisons share a prompt or a user, pass `clusters=` to `bradley_terry_covariance`. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
+When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`; for Bradley–Terry and Newman, [take the logarithms](methods.md#getting-intervals-for-any-method) first. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
 
 ## 5. Combine Benchmarks
 

@@ -8,9 +8,9 @@ use pyo3::prelude::*;
 
 use crate::Winner;
 use crate::alpha;
-use crate::bradley_terry::bradley_terry_covariance;
 use crate::bradley_terry::{bradley_terry, newman};
 use crate::counting::{average_win_rate, counting};
+use crate::covariance::covariance;
 use crate::elo::elo;
 use crate::error::Error;
 use crate::leaderboard::{Ranks, clearly_better, next_pairs, rank_draws};
@@ -664,10 +664,15 @@ fn bootstrap_pyo3<'py>(
     ))
 }
 
-#[pyfunction(name = "bradley_terry_covariance")]
+#[pyfunction(name = "covariance")]
+#[pyo3(signature = (
+    method, xs, ys, winners, weights, total, win_weight, tie_weight, groups, *,
+    tolerance=None, limit=None, smoothing=None, v_init=None,
+))]
 #[allow(clippy::too_many_arguments)]
-fn bradley_terry_covariance_pyo3<'py>(
+fn covariance_pyo3<'py>(
     py: Python<'py>,
+    method: &str,
     xs: &Bound<'py, PyAny>,
     ys: &Bound<'py, PyAny>,
     winners: &Bound<'py, PyAny>,
@@ -676,10 +681,14 @@ fn bradley_terry_covariance_pyo3<'py>(
     win_weight: f64,
     tie_weight: f64,
     groups: &Bound<'py, PyAny>,
-    tolerance: f64,
-    limit: usize,
-    smoothing: f64,
-) -> PyResult<(Py<PyArray2<f64>>, Vec<bool>, usize, bool)> {
+    tolerance: Option<f64>,
+    limit: Option<usize>,
+    smoothing: Option<f64>,
+    v_init: Option<f64>,
+) -> PyResult<Py<PyArray2<f64>>> {
+    let method = method_from(
+        method, tolerance, limit, smoothing, v_init, None, None, None, None, None,
+    )?;
     let xs = indices(xs)?;
     let ys = indices(ys)?;
     let groups = indices(groups)?;
@@ -693,22 +702,14 @@ fn bradley_terry_covariance_pyo3<'py>(
         win_weight,
         tie_weight,
     };
-    let result = bradley_terry_covariance(
+    let result = covariance(
+        &method,
         &comparisons,
         &weights.as_array(),
         &groups.as_array(),
-        tolerance,
-        limit,
-        smoothing,
     )?;
-    let convergence = result.fit.convergence.expect("Bradley-Terry is iterative");
 
-    Ok((
-        result.cov.into_pyarray(py).unbind(),
-        result.fit.present,
-        convergence.iterations,
-        convergence.converged,
-    ))
+    Ok(result.cov.into_pyarray(py).unbind())
 }
 
 #[pymodule]
@@ -720,9 +721,9 @@ mod brzo {
     #[pymodule_export]
     use super::{
         alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3,
-        bradley_terry_covariance_pyo3, bradley_terry_pyo3, clearly_better_pyo3, compared_pyo3,
-        counting_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3,
-        next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3, separation_pyo3,
+        bradley_terry_pyo3, clearly_better_pyo3, compared_pyo3, counting_pyo3, covariance_pyo3,
+        eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3, next_pairs_pyo3,
+        pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3, separation_pyo3,
     };
 
     /// The version of Evalica Brzo module.

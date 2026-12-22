@@ -1,7 +1,7 @@
 use crate::Winner;
 use crate::alpha::{self, Distance};
-use crate::bradley_terry::bradley_terry_covariance;
 use crate::checks::{FEW_CLUSTERS, check_confidence_level, few_draws};
+use crate::covariance::covariance;
 use crate::error::Error;
 use crate::leaderboard::{next_pairs, rank_covariance, rank_draws};
 use crate::method::{
@@ -160,20 +160,22 @@ pub struct RankIntervals {
     pub better: Vec<u8>,
 }
 
-/// The Bradley–Terry scores with the covariance of their logarithms.
+/// The log-scores of a pairwise method with their covariance.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Debug, PartialEq)]
-pub struct BradleyTerryCovariance {
-    /// The scores of the present elements.
+pub struct Covariance {
+    /// The logarithms of the scores, which sum to zero, in the order of `elements`.
     pub scores: Vec<f64>,
-    /// The present elements, in the order of the scores.
+    /// The indices of the scored elements.
     pub elements: Vec<usize>,
-    /// The elements without comparisons.
+    /// The indices of the elements without comparisons, which have no scores.
     pub absent: Vec<usize>,
-    /// The number of iterations.
+    /// The number of iterations of the method.
     pub iterations: Option<usize>,
-    /// The covariance of the log-scores of the present elements, row-major.
-    pub covariance: Vec<f64>,
+    /// The tie parameter of Newman's method.
+    pub v: Option<f64>,
+    /// The covariance of the log-scores, row-major.
+    pub cov: Vec<f64>,
 }
 
 /// The bootstrap of a ranking method, in the order of the scored elements.
@@ -749,7 +751,7 @@ pub fn rank_intervals_wasm(
 /// Finds the rank intervals of the scores from their covariance, as `evalica.rank_intervals(scores, cov=...)`
 /// in Python, which draws the normal deviations from another generator.
 ///
-/// The covariance is row-major, such as `bradleyTerryCovariance(...).covariance` with the logarithms of its scores.
+/// The covariance is row-major, such as the `cov` of `covariance(...)` with its `scores`.
 ///
 /// # Errors
 ///
@@ -1011,18 +1013,19 @@ pub fn bootstrap_wasm(
     Ok(bootstrap)
 }
 
-#[wasm_bindgen(js_name = "bradleyTerryCovariance")]
-/// Estimates the covariance of the Bradley–Terry log-scores, as `evalica.bradley_terry_covariance` in Python.
+#[wasm_bindgen(js_name = "covariance")]
+/// Estimates the covariance of the log-scores of Bradley–Terry or Newman, as `evalica.covariance` in Python.
 ///
 /// The clusters group the comparisons that are not independent, such as those of one prompt or user;
 /// without them, every comparison is its own cluster. The covariance is row-major, over `elements`.
 ///
 /// # Errors
 ///
-/// Throws an `Error` named after the Python exception when the input or an option is invalid,
-/// the scores do not exist, or the comparisons come from fewer than two clusters.
+/// Throws an `Error` named after the Python exception when the method is another one, the input or an option
+/// is invalid, the scores do not exist, or the comparisons come from fewer than two clusters.
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
-pub fn bradley_terry_covariance_wasm(
+pub fn covariance_wasm(
+    method: &MethodJs,
     xs: &[usize],
     ys: &[usize],
     winners: &[u8],
@@ -1031,59 +1034,34 @@ pub fn bradley_terry_covariance_wasm(
     win_weight: Option<f64>,
     tie_weight: Option<f64>,
     clusters: Option<Vec<usize>>,
-    tolerance: Option<f64>,
-    limit: Option<usize>,
-    smoothing: Option<f64>,
-) -> Result<BradleyTerryCovariance, Error> {
-    let (tolerance, limit, smoothing) = (
-        tolerance.unwrap_or(TOLERANCE),
-        limit.unwrap_or(LIMIT),
-        smoothing.unwrap_or(SMOOTHING),
-    );
-    let method = Method::BradleyTerry {
-        tolerance,
-        limit,
-        smoothing,
-    };
+) -> Result<Covariance, Error> {
+    let method = &method.0;
     let win_weight = win_weight.unwrap_or(WIN_WEIGHT);
-    let tie_weight = tie_weight.unwrap_or(TIE_WEIGHT);
+    let tie_weight = tie_weight.unwrap_or_else(|| method.tie_weight());
     method.check(win_weight, tie_weight)?;
 
     let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
     let clustered = clusters.is_some();
     let groups = groups(clusters, xs.len())?;
-    let comparisons = comparisons(xs, ys, winners, total, win_weight, tie_weight)?;
-    let result = bradley_terry_covariance(
-        &comparisons,
+    let result = covariance(
+        method,
+        &comparisons(xs, ys, winners, total, win_weight, tie_weight)?,
         &ArrayView1::from(&weights),
         &ArrayView1::from(&groups),
-        tolerance,
-        limit,
-        smoothing,
     )?;
-    let ranking = Ranking::from_fit(&method, &result.fit);
+    let ranking = Ranking::from_fit(method, &result.fit);
 
     if clustered && !ranking.elements.is_empty() {
-        let kept: std::collections::HashSet<usize> = (0..xs.len())
-            .filter(|&i| {
-                let points = if winners[i] == 0 {
-                    tie_weight
-                } else {
-                    win_weight
-                };
-                xs[i] != ys[i] && weights[i] * points > 0.0
-            })
-            .map(|i| groups[i])
-            .collect();
-        warn_if_few_clusters(kept.len());
+        warn_if_few_clusters(result.n_clusters);
     }
 
-    Ok(BradleyTerryCovariance {
-        scores: ranking.scores,
+    Ok(Covariance {
+        scores: result.scores.to_vec(),
         elements: ranking.elements,
         absent: ranking.absent,
         iterations: ranking.iterations,
-        covariance: result.cov.iter().copied().collect(),
+        v: ranking.v,
+        cov: result.cov.iter().copied().collect(),
     })
 }
 
@@ -1264,32 +1242,22 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    fn test_bradley_terry_covariance() {
+    fn test_covariance() {
         let xs = [0, 1, 2, 0, 1, 2];
         let ys = [1, 2, 0, 1, 2, 0];
         let winners = [1, 1, 1, 2, 0, 1];
-        let clusters = Some(vec![0, 0, 1, 1, 2, 2]);
-        let of = |smoothing| {
-            bradley_terry_covariance_wasm(
-                &xs,
-                &ys,
-                &winners,
-                4,
-                None,
-                None,
-                None,
-                clusters.clone(),
-                Some(1e-12),
-                Some(1000),
-                smoothing,
-            )
+        let covariance = |method: &MethodJs| {
+            let clusters = Some(vec![0, 0, 1, 1, 2, 2]);
+            covariance_wasm(method, &xs, &ys, &winners, 4, None, None, None, clusters).unwrap()
         };
+        let of =
+            |smoothing| covariance(&MethodJs::bradley_terry(Some(1e-12), Some(1000), smoothing));
 
-        let result = of(None).unwrap();
+        let result = of(None);
         assert_eq!(result.elements, vec![0, 1, 2]);
         assert_eq!(result.absent, vec![3]);
 
-        // evalica.bradley_terry_covariance(..., clusters=[0, 0, 1, 1, 2, 2], tolerance=1e-12, limit=1000), naive
+        // evalica.covariance(evalica.bradley_terry, ..., clusters=[0, 0, 1, 1, 2, 2], tolerance=1e-12, limit=1000), naive
         let expected = [
             1.037_037_037_037_037_4,
             -0.397_306_397_306_397_6,
@@ -1302,22 +1270,21 @@ mod tests {
             0.405_264_768_901_132_55,
         ];
 
-        for (actual, expected) in result.covariance.iter().zip(expected) {
+        for (actual, expected) in result.cov.iter().zip(expected) {
             assert_abs_diff_eq!(*actual, expected, epsilon = 1e-9);
         }
 
         // The same with smoothing=1.0
-        let smoothed = of(Some(1.0)).unwrap();
-        assert_abs_diff_eq!(
-            smoothed.covariance[0],
-            0.349_353_941_337_432_5,
-            epsilon = 1e-9
-        );
-        assert_abs_diff_eq!(
-            smoothed.covariance[4],
-            0.053_415_899_066_113_624,
-            epsilon = 1e-9
-        );
+        let smoothed = of(Some(1.0));
+        assert_abs_diff_eq!(smoothed.cov[0], 0.349_353_941_337_432_5, epsilon = 1e-9);
+        assert_abs_diff_eq!(smoothed.cov[4], 0.053_415_899_066_113_624, epsilon = 1e-9);
+
+        // evalica.covariance(evalica.newman, ..., clusters=[0, 0, 1, 1, 2, 2], tolerance=1e-12, limit=1000), naive
+        let newman = covariance(&MethodJs::newman(None, Some(1e-12), Some(1000)));
+        assert_abs_diff_eq!(newman.scores.iter().sum::<f64>(), 0.0, epsilon = 1e-9);
+        assert_abs_diff_eq!(newman.v.unwrap(), 0.230_234_391_143_614_88, epsilon = 1e-9);
+        assert_abs_diff_eq!(newman.cov[0], 2.089_613_983_135_093_3, epsilon = 1e-9);
+        assert_abs_diff_eq!(newman.cov[4], 0.323_261_315_832_788_7, epsilon = 1e-9);
     }
 
     #[wasm_bindgen_test]
@@ -1468,38 +1435,23 @@ mod tests {
             }
         );
 
-        let one_cluster = bradley_terry_covariance_wasm(
-            &[0, 1],
-            &[1, 2],
-            &[1, 1],
-            3,
-            None,
-            None,
-            None,
-            Some(vec![7, 7]),
-            None,
-            None,
-            Some(1.0),
-        );
+        let covariance_of = |method: &MethodJs, clusters| {
+            let (xs, ys, winners) = ([0, 1], [1, 2], [1, 1]);
+            covariance_wasm(method, &xs, &ys, &winners, 3, None, None, None, clusters).unwrap_err()
+        };
+        let smoothed = MethodJs::bradley_terry(None, None, Some(1.0));
         assert_eq!(
-            one_cluster.unwrap_err(),
+            covariance_of(&smoothed, Some(vec![7, 7])),
             value("the comparisons must come from at least two clusters")
         );
-
-        let short_clusters = bradley_terry_covariance_wasm(
-            &[0, 1],
-            &[1, 2],
-            &[1, 1],
-            3,
-            None,
-            None,
-            None,
-            Some(vec![7]),
-            None,
-            None,
-            Some(1.0),
+        assert_eq!(
+            covariance_of(&smoothed, Some(vec![7])),
+            Error::LengthMismatch
         );
-        assert_eq!(short_clusters.unwrap_err(), Error::LengthMismatch);
+        assert_eq!(
+            covariance_of(&MethodJs(Method::Counting), None),
+            value("covariance needs bradley_terry or newman, not counting; use bootstrap")
+        );
 
         let short_cov = rank_intervals_from_covariance_wasm(
             &[1.0, 0.0],

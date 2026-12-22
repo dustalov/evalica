@@ -10,7 +10,7 @@ import hypothesis.strategies as st
 import numpy as np
 import pandas as pd
 import pytest
-from hypothesis import assume, example, given, reject
+from hypothesis import assume, example, given, reject, settings
 from scipy.sparse.csgraph import connected_components
 
 import evalica
@@ -294,8 +294,16 @@ def test_eigen_is_perron_vector(data: Games, solver: SolverName) -> None:
     np.testing.assert_allclose(actual / np.linalg.norm(actual), expected, atol=1e-6)
 
 
-def _covariance(data: Games, solver: SolverName, **kwargs: Any) -> pd.DataFrame:  # noqa: ANN401
-    return evalica.bradley_terry_covariance(
+COVARIANCES: dict[str, dict[str, Any]] = {
+    "bradley_terry": {},
+    "smoothed bradley_terry": {"smoothing": 0.5},
+    "newman": {},
+}
+
+
+def _covariance(data: Games, name: str, solver: SolverName, **kwargs: Any) -> evalica.CovarianceResult:  # noqa: ANN401
+    return evalica.covariance(
+        _method(name.rsplit(maxsplit=1)[-1]),
         data.xs,
         data.ys,
         data.winners,
@@ -303,68 +311,125 @@ def _covariance(data: Games, solver: SolverName, **kwargs: Any) -> pd.DataFrame:
         solver=solver,
         tolerance=1e-12,
         limit=100_000,
+        **COVARIANCES[name],
         **kwargs,
     )
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
-@given(data=connected_games(), smoothing=st.sampled_from([0.0, 0.5]))
-def test_covariance_is_centred_covariance(data: Games, smoothing: float, solver: SolverName) -> None:
+@pytest.mark.parametrize("name", COVARIANCES)
+@given(data=connected_games())
+def test_covariance_is_centred_covariance(data: Games, name: str, solver: SolverName) -> None:
     _skip_unavailable(solver)
 
-    cov = _covariance(data, solver, smoothing=smoothing)
-    matrix = cov.to_numpy()
+    fit = _covariance(data, name, solver)
+    matrix = fit.cov.to_numpy()
     scale = np.abs(matrix).max()
 
-    assert list(cov.index) == list(cov.columns)
-    assert sorted(cov.index) == sorted(set(data.xs) | set(data.ys))
+    assert list(fit.cov.index) == list(fit.cov.columns)
+    assert sorted(fit.cov.index) == sorted(set(data.xs) | set(data.ys))
     assert np.isfinite(matrix).all()
     np.testing.assert_allclose(matrix, matrix.T, atol=1e-12 * scale)
     np.testing.assert_allclose(matrix.sum(axis=1), 0, atol=1e-9 * scale)
     assert np.linalg.eigvalsh(matrix).min() >= -1e-9 * scale
 
-    evalica.rank_intervals(pd.Series(np.zeros(len(cov)), index=cov.index), cov=cov, n_simulations=100)
+    pd.testing.assert_series_equal(fit.scores, fit.result.scores.transform(np.log))
+    assert fit.scores.sum() == pytest.approx(0, abs=1e-9)
+    evalica.rank_intervals(fit.scores, cov=fit.cov, n_simulations=100)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
-@given(data=connected_games(), factor=st.sampled_from([1e-6, 3.0, 1e6]))
-def test_covariance_ignores_weight_scale(data: Games, factor: float, solver: SolverName) -> None:
+@pytest.mark.parametrize("name", COVARIANCES)
+@settings(max_examples=15, deadline=None)
+@given(data=connected_games(max_models=4, max_games=10), seed=st.integers(0, 2**32 - 1))
+def test_covariance_sums_the_effects_of_the_clusters(data: Games, name: str, seed: int, solver: SolverName) -> None:
     _skip_unavailable(solver)
 
-    cov = _covariance(data, solver)
-    scaled = _covariance(data, solver, weights=[factor * weight for weight in data.weights])
+    clusters = np.random.default_rng(seed).integers(0, 3, len(data.xs))
+    codes = np.unique(clusters)
+    assume(len(codes) > 1)
 
-    np.testing.assert_allclose(scaled.to_numpy(), cov.to_numpy(), atol=1e-6 * np.abs(cov.to_numpy()).max())
+    fit = _covariance(data, name, solver, clusters=clusters.tolist())
+    step = 1e-4
+    effects = []
+
+    for code in codes:
+        up, down = (
+            _covariance(data, name, solver, weights=list(data.weights * np.where(clusters == code, 1 + change, 1)))
+            for change in (step, -step)
+        )
+        effects.append((up.scores - down.scores)[fit.cov.index].to_numpy() / (2 * step))
+
+    expected = len(codes) / (len(codes) - 1) * np.transpose(effects) @ np.array(effects)
+    np.testing.assert_allclose(fit.cov.to_numpy(), expected, atol=1e-4 * np.abs(expected).max() + 1e-9)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", ["bradley_terry", "newman"])
+@given(data=connected_games(), factor=st.sampled_from([1e-6, 3.0, 1e6]))
+def test_covariance_ignores_weight_scale(data: Games, name: str, factor: float, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+
+    cov = _covariance(data, name, solver).cov.to_numpy()
+    scaled = _covariance(data, name, solver, weights=[factor * weight for weight in data.weights]).cov.to_numpy()
+
+    np.testing.assert_allclose(scaled, cov, atol=1e-6 * np.abs(cov).max())
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", ["bradley_terry", "newman"])
 @given(data=connected_games())
-def test_covariance_clusters_of_copies(data: Games, solver: SolverName) -> None:
+def test_covariance_clusters_of_copies(data: Games, name: str, solver: SolverName) -> None:
     _skip_unavailable(solver)
 
     copies = Games(data.xs * 2, data.ys * 2, data.winners * 2, data.weights * 2)
     clusters = [f"c{i}" for i in range(len(data.xs))] * 2
 
-    cov = _covariance(data, solver)
-    singletons = _covariance(data, solver, clusters=list(range(len(data.xs))))
-    clustered = _covariance(copies, solver, clusters=clusters)
+    cov = _covariance(data, name, solver).cov
+    singletons = _covariance(data, name, solver, clusters=list(range(len(data.xs)))).cov
+    clustered = _covariance(copies, name, solver, clusters=clusters).cov
 
     scale = np.abs(cov.to_numpy()).max()
     np.testing.assert_allclose(singletons.to_numpy(), cov.to_numpy(), atol=1e-12 * scale)
     np.testing.assert_allclose(clustered.loc[cov.index, cov.index].to_numpy(), cov.to_numpy(), atol=1e-6 * scale)
 
 
-@given(data=connected_games(), smoothing=st.sampled_from([0.0, 0.5]), seed=st.integers(0, 2**32 - 1))
-def test_covariance_solver_parity(data: Games, smoothing: float, seed: int) -> None:
+@pytest.mark.parametrize("solver", SOLVERS)
+@given(data=connected_games())
+def test_covariance_of_newman_without_ties_is_bradley_terry(data: Games, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+
+    winners: list[Winner] = [Winner.X if winner == Winner.Draw else winner for winner in data.winners]
+    decided = Games(data.xs, data.ys, winners, data.weights)
+    newman = _covariance(decided, "newman", solver).cov
+    expected = _covariance(decided, "bradley_terry", solver).cov.to_numpy()
+
+    np.testing.assert_allclose(newman.to_numpy(), expected, atol=1e-6 * np.abs(expected).max())
+
+
+@pytest.mark.parametrize("name", COVARIANCES)
+@given(data=connected_games(), seed=st.integers(0, 2**32 - 1))
+def test_covariance_solver_parity(data: Games, name: str, seed: int) -> None:
     _skip_unavailable("pyo3")
 
     clusters = np.random.default_rng(seed).integers(0, 3, len(data.xs)).tolist()
     assume(len(set(clusters)) > 1)
 
-    naive = _covariance(data, "naive", smoothing=smoothing, clusters=clusters)
-    pyo3 = _covariance(data, "pyo3", smoothing=smoothing, clusters=clusters)
+    naive = _covariance(data, name, "naive", clusters=clusters).cov.to_numpy()
+    pyo3 = _covariance(data, name, "pyo3", clusters=clusters).cov.to_numpy()
 
-    np.testing.assert_allclose(pyo3.to_numpy(), naive.to_numpy(), atol=1e-6 * np.abs(naive.to_numpy()).max())
+    np.testing.assert_allclose(pyo3, naive, atol=1e-6 * np.abs(naive).max())
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_covariance_takes_a_partial(solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    xs, ys, winners = ["a", "b", "a"], ["b", "a", "b"], [Winner.X, Winner.X, Winner.Draw]
+
+    bound = evalica.covariance(partial(evalica.newman, tie_weight=0.5), xs, ys, winners, solver=solver)
+    passed = evalica.covariance(evalica.newman, xs, ys, winners, tie_weight=0.5, solver=solver)
+
+    pd.testing.assert_frame_equal(bound.cov, passed.cov)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -373,7 +438,7 @@ def test_few_clusters_warn(solver: SolverName) -> None:
 
     xs, ys, winners = ["a", "b", "a"] * 30, ["b", "a", "a"] * 30, [Winner.X] * 90
     calls: list[Callable[..., object]] = [
-        partial(evalica.bradley_terry_covariance, xs, ys, winners, solver=solver),
+        partial(evalica.covariance, evalica.bradley_terry, xs, ys, winners, solver=solver),
         partial(evalica.bootstrap, evalica.counting, xs, ys, winners, n_resamples=20, random_state=0, solver=solver),
     ]
 
@@ -393,16 +458,16 @@ def test_covariance_needs_existing_scores_and_clusters(solver: SolverName) -> No
     xs, ys, winners = ["a", "b"], ["b", "c"], [Winner.X, Winner.X]
 
     with pytest.raises(evalica.SeparationError, match="set smoothing > 0"):
-        evalica.bradley_terry_covariance(xs, ys, winners, solver=solver)
+        evalica.covariance(evalica.bradley_terry, xs, ys, winners, solver=solver)
 
-    cov = evalica.bradley_terry_covariance(xs, ys, winners, smoothing=1.0, solver=solver)
+    cov = evalica.covariance(evalica.bradley_terry, xs, ys, winners, smoothing=1.0, solver=solver).cov
     assert np.isfinite(cov.to_numpy()).all()
 
     with pytest.raises(ValueError, match="at least two clusters"):
-        evalica.bradley_terry_covariance(xs, ys, winners, smoothing=1.0, clusters=["p", "p"], solver=solver)
+        evalica.covariance(evalica.bradley_terry, xs, ys, winners, smoothing=1.0, clusters=["p", "p"], solver=solver)
 
     with pytest.raises(evalica.LengthMismatchError):
-        evalica.bradley_terry_covariance(xs, ys, winners, smoothing=1.0, clusters=["p"], solver=solver)
+        evalica.covariance(evalica.bradley_terry, xs, ys, winners, smoothing=1.0, clusters=["p"], solver=solver)
 
 
 def _outcome(function: Callable[..., Any], arguments: tuple[Any, ...]) -> Any:  # noqa: ANN401
@@ -664,6 +729,11 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         partial(evalica.elo, *X2, win_weight=-1.0),
         ValueError,
         "win_weight must be finite and non-negative",
+    ),
+    "covariance of another method": (
+        partial(evalica.covariance, _method("counting"), *X2),
+        ValueError,
+        "covariance needs bradley_terry or newman, not counting; use bootstrap",
     ),
     "zero score": (partial(evalica.pairwise_scores, np.array([1.0, 0.0])), ValueError, "finite and positive"),
     "negative ratio": (

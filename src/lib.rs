@@ -85,6 +85,8 @@ pub mod bradley_terry;
 pub mod checks;
 /// Implements counting-based rating methods.
 pub mod counting;
+/// Estimates the covariance of the scores of Bradley–Terry and Newman.
+pub mod covariance;
 /// Implements the Elo rating system.
 pub mod elo;
 /// Defines the errors of every binding.

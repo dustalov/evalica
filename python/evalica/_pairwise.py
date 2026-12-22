@@ -4,6 +4,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import numpy.typing as npt
+from scipy.special import expit
 
 from . import LengthMismatchError, ScoreRangeError, WeightError, Winner
 
@@ -401,3 +402,75 @@ def pagerank(
     scores /= scores.sum()
 
     return scores, iterations, converged
+
+
+def covariance(
+    xs: npt.NDArray[np.int64],
+    ys: npt.NDArray[np.int64],
+    wins: npt.NDArray[np.float64],
+    losses: npt.NDArray[np.float64],
+    ties: npt.NDArray[np.float64],
+    groups: npt.NDArray[np.int64],
+    scores: npt.NDArray[np.float64],
+    v: float,
+    smoothing: float,
+) -> npt.NDArray[np.float64]:
+    n = len(scores)
+    codes, group = np.unique(groups, return_inverse=True)
+    n_clusters = len(codes)
+
+    if n > 0 and n_clusters < 2:  # noqa: PLR2004
+        msg = "the comparisons must come from at least two clusters"
+        raise ValueError(msg)
+
+    scale = float(np.max(wins + losses + ties, initial=0.0)) or 1.0
+    wins, losses, ties = wins / scale, losses / scale, ties / scale
+    total = wins + losses + ties
+
+    # Davidson (1970): a tie has the odds 2v against the geometric mean of the scores; without ties,
+    # this is the model of Bradley and Terry (1952).
+    difference = np.log(scores[xs]) - np.log(scores[ys])
+    win_share = expit(difference)
+    tie_share = (
+        expit(np.log(2) + np.log(v) - np.logaddexp(difference / 2, -difference / 2)) if v > 0 else np.zeros_like(total)
+    )
+    share = (1 - tie_share) * win_share + tie_share / 2
+    tie_curvature = total * tie_share * (1 - tie_share)
+
+    residual = wins + ties / 2 - total * share
+    curvature = total * (1 - tie_share) * win_share * (1 - win_share) + tie_curvature * (win_share - 0.5) ** 2
+
+    information = np.zeros((n, n))
+    np.add.at(information, (xs, xs), curvature)
+    np.add.at(information, (ys, ys), curvature)
+    np.add.at(information, (xs, ys), -curvature)
+    np.add.at(information, (ys, xs), -curvature)
+
+    contributions = np.zeros((n_clusters, n))
+    np.add.at(contributions, (group, xs), residual)
+    np.add.at(contributions, (group, ys), -residual)
+
+    tie_information = tie_curvature.sum()
+
+    if tie_information > 0:
+        # Boyd and Vandenberghe (2004), Appendix A.5.5: the Schur complement eliminates log v.
+        cross = np.zeros(n)
+        np.add.at(cross, xs, tie_curvature * (0.5 - win_share))
+        np.add.at(cross, ys, -tie_curvature * (0.5 - win_share))
+        slope = cross / tie_information
+
+        information -= np.outer(cross, slope)
+        contributions -= np.outer(np.bincount(group, ties - total * tie_share, n_clusters), slope)
+
+    if smoothing > 0:
+        information[np.diag_indices_from(information)] += smoothing / scale * scores / scores.mean()
+        bread = np.linalg.inv(information)
+    else:
+        mean = np.full_like(information, 1 / max(n, 1))
+        bread = np.linalg.inv(information + mean) - mean  # Gutman & Xiao (2004), doi:10.2298/BMAT0429015G
+
+    meat = n_clusters / max(n_clusters - 1, 1) * contributions.T @ contributions
+    centre = np.eye(n) - 1 / max(n, 1)
+    cov: npt.NDArray[np.float64] = centre @ bread @ meat @ bread @ centre
+
+    return (cov + cov.T) / 2
