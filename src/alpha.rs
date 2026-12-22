@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// Takes a slice of unique values and returns a distance matrix.
 pub type DistanceFunc = fn(&[f64]) -> Array2<f64>;
 const MIN_RATERS: usize = 2;
-/// A standard error this small is a rounding error: the influence of a unit on alpha is relative to alpha itself.
+/// A standard error this small, relative to 1 - alpha, is a rounding error.
 const EQUAL_INFLUENCE: f64 = 1e-12;
 
 /// Distance metric type for Krippendorff's alpha.
@@ -544,7 +544,7 @@ pub fn pairable_units(matrix_indices: &ArrayView2<i64>) -> Vec<usize> {
 /// # Errors
 ///
 /// Returns an error when there are no resamples, fewer than two units or groups have two ratings, the counts
-/// or the groups do not match, the ratings do not vary, the raters never disagree, or the input is invalid as in
+/// or the groups do not match, the ratings do not vary, or the input is invalid as in
 /// [`alpha_from_factorized`].
 pub fn alpha_bootstrap_from_factorized(
     matrix_indices: &ArrayView2<i64>,
@@ -572,10 +572,6 @@ pub fn alpha_bootstrap_from_factorized(
             "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
                 .to_owned(),
         ));
-    }
-
-    if observed <= 0.0 {
-        return Err(Error::IntervalUndefined("the raters never disagree"));
     }
 
     if counts.nrows() == 0 {
@@ -616,6 +612,7 @@ pub fn alpha_bootstrap_from_factorized(
 /// The standard error is the linearisation of Gwet (2015), with Krippendorff's expected disagreement throughout,
 /// the movement of the ordinal ranks, and the changes summed within the clusters. The interval is symmetric for
 /// Fisher's z and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
+/// It has no width when the raters never disagree or every unit changes alpha equally; see [`has_no_width`].
 ///
 /// # Arguments
 ///
@@ -627,8 +624,7 @@ pub fn alpha_bootstrap_from_factorized(
 ///
 /// # Errors
 ///
-/// Returns [`Error::IntervalUndefined`] when the raters never disagree, every unit changes alpha equally, or
-/// alpha is not above -1, and an error when the confidence level is outside (0, 1), the clusters do not match
+/// Returns an error when alpha is not above -1, the confidence level is outside (0, 1), the clusters do not match
 /// the units, fewer than two units or clusters have two ratings, or the input is invalid as in
 /// [`alpha_from_factorized`].
 #[allow(clippy::suboptimal_flops)]
@@ -664,14 +660,26 @@ pub fn alpha_confidence_interval_from_factorized(
         ));
     }
 
-    if observed <= 0.0 {
-        return Err(Error::IntervalUndefined("the raters never disagree"));
-    }
-
     let ratio = observed / expected;
 
     if ratio.is_nan() || ratio >= 2.0 {
-        return Err(Error::IntervalUndefined("alpha must be above -1"));
+        return Err(Error::Value(
+            "alpha has no confidence interval: alpha must be above -1".to_owned(),
+        ));
+    }
+
+    let without_width = AlphaConfidenceInterval {
+        alpha,
+        observed,
+        expected,
+        stderr: 0.0,
+        low: alpha,
+        high: alpha,
+        n_clusters,
+    };
+
+    if ratio <= 0.0 {
+        return Ok(without_width);
     }
 
     // Cameron and Miller (2015), Section II: sum within the clusters, with the correction C / (C - 1).
@@ -686,9 +694,7 @@ pub fn alpha_confidence_interval_from_factorized(
     let spread = (n_clusters as f64 / (n_clusters - 1) as f64 * squares).sqrt();
 
     if spread <= EQUAL_INFLUENCE {
-        return Err(Error::IntervalUndefined(
-            "every unit or cluster changes alpha equally",
-        ));
+        return Ok(without_width);
     }
 
     // Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
@@ -705,6 +711,12 @@ pub fn alpha_confidence_interval_from_factorized(
         high: (z + margin).tanh(),
         n_clusters,
     })
+}
+
+/// Whether an interval of alpha has no width, which does not mean that alpha is certain.
+#[must_use]
+pub fn has_no_width(alpha: f64, stderr: f64) -> bool {
+    stderr <= EQUAL_INFLUENCE * (1.0 - alpha)
 }
 
 /// The equal-tailed percentile interval of a bootstrap distribution and its standard error, without its undefined draws.
@@ -964,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn test_alpha_confidence_interval_undefined() {
+    fn test_alpha_confidence_interval_without_width() {
         let run = |codes: Array2<i64>, distance: Distance| {
             let clusters: Vec<usize> = (0..codes.nrows()).collect();
             let values = [1.0, 2.0, 3.0, 4.0];
@@ -975,22 +987,23 @@ mod tests {
                 &clusters,
                 0.95,
             )
-            .unwrap_err()
         };
 
-        assert_eq!(
-            run(array![[0, 0], [1, 1]], Distance::Nominal),
-            Error::IntervalUndefined("the raters never disagree")
-        );
-        assert_eq!(
-            run(array![[0, 1], [1, 0]], Distance::Nominal),
-            Error::IntervalUndefined("every unit or cluster changes alpha equally")
-        );
+        for codes in [array![[0, 0], [1, 1]], array![[0, 1], [1, 0]]] {
+            let result = run(codes, Distance::Nominal).unwrap();
+            assert!(has_no_width(result.alpha, result.stderr));
+            assert_eq!(
+                (result.stderr, result.low, result.high),
+                (0.0, result.alpha, result.alpha)
+            );
+        }
 
         let pairs = Array2::from_shape_fn((4, 4), |(i, j)| f64::from(u8::from(i ^ j == 1)));
         assert_eq!(
             run(array![[0, 1], [2, 3]], Distance::CustomMatrix(pairs)),
-            Error::IntervalUndefined("alpha must be above -1")
+            Err(Error::Value(
+                "alpha has no confidence interval: alpha must be above -1".to_owned()
+            ))
         );
     }
 

@@ -106,20 +106,6 @@ class NoVariationError(ValueError):
         super().__init__("alpha is undefined because the expected disagreement is zero: the ratings do not vary")
 
 
-class IntervalUndefinedError(ValueError):
-    """Raised when Krippendorff's alpha exists, but the ratings cannot tell how uncertain it is."""
-
-    def __init__(self, reason: str) -> None:
-        """
-        Create and return a new object.
-
-        Args:
-            reason: Why the interval does not exist.
-
-        """
-        super().__init__(f"alpha has no confidence interval: {reason}")
-
-
 class UnknownDistanceError(ValueError):
     """Raised when an unknown distance metric is specified."""
 
@@ -337,7 +323,7 @@ else:
 
 
 from ._alpha import (  # noqa: E402
-    NO_DISAGREEMENT,
+    EQUAL_INFLUENCE,
     _alpha_bootstrap_naive,
     _alpha_confidence_interval_naive,
     _alpha_naive,
@@ -2179,7 +2165,8 @@ def alpha_confidence_interval(
     are summed within them. The interval is symmetric for Fisher's z = atanh(alpha) and not for alpha, so it stays
     between -1 and 1, and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
     The units, or the clusters, are taken as independent, and fewer than 30 of them raise a warning.
-    IntervalUndefinedError is raised when the ratings cannot tell the uncertainty, for example without disagreement.
+    When the raters never disagree, or every unit changes alpha equally, the interval has no width, and a warning says
+    that it does not mean certainty. Alpha at -1 or below, possible only with a custom distance, has no interval.
 
     Quote:
         Gwet, K.L.: On Krippendorff's Alpha Coefficient (2015).
@@ -2219,6 +2206,8 @@ def alpha_confidence_interval(
 
     _alpha, observed, expected, stderr, low, high = result
 
+    _warn_if_no_width(_alpha, stderr)
+
     if clusters is None:
         _warn_if_few_units(len(codes))
     else:
@@ -2240,6 +2229,16 @@ def _check_confidence_level(confidence_level: float) -> None:
     if not 0.0 < confidence_level < 1.0:
         msg = "confidence_level must be between 0 and 1"
         raise ValueError(msg)
+
+
+def _warn_if_no_width(alpha: float, stderr: float) -> None:
+    if stderr <= EQUAL_INFLUENCE * (1.0 - alpha):
+        warnings.warn(
+            "the interval has no width, which does not mean that alpha is certain: "
+            "the raters never disagree, or every unit changes alpha equally",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def _warn_if_few_units(n_units: int) -> None:
@@ -2272,8 +2271,9 @@ def alpha_bootstrap(
     A resample whose ratings do not vary has no alpha: it is NaN in the distribution and left out of the interval,
     and a warning counts such resamples. When units are related, their clusters are drawn whole instead.
     Fewer than 30 units with two or more ratings, or clusters of them, raise a warning.
-    Without disagreement, every resample has alpha 1, which would make up an interval without uncertainty,
-    so IntervalUndefinedError is raised. alpha_confidence_interval gives an interval without resampling.
+    When the raters never disagree, or every unit changes alpha equally, all the resamples have the same alpha,
+    so the interval has no width, and a warning says that it does not mean certainty.
+    alpha_confidence_interval gives an interval without resampling.
 
     Quote:
         Zapf, A., Castell, S., Morawietz, L., Karch, A.: Measuring inter-rater reliability for nominal data –
@@ -2312,9 +2312,6 @@ def alpha_bootstrap(
         msg = "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
         raise ValueError(msg)
 
-    if point.observed <= 0.0:
-        raise IntervalUndefinedError(NO_DISAGREEMENT)
-
     rng = np.random.default_rng(random_state)
     step = max(1, CHUNK // len(codes))
     chunks = []
@@ -2350,6 +2347,9 @@ def alpha_bootstrap(
             stacklevel=2,
         )
 
+    stderr = float(defined.std(ddof=1)) if len(defined) > 1 else 0.0
+    _warn_if_no_width(point.alpha, stderr)
+
     if clusters is None:
         _warn_if_few_units(n_groups)
     else:
@@ -2362,7 +2362,7 @@ def alpha_bootstrap(
         alpha=point.alpha,
         observed=point.observed,
         expected=point.expected,
-        stderr=float(defined.std(ddof=1)) if len(defined) > 1 else 0.0,
+        stderr=stderr,
         low=float(low),
         high=float(high),
         distribution=pd.Series(distribution, name="alpha"),
@@ -2390,7 +2390,6 @@ __all__ = [
     "EigenResult",
     "EloResult",
     "InsufficientRatingsError",
-    "IntervalUndefinedError",
     "JudgeCheck",
     "Leaderboard",
     "LengthMismatchError",

@@ -16,7 +16,13 @@ from hypothesis import assume, given, settings
 
 import evalica
 from conftest import rating_dataframes
-from evalica import AlphaBootstrapResult, AlphaResult, DistanceName, SolverName
+from evalica import (
+    AlphaBootstrapResult,
+    AlphaConfidenceIntervalResult,
+    AlphaResult,
+    DistanceName,
+    SolverName,
+)
 from evalica.__main__ import read_alpha_csv
 from evalica._alpha import _coincidence_matrix, _compute_expected_matrix
 
@@ -860,11 +866,9 @@ def test_alpha_bootstrap_chunks_change_nothing(codings: pd.DataFrame, solver: So
 
 def _has_interval(codes: pd.DataFrame, clusters: Collection[int], distance: DistanceName = "nominal") -> bool:
     try:
-        evalica.alpha_confidence_interval(codes, distance, clusters=clusters, solver="naive")
+        return evalica.alpha_confidence_interval(codes, distance, clusters=clusters, solver="naive").stderr > 0
     except ValueError:
         return False
-
-    return True
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -1005,6 +1009,38 @@ def test_alpha_confidence_interval_own_clusters_change_nothing(
 
     result = evalica.alpha_confidence_interval(codes, solver=solver)
     assert evalica.alpha_confidence_interval(codes, solver=solver, clusters=range(codes.shape[1])) == result
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize(
+    "function", [evalica.alpha_confidence_interval, partial(evalica.alpha_bootstrap, n_resamples=20)]
+)
+@pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
+@given(codes=coded_ratings(), agree=st.booleans())
+def test_alpha_warns_about_intervals_without_width(
+    codes: pd.DataFrame,
+    agree: bool,  # noqa: FBT001
+    distance: DistanceName,
+    function: Callable[..., AlphaConfidenceIntervalResult | AlphaBootstrapResult],
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    if agree:
+        row = codes.iloc[0].fillna(0)
+        assume((row != row[0]).any())
+        data = pd.DataFrame([row, row, row])
+    else:
+        data = pd.DataFrame([[0, 3], [3, 0]] * codes.shape[0])
+
+    with pytest.warns(UserWarning, match="the interval has no width, which does not mean that alpha is certain"):
+        result = function(data, distance, solver=solver)
+
+    point = evalica.alpha(data, distance, solver).alpha
+    np.testing.assert_allclose([result.alpha, result.low, result.high], point, rtol=1e-12)
+    assert result.stderr == pytest.approx(0, abs=1e-12)
+    assert not agree or (result.low, result.high) == (1.0, 1.0)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])

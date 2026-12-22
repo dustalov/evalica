@@ -791,29 +791,14 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         evalica.LengthMismatchError,
         "clusters must have one entry per unit",
     ),
-    "agreement to resample": (
-        partial(evalica.alpha_bootstrap, pd.DataFrame([[1.0, 2.0], [1.0, 2.0]])),
-        evalica.IntervalUndefinedError,
-        "alpha has no confidence interval: the raters never disagree",
-    ),
-    "interval without disagreement": (
-        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 2.0], [1.0, 2.0]])),
-        evalica.IntervalUndefinedError,
-        "alpha has no confidence interval: the raters never disagree",
-    ),
-    "interval of equal units": (
-        partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 2.0], [2.0, 1.0]])),
-        evalica.IntervalUndefinedError,
-        "every unit or cluster changes alpha equally",
-    ),
     "interval of a low alpha": (
         partial(
             evalica.alpha_confidence_interval,
             pd.DataFrame([[1.0, 3.0], [2.0, 4.0]]),
             distance=lambda left, right: float({left, right} in ({1.0, 2.0}, {3.0, 4.0})),
         ),
-        evalica.IntervalUndefinedError,
-        "alpha must be above -1",
+        ValueError,
+        "alpha has no confidence interval: alpha must be above -1",
     ),
     "interval without variation": (
         partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [1.0, 1.0]])),

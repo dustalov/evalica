@@ -30,6 +30,8 @@ FEW_CLUSTERS = 30
 # Efron and Tibshirani (1993, p. 52): a standard error very seldom needs more than 200 draws.
 FEW_DRAWS = 200
 CHUNK = 1 << 22
+# A standard error this small, relative to the score, is a rounding error.
+ROUNDING = 1e-12
 
 
 @dataclass(frozen=True)
@@ -432,6 +434,9 @@ def leaderboard(
     subset must be a random sample of the items: labelling only the hard or disputed items breaks
     the guarantee, and no code can check this.
 
+    The interval of a model whose scores do not vary, such as when it solves every item, has no width,
+    and a warning says that it does not mean certainty.
+
     Args:
         scores: The long table of scores.
         human: The long table of human scores on a subset of the items, with the columns model, item, and score.
@@ -481,6 +486,15 @@ def leaderboard(
     np.add.at(sums.T, clusters, influence.T)
     correction = np.sqrt(per_model / (per_model - 1))
     covariance = correction[:, np.newaxis] * (sums @ sums.T) * correction
+    constant = np.sqrt(np.diag(covariance)) <= ROUNDING * np.abs(point)
+
+    if constant.any():
+        warnings.warn(
+            f"the intervals of {models[constant].tolist()} have no width, which does not mean that their scores "
+            "are certain: the scores do not vary",
+            UserWarning,
+            stacklevel=2,
+        )
 
     board = rank_intervals(
         pd.Series(point, index=models, name="score"),

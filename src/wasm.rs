@@ -649,8 +649,7 @@ pub fn alpha_wasm(
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
-/// the ratings do not vary, fewer than two units or clusters have two or more ratings, or the ratings
-/// cannot tell the uncertainty.
+/// the ratings do not vary, or fewer than two units or clusters have two or more ratings.
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn alpha_confidence_interval_wasm(
     codes: &[i64],
@@ -669,6 +668,8 @@ pub fn alpha_confidence_interval_wasm(
         &clusters.unwrap_or_else(|| (0..n_units).collect()),
         confidence_level.unwrap_or(CONFIDENCE_LEVEL),
     )?;
+
+    warn_if_no_width(result.alpha, result.stderr);
 
     if clustered {
         warn_if_few_clusters(result.n_clusters);
@@ -695,7 +696,7 @@ pub fn alpha_confidence_interval_wasm(
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
-/// the ratings do not vary, the raters never disagree, or fewer than two units or clusters have two or more ratings.
+/// the ratings do not vary, or fewer than two units or clusters have two or more ratings.
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn alpha_bootstrap_wasm(
     codes: &[i64],
@@ -741,6 +742,8 @@ pub fn alpha_bootstrap_wasm(
             "{undefined} of {n_resamples} resamples have no alpha and are left out, which can narrow the interval"
         ));
     }
+
+    warn_if_no_width(result.alpha, interval.stderr);
 
     if clustered {
         warn_if_few_clusters(n_groups);
@@ -933,6 +936,15 @@ pub fn next_pairs_wasm(
     )?;
 
     Ok(Pairs { xs, ys })
+}
+
+fn warn_if_no_width(alpha: f64, stderr: f64) {
+    if alpha::has_no_width(alpha, stderr) {
+        warn(
+            "the interval has no width, which does not mean that alpha is certain: \
+             the raters never disagree, or every unit changes alpha equally",
+        );
+    }
 }
 
 fn warn_if_few_units(n_units: usize) {
@@ -1866,14 +1878,6 @@ mod tests {
             alpha_confidence_interval_wasm(codes, &[1.0, 2.0], 2, 2, None, clusters, None)
                 .unwrap_err()
         };
-        assert_eq!(
-            interval(&[0, 0, 1, 1], None),
-            Error::IntervalUndefined("the raters never disagree")
-        );
-        assert_eq!(
-            interval(&[0, 1, 1, 0], None),
-            Error::IntervalUndefined("every unit or cluster changes alpha equally")
-        );
         assert_eq!(
             interval(&[0, 1, 1, 1], Some(vec![0, 0])),
             value(

@@ -12,7 +12,6 @@ from scipy.special import stdtrit
 from . import (
     DistanceName,
     InsufficientRatingsError,
-    IntervalUndefinedError,
     NoVariationError,
     UnknownDistanceError,
 )
@@ -25,11 +24,7 @@ if TYPE_CHECKING:
 MIN_RATERS = 2
 
 EQUAL_INFLUENCE = 1e-12
-"""A standard error this small is a rounding error: the influence of a unit on alpha is relative to alpha itself."""
-
-NO_DISAGREEMENT = "the raters never disagree"
-ALPHA_TOO_LOW = "alpha must be above -1"
-EQUAL_UNITS = "every unit or cluster changes alpha equally"
+"""A standard error this small, relative to 1 - alpha, is a rounding error."""
 
 DistanceMatrix: TypeAlias = "npt.NDArray[np.float64]"
 
@@ -424,13 +419,14 @@ def _alpha_confidence_interval_naive(
         msg = "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
         raise ValueError(msg)
 
-    if observed <= 0.0:
-        raise IntervalUndefinedError(NO_DISAGREEMENT)
-
     ratio = observed / expected
 
     if not ratio < 2.0:  # noqa: PLR2004
-        raise IntervalUndefinedError(ALPHA_TOO_LOW)
+        msg = "alpha has no confidence interval: alpha must be above -1"
+        raise ValueError(msg)
+
+    if ratio <= 0.0:
+        return alpha, observed, expected, 0.0, alpha, alpha
 
     # Cameron and Miller (2015), Section II: sum within the clusters, with the correction C / (C - 1).
     influence = np.bincount(clusters, _alpha_influence(matrix_indices, unique_values, distance))
@@ -438,7 +434,7 @@ def _alpha_confidence_interval_naive(
     spread = float(np.sqrt(n_clusters / (n_clusters - 1) * np.sum(deviations**2)))
 
     if spread <= EQUAL_INFLUENCE:
-        raise IntervalUndefinedError(EQUAL_UNITS)
+        return alpha, observed, expected, 0.0, alpha, alpha
 
     # Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
     # Hughes (2022): Student's t with one degree of freedom less than there are units.

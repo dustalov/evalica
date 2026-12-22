@@ -24,7 +24,6 @@ use crate::utils::{matrices, pairwise_scores};
 
 import_exception!(evalica, LengthMismatchError);
 import_exception!(evalica, InsufficientRatingsError);
-import_exception!(evalica, IntervalUndefinedError);
 import_exception!(evalica, NoVariationError);
 import_exception!(evalica, UnknownDistanceError);
 import_exception!(evalica, UnknownWinnerError);
@@ -71,7 +70,6 @@ impl From<Error> for PyErr {
             Error::UnknownDistance(distance) => UnknownDistanceError::new_err(distance),
             Error::InsufficientRatings => InsufficientRatingsError::new_err(()),
             Error::NoVariation => NoVariationError::new_err(()),
-            Error::IntervalUndefined(reason) => IntervalUndefinedError::new_err(reason),
             Error::InvalidWeight | Error::WeightOverflow => WeightError::new_err(message),
             Error::ScoreRange => ScoreRangeError::new_err(message),
             Error::TiesWithoutWins => ScoresUndefinedError::new_err(message),
