@@ -296,7 +296,13 @@ from ._alpha import (  # noqa: E402
     _custom_distance,
 )
 from ._judge import JudgeCheck, judge_check  # noqa: E402
-from ._leaderboard import Leaderboard, leaderboard, next_pairs, rank_intervals  # noqa: E402
+from ._leaderboard import (  # noqa: E402
+    Leaderboard,
+    leaderboard,
+    next_pairs,
+    rank_intervals,
+    warn_if_few_clusters,
+)
 from ._pairwise import average_win_rate as average_win_rate_naive  # noqa: E402
 from ._pairwise import bradley_terry as bradley_terry_naive  # noqa: E402
 from ._pairwise import compared as compared_naive  # noqa: E402
@@ -940,6 +946,18 @@ def bradley_terry(
     )
 
 
+def _outcomes(
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
+    win_weight: float,
+    tie_weight: float,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Return the weighted wins and losses of the first element of every comparison."""
+    wins = np.select([winners == Winner.Draw, winners == Winner.X], [tie_weight, win_weight], 0.0)
+    losses = np.select([winners == Winner.Draw, winners == Winner.Y], [tie_weight, win_weight], 0.0)
+    return weights * wins, weights * losses
+
+
 def bradley_terry_covariance(
     xs: Collection[T],
     ys: Collection[T],
@@ -978,7 +996,7 @@ def bradley_terry_covariance(
         index: The index.
         weights: The example weights.
         clusters: The cluster of every comparison, such as its prompt or its user; without it,
-            every comparison is its own cluster.
+            every comparison is its own cluster. Fewer than 30 clusters raise a warning.
         win_weight: The win weight.
         tie_weight: The tie weight.
         smoothing: The pseudo-count of wins and comparisons added to every element.
@@ -997,6 +1015,8 @@ def bradley_terry_covariance(
 
     xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
     groups = _clusters(clusters, len(xs_indexed))
+    wins, losses = _outcomes(winners_array, weights_array, win_weight, tie_weight)
+    keep = (xs_indexed != ys_indexed) & ((wins > 0) | (losses > 0))
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
@@ -1017,6 +1037,8 @@ def bradley_terry_covariance(
         )
         _warn_unless_converged(bradley_terry.__name__, limit, converged=converged)
         labels = index[np.asarray(present, dtype=bool)]
+
+        warn_if_few_clusters(groups[keep], clustered=clusters is not None)
         return pd.DataFrame(cov, index=labels, columns=labels)
 
     result = bradley_terry(
@@ -1037,11 +1059,6 @@ def bradley_terry_covariance(
     position = labels.get_indexer(index)
     log_scores = np.log(result.scores.reindex(labels).to_numpy())
 
-    wins = np.select([winners_array == Winner.Draw, winners_array == Winner.X], [tie_weight, win_weight], 0.0)
-    losses = np.select([winners_array == Winner.Draw, winners_array == Winner.Y], [tie_weight, win_weight], 0.0)
-    wins, losses = weights_array * wins, weights_array * losses
-    keep = (xs_indexed != ys_indexed) & (wins + losses > 0)
-
     x, y, group = position[xs_indexed[keep]], position[ys_indexed[keep]], groups[keep]
     scale = float((wins + losses)[keep].max(initial=0.0)) or 1.0
     wins, losses = wins[keep] / scale, losses[keep] / scale
@@ -1051,6 +1068,8 @@ def bradley_terry_covariance(
     if len(labels) > 0 and n_clusters < 2:  # noqa: PLR2004
         msg = "the comparisons must come from at least two clusters"
         raise ValueError(msg)
+
+    warn_if_few_clusters(group, clustered=clusters is not None)
 
     share = expit(log_scores[x] - log_scores[y])
     residual = wins - (wins + losses) * share
@@ -1705,6 +1724,7 @@ def bootstrap(
         tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
         solver: The solver.
         clusters: The cluster of every comparison, such as its prompt or user; clusters are resampled whole.
+            Fewer than 30 clusters raise a warning.
         n_resamples: The number of resamples.
         confidence_level: The confidence level.
         bootstrap_method: The interval: percentile, basic, or BCa (only without clusters).
@@ -1787,6 +1807,8 @@ def bootstrap(
     resamples = rng.multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=n_resamples)
     draws = draws_of(resamples.astype(np.float64))
     undefined = int(np.isnan(draws).all(axis=1).sum()) if len(labels) else 0
+
+    warn_if_few_clusters(groups, clustered=clusters is not None)
 
     if undefined:
         warnings.warn(

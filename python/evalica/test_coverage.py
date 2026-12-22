@@ -1,0 +1,117 @@
+from __future__ import annotations
+
+import warnings
+from typing import TYPE_CHECKING
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.special import expit
+
+import evalica
+from evalica import Winner
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    import numpy.typing as npt
+
+LEVEL = 0.95
+
+
+def _covers(study: Callable[[np.random.Generator], bool], runs: int) -> None:
+    """Check that the share of the runs that hold is not below the confidence level by more than chance explains."""
+    hits = 0
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+
+        for seed in range(runs):
+            hits += study(np.random.default_rng(seed))
+
+    assert hits / runs >= LEVEL - 0.01 - 3 * np.sqrt(LEVEL * (1 - LEVEL) / runs)
+
+
+def _contains(board: evalica.Leaderboard, truth: npt.NDArray[np.float64]) -> bool:
+    """Check that the rank intervals contain the true ranks of all the elements, however their ties are broken."""
+    actual = pd.Series(truth).reindex(board.scores.index).to_numpy()
+    best = 1 + (actual[:, np.newaxis] < actual).sum(axis=1)
+    worst = (actual[:, np.newaxis] <= actual).sum(axis=1)
+    return bool((board.rank_low <= best).all() and (worst <= board.rank_high).all())
+
+
+def _votes(
+    rng: np.random.Generator,
+    strengths: npt.NDArray[np.float64],
+    n: int,
+) -> tuple[list[int], list[int], list[Winner]]:
+    xs = rng.integers(0, len(strengths), n)
+    ys = (xs + rng.integers(1, len(strengths), n)) % len(strengths)
+    wins = rng.random(n) < expit(strengths[xs] - strengths[ys])
+    return xs.tolist(), ys.tolist(), np.where(wins, Winner.X, Winner.Y).tolist()
+
+
+@pytest.mark.parametrize("strengths", [np.zeros(5), np.linspace(-0.5, 0.5, 5)])
+def test_bradley_terry_covariance_coverage(strengths: npt.NDArray[np.float64]) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        votes = _votes(rng, strengths, 600)
+        scores = evalica.bradley_terry(*votes).scores.map(np.log)
+        cov = evalica.bradley_terry_covariance(*votes)
+        return _contains(evalica.rank_intervals(scores, cov=cov, n_simulations=1000, random_state=rng), strengths)
+
+    _covers(study, 200)
+
+
+def test_bradley_terry_covariance_coverage_in_clusters() -> None:
+    def study(rng: np.random.Generator) -> bool:
+        users = np.repeat(np.arange(60), 10)
+        tastes = rng.normal(0, 1, (60, 4))
+        xs = rng.integers(0, 4, 600)
+        ys = (xs + rng.integers(1, 4, 600)) % 4
+        wins = rng.random(600) < expit(tastes[users, xs] - tastes[users, ys])
+        votes = xs.tolist(), ys.tolist(), np.where(wins, Winner.X, Winner.Y).tolist()
+        scores = evalica.bradley_terry(*votes).scores.map(np.log)
+        cov = evalica.bradley_terry_covariance(*votes, clusters=users.tolist())
+        board = evalica.rank_intervals(scores, cov=cov, n_simulations=1000, random_state=rng)
+        return _contains(board, np.zeros(4))
+
+    _covers(study, 200)
+
+
+def test_bootstrap_coverage() -> None:
+    def study(rng: np.random.Generator) -> bool:
+        votes = _votes(rng, np.zeros(4), 300)
+        result = evalica.bootstrap(evalica.average_win_rate, *votes, n_resamples=300, random_state=rng)
+        inside = bool(result.low[0] <= 0.5 <= result.high[0])
+        return inside and _contains(
+            evalica.rank_intervals(result.result.scores, draws=result.distribution), np.zeros(4)
+        )
+
+    # The score interval and the rank intervals must both hold, so their errors add up.
+    hits = sum(study(np.random.default_rng(seed)) for seed in range(100))
+    assert hits / 100 >= 2 * LEVEL - 1 - 0.01 - 3 * np.sqrt(0.1 * 0.9 / 100)
+
+
+@pytest.mark.parametrize("clustered", [False, True])
+def test_leaderboard_coverage(*, clustered: bool) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        difficulty = np.repeat(rng.random(80), 5) if clustered else rng.random(400)
+        scores = pd.DataFrame((rng.random((400, 5)) < difficulty[:, np.newaxis]).astype(float))
+        table = scores.rename_axis("item").reset_index().melt("item", var_name="model", value_name="score")
+
+        if clustered:
+            table["cluster"] = table["item"] // 5
+
+        board = evalica.leaderboard(table, n_simulations=1000, random_state=rng)
+        return _contains(board, np.zeros(5))
+
+    _covers(study, 150)
+
+
+def test_rank_intervals_coverage_from_few_draws() -> None:
+    def study(rng: np.random.Generator) -> bool:
+        scores = rng.normal(size=5)
+        board = evalica.rank_intervals(pd.Series(scores), draws=scores + rng.normal(size=(200, 5)))
+        return _contains(board, np.zeros(5))
+
+    _covers(study, 400)

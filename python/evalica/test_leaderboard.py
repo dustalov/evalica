@@ -122,6 +122,20 @@ def test_draws_with_missing() -> None:
     assert board.basis == "draws"
 
 
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_draws_without_shared_rows(solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    draws = np.random.default_rng(0).normal([1.0, 0.0], 0.01, size=(400, 2))
+    draws[:200, 0], draws[200:, 1] = np.nan, np.nan
+    board = evalica.rank_intervals(pd.Series({"a": 1.0, "b": 0.0}), draws=draws, solver=solver)
+
+    # No draw has both elements, so nothing says how much their difference varies.
+    assert not board.better.to_numpy().any()
+    assert board.rank_low.to_dict() == {"a": 1, "b": 1}
+
+
 @st.composite
 def draw_sets(draw: st.DrawFn) -> tuple[pd.Series[float], npt.NDArray[np.float64]]:
     n = draw(st.integers(1, 5))
@@ -446,14 +460,54 @@ def _judged(
     )
 
 
-def test_useless_judge_falls_back_to_humans() -> None:
+@pytest.mark.parametrize("cluster_size", [None, 4])
+def test_useless_judge_falls_back_to_humans(cluster_size: int | None) -> None:
     judge, human, _, _ = _judged(3, accuracy=0.5)
     constant = judge.assign(score=1.0)
 
-    board = evalica.leaderboard(constant, human=human, random_state=0)
-    means = human.groupby("model")["score"].mean()
+    if cluster_size is not None:
+        constant["cluster"] = constant["item"] // cluster_size
+        human["cluster"] = human["item"] // cluster_size
 
-    np.testing.assert_allclose(board.scores.sort_index(), means.sort_index(), rtol=1e-12)
+    board = evalica.leaderboard(constant, human=human, random_state=0).to_frame()
+    alone = evalica.leaderboard(human, random_state=0).to_frame()
+
+    pd.testing.assert_frame_equal(board[["score", "low", "high"]], alone[["score", "low", "high"]])
+
+
+def test_corrected_warns_on_few_human_scores() -> None:
+    judge, human, _, _ = _judged(3)
+    few = human[human["item"].isin(human["item"].unique()[:12])]
+
+    with pytest.warns(
+        UserWarning, match=r"only 12 items with human scores for \['m0', 'm1', 'm2'\]; with fewer than 300"
+    ):
+        evalica.leaderboard(judge, human=few, random_state=0)
+
+
+def test_corrected_needs_two_human_clusters() -> None:
+    judge, _, _, _ = _judged(5, models=1)
+    judge = judge.assign(cluster=judge["item"] // 100)
+    human = pd.DataFrame({"model": "m0", "item": [0, 1, 2], "score": [1.0, 0.0, 1.0]})
+
+    with pytest.raises(ValueError, match=r"every model needs human scores in at least two clusters: \['m0'\]"):
+        evalica.leaderboard(judge, human=human)
+
+
+@pytest.mark.parametrize(("level", "threshold"), [(0.8, 200), (0.95, 200), (0.99, 1000)])
+def test_few_draws_warn(level: float, threshold: int) -> None:
+    rng = np.random.default_rng(0)
+    scores = pd.Series({"a": 1.0, "b": 0.0})
+    draws = rng.normal(scores.to_numpy(), 0.1, size=(threshold, 2))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        evalica.rank_intervals(scores, draws=draws, confidence_level=level)
+
+    draws[0, 1] = np.nan
+
+    with pytest.warns(UserWarning, match=rf"only {threshold - 1} draws for \['b'\]; with fewer than {threshold}"):
+        evalica.rank_intervals(scores, draws=draws, confidence_level=level)
 
 
 def test_perfect_judge_matches_judge_alone() -> None:

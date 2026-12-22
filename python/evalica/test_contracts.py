@@ -368,6 +368,26 @@ def test_covariance_solver_parity(data: Games, smoothing: float, seed: int) -> N
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
+def test_few_clusters_warn(solver: SolverName) -> None:
+    _skip_unavailable(solver)
+
+    xs, ys, winners = ["a", "b", "a"] * 30, ["b", "a", "a"] * 30, [Winner.X] * 90
+    calls: list[Callable[..., object]] = [
+        partial(evalica.bradley_terry_covariance, xs, ys, winners, solver=solver),
+        partial(evalica.bootstrap, evalica.counting, xs, ys, winners, n_resamples=20, random_state=0, solver=solver),
+    ]
+
+    for call in calls:
+        with pytest.warns(UserWarning, match="only 5 clusters; with fewer than 30"):
+            call(clusters=[i // 3 % 5 for i in range(90)])
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            call()
+            call(clusters=[i // 3 for i in range(90)])
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
 def test_covariance_needs_existing_scores_and_clusters(solver: SolverName) -> None:
     _skip_unavailable(solver)
     xs, ys, winners = ["a", "b"], ["b", "c"], [Winner.X, Winner.X]

@@ -20,8 +20,13 @@ if TYPE_CHECKING:
 
 Basis = Literal["covariance", "draws", "summaries"]
 
+# Bowyer et al. (2025), arXiv:2503.01747: no normal intervals in LLM evaluation with fewer than a few hundred items.
 FEW_ITEMS = 300
+# Cameron and Miller (2015), Section VI: with few clusters, the intervals are too narrow. They give no exact limit:
+# few means fewer than 20 to 50 clusters, and 30 lies in this range.
 FEW_CLUSTERS = 30
+# Efron and Tibshirani (1993, p. 52): a standard error very seldom needs more than 200 draws.
+FEW_DRAWS = 200
 CHUNK = 1 << 22
 
 
@@ -116,7 +121,7 @@ def rank_intervals(
         cov: The covariance matrix of the scores.
         draws: The bootstrap draws (resamples x elements), such as BootstrapResult.distribution;
             NaN is a missing draw, and a pair is compared only on the draws where both are present;
-            every element needs at least two draws.
+            every element needs at least two draws, and a warning names those with too few to be reliable.
         stderr: The standard errors of the scores, taken as independent; positive.
         confidence_level: The confidence level.
         simultaneous: Whether the ranks hold for all the elements at once (default),
@@ -179,6 +184,7 @@ def rank_intervals(
     else:
         samples = _draws(draws, scores.index)
         basis = "draws"
+        _warn_if_few_draws(samples, scores.index, confidence_level)
 
         if solver == "pyo3":
             (better, n_better, n_worse), low, high, missing = _brzo.rank_draws(
@@ -382,10 +388,12 @@ def leaderboard(
     clusters, so treat the intervals of such differences with care.
 
     When the scores come from a judge, such as an LLM, pass the human scores of a subset of the
-    items as `human` to correct the judge with PPI++ (Angelopoulos et al., 2023): the result is
-    unbiased whatever the judge, and the better the judge, the narrower the intervals; a useless
-    judge falls back to the human scores alone. The human subset must be a random sample of the
-    items: labelling only the hard or disputed items breaks the guarantee, and no code can check this.
+    items as `human` to correct the judge with PPI++ (Angelopoulos et al., 2023): the bias of any
+    judge vanishes as the human scores grow in number, and the better the judge, the narrower the
+    intervals; a useless judge falls back to the human scores alone. The clusters are then counted
+    among the items with human scores, and a warning names the models with too few of them. The human
+    subset must be a random sample of the items: labelling only the hard or disputed items breaks
+    the guarantee, and no code can check this.
 
     Args:
         scores: The long table of scores.
@@ -405,26 +413,33 @@ def leaderboard(
 
     if human is None:
         point, influence = _ratio(numerator.to_numpy(), denominator.to_numpy(), models)
+        counted = numerator
     elif "score" not in scores.columns:
         msg = "judge-corrected scores need the score column, not numerator and denominator"
         raise ValueError(msg)
     else:
         _check_human(scores, human)
-        point, influence = _corrected(numerator, _score_table(human)[0])
+        labels = _score_table(human)[0]
+        point, influence = _corrected(numerator, labels)
+        counted = labels.reindex(index=models, columns=numerator.columns)
 
+    # Angelopoulos et al. (2023), arXiv:2311.01453, Section 2.2: a judge of weight 0 gives the classical estimate
+    # from the human scores, so their clusters, not those of the judge, correct the variance.
     n_clusters = int(np.max(clusters)) + 1
     scored = np.zeros((len(point), n_clusters))
-    np.add.at(scored.T, clusters, numerator.notna().to_numpy().T)
+    np.add.at(scored.T, clusters, counted.notna().to_numpy().T)
     per_model = (scored > 0).sum(axis=1)
 
     single = models[per_model < 2]  # noqa: PLR2004
 
     if len(single) > 0:
-        msg = f"every model needs scores in at least two clusters: {single.tolist()}"
+        kind = "scores" if human is None else "human scores"
+        msg = f"every model needs {kind} in at least two clusters: {single.tolist()}"
         raise ValueError(msg)
 
-    _warn_if_few(per_model, models, clustered="cluster" in scores.columns)
+    _warn_if_few(per_model, models, clustered="cluster" in scores.columns, human=human is not None)
 
+    # Cameron and Miller (2015), Section II: the influences are summed within clusters, corrected by C / (C - 1).
     sums = np.zeros((len(point), n_clusters))
     np.add.at(sums.T, clusters, influence.T)
     correction = np.sqrt(per_model / (per_model - 1))
@@ -487,6 +502,7 @@ def _ratio(
         msg = "every model needs a positive sum of denominators"
         raise ValueError(msg)
 
+    # Cochran (1977), Chapter 6: the linearised variance of a ratio comes from the residuals y - R x.
     point = numerator.sum(axis=1) / totals
     return point, (numerator - point[:, np.newaxis] * denominator) / totals[:, np.newaxis]
 
@@ -523,6 +539,7 @@ def _corrected(
     for m in range(len(f)):
         f_labelled, y_labelled, f_unlabelled = f[m, labelled[m]], y[m, labelled[m]], f[m, unlabelled[m]]
         weight = _judge_weight(y_labelled, f_labelled, f_unlabelled)
+        # Angelopoulos et al. (2023), arXiv:2311.01453, Example 6.1: the mean estimate for a given weight.
         rectifier = y_labelled - weight * f_labelled
         point[m] = rectifier.mean()
         influence[m, labelled[m]] = (rectifier - rectifier.mean()) / len(rectifier)
@@ -545,6 +562,7 @@ def _judge_weight(
     if len(f_unlabelled) == 0 or variance == 0:
         return 0.0
 
+    # Angelopoulos et al. (2023), arXiv:2311.01453, Example 6.1, clipped to [0, 1] as in Section 6.2.
     covariance = float(np.mean((y_labelled - y_labelled.mean()) * (f_labelled - f_labelled.mean())))
     ratio = len(y_labelled) / len(f_unlabelled)
     return float(np.clip(covariance / ((1 + ratio) * variance), 0.0, 1.0))
@@ -789,6 +807,7 @@ def _stepdown(
     rejected: npt.NDArray[np.bool_] = (se == 0) & (delta > 0)
     active = se > 0
 
+    # Mogstad et al. (2024): the largest studentised difference gives the critical value, step by step.
     while active.any():
         critical = _critical_value(deviations, rows[active], cols[active], se[active], confidence_level)
         new = active & (delta > critical * se)
@@ -891,14 +910,40 @@ def _check_table(scores: pd.DataFrame) -> list[str]:
     return ["numerator", "denominator"] if ratio else ["score"]
 
 
-def _warn_if_few(per_model: npt.NDArray[np.intp], models: pd.Index, *, clustered: bool) -> None:
+def _warn_if_few(per_model: npt.NDArray[np.intp], models: pd.Index, *, clustered: bool, human: bool) -> None:
     unit, threshold = ("clusters", FEW_CLUSTERS) if clustered else ("items", FEW_ITEMS)
     few = per_model < threshold
 
     if few.any():
         warnings.warn(
-            f"only {np.min(per_model[few])} {unit} for {models[few].tolist()}; with fewer than {threshold}, "
-            "the intervals can be too narrow",
+            f"only {np.min(per_model[few])} {unit}{' with human scores' if human else ''} for {models[few].tolist()}; "
+            f"with fewer than {threshold}, the intervals can be too narrow",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> None:
+    n_clusters = len(np.unique(groups))
+
+    if clustered and 0 < n_clusters < FEW_CLUSTERS:
+        warnings.warn(
+            f"only {n_clusters} clusters; with fewer than {FEW_CLUSTERS}, the intervals can be too narrow",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confidence_level: float) -> None:
+    present = (~np.isnan(samples)).sum(axis=0)
+    # The critical value is a quantile of the draws, so about ten of them must lie beyond it.
+    threshold = max(FEW_DRAWS, math.ceil(round(10 / (1 - confidence_level), 6)))
+    few = present < threshold
+
+    if few.any():
+        warnings.warn(
+            f"only {np.min(present[few])} draws for {index[few].tolist()}; with fewer than {threshold}, "
+            "elements can look clearly better by chance",
             UserWarning,
             stacklevel=3,
         )
