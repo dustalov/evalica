@@ -98,6 +98,14 @@ class InsufficientRatingsError(ValueError):
         super().__init__("No units have at least 2 ratings.")
 
 
+class NoVariationError(ValueError):
+    """Raised when the ratings do not vary, so Krippendorff's alpha is undefined."""
+
+    def __init__(self) -> None:
+        """Create and return a new object."""
+        super().__init__("alpha is undefined because the expected disagreement is zero: the ratings do not vary")
+
+
 class UnknownDistanceError(ValueError):
     """Raised when an unknown distance metric is specified."""
 
@@ -223,7 +231,7 @@ class AlphaBootstrapResult(AlphaResult):
         expected: The expected disagreement.
         low: The lower bound of the confidence interval.
         high: The upper bound of the confidence interval.
-        distribution: The bootstrap alpha distribution.
+        distribution: The alpha of every resample; NaN when its ratings do not vary.
         n_resamples: The number of bootstrap samples used.
         confidence_level: The confidence level.
         solver: The solver used.
@@ -297,6 +305,8 @@ from ._alpha import (  # noqa: E402
 )
 from ._judge import JudgeCheck, judge_check  # noqa: E402
 from ._leaderboard import (  # noqa: E402
+    CHUNK,
+    FEW_CLUSTERS,
     Leaderboard,
     leaderboard,
     next_pairs,
@@ -2082,6 +2092,9 @@ def alpha(
         Krippendorff, K.: Content Analysis: An Introduction to Its Methodology.
         Sage Publications, Thousand Oaks, CA (2018).
 
+    When all the ratings are the same, alpha is 1 - 0 / 0, and NoVariationError is raised. Krippendorff (2006)
+    sets it to 0, irr for R to 1 and statsmodels to NaN; Evalica makes up no value.
+
     Args:
         data: Ratings by observer (rows) and unit (columns).
         distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
@@ -2092,18 +2105,15 @@ def alpha(
 
     """
     codes, unique_values, numeric_values = _alpha_inputs(data, distance)
+    metric = _custom_distance(distance, unique_values) if callable(distance) else distance
 
     if solver == "pyo3":
         if not PYO3_AVAILABLE:
             raise SolverError(solver)
 
-        if callable(distance):
-            distance_matrix = _custom_distance(distance, unique_values)
-            _alpha, observed, expected = _brzo.alpha(codes, numeric_values, distance_matrix)
-        else:
-            _alpha, observed, expected = _brzo.alpha(codes, numeric_values, distance)
+        _alpha, observed, expected = _brzo.alpha(codes, numeric_values, metric)
     else:
-        _alpha, observed, expected = _alpha_naive(codes, unique_values, distance)
+        _alpha, observed, expected = _alpha_naive(codes, unique_values, metric)
 
     return AlphaResult(
         alpha=_alpha,
@@ -2123,15 +2133,19 @@ def alpha_bootstrap(
     random_state: int | None = None,
 ) -> AlphaBootstrapResult:
     """
-    Compute confidence intervals for Krippendorff's alpha using KALPHA-style bootstrap.
+    Compute a confidence interval for Krippendorff's alpha by resampling the units.
+
+    Every resample draws whole units with replacement, each with all its ratings, and computes alpha again,
+    as Zapf et al. (2016) recommend; the interval is percentile. This is not the algorithm of Krippendorff (2006)
+    in the KALPHA macro, which draws single pairs of ratings as if they were independent and keeps the expected
+    disagreement: Zapf et al. (2016) found that its 95% intervals contain the true alpha in only 60% of the cases.
+    A resample whose ratings do not vary has no alpha: it is NaN in the distribution and left out of the interval,
+    and a warning counts such resamples. Fewer than 30 units with two or more ratings raise a warning.
 
     Quote:
-        Krippendorff, K.: Bootstrapping Distributions for Krippendorff's Alpha. (2006).
-        <https://www.asc.upenn.edu/sites/default/files/2021-03/Algorithm%20for%20Bootstrapping%20a%20Distribution%20of%20Alpha.pdf>.
-
-    Quote:
-        Hayes, A.F.: Statistical Methods and Macros for SPSS, SAS, and R.
-        <https://afhayes.com/spss-sas-and-r-macros-and-code.html>.
+        Zapf, A., Castell, S., Morawietz, L., Karch, A.: Measuring inter-rater reliability for nominal data –
+        which coefficients and confidence intervals are appropriate? BMC Medical Research Methodology. 16, 93 (2016).
+        <https://doi.org/10.1186/s12874-016-0200-9>.
 
     Args:
         data: Ratings by observer (rows) and unit (columns).
@@ -2155,53 +2169,62 @@ def alpha_bootstrap(
         msg = "random_state must be a non-negative integer or None"
         raise ValueError(msg)
 
-    random_seed = random_state
+    point = alpha(data, distance=distance, solver=solver)
 
     codes, unique_values, numeric_values = _alpha_inputs(data, distance)
+    metric = _custom_distance(distance, unique_values) if callable(distance) else distance
+    n_units = len(codes)
 
-    if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
+    if n_units < 2:  # noqa: PLR2004
+        msg = "alpha_bootstrap needs at least two units with two or more ratings"
+        raise ValueError(msg)
 
-        if callable(distance):
-            distance_matrix = _custom_distance(distance, unique_values)
-            _alpha, observed, expected, distribution = _brzo.alpha_bootstrap(
-                codes,
-                numeric_values,
-                distance_matrix,
-                n_resamples,
-                random_seed,
-            )
+    rng = np.random.default_rng(random_state)
+    step = max(1, CHUNK // n_units)
+    chunks = []
+
+    for start in range(0, n_resamples, step):
+        counts = rng.multinomial(n_units, np.full(n_units, 1 / n_units), size=min(step, n_resamples - start))
+
+        if solver == "pyo3":
+            *_, chunk = _brzo.alpha_bootstrap(codes, numeric_values, metric, counts.astype(np.float64))
         else:
-            _alpha, observed, expected, distribution = _brzo.alpha_bootstrap(
-                codes,
-                numeric_values,
-                distance,
-                n_resamples,
-                random_seed,
-            )
-    else:
-        _alpha, observed, expected = _alpha_naive(codes, unique_values, distance)
-        distribution = _alpha_bootstrap_naive(
-            codes,
-            unique_values,
-            distance,
-            n_resamples,
-            random_seed,
+            chunk = _alpha_bootstrap_naive(codes, unique_values, metric, counts)
+
+        chunks.append(chunk)
+
+    distribution = np.concatenate(chunks)
+    defined = distribution[~np.isnan(distribution)]
+
+    if len(defined) == 0:
+        msg = "no resample has an alpha; increase n_resamples"
+        raise ValueError(msg)
+
+    if len(defined) < n_resamples:
+        warnings.warn(
+            f"{n_resamples - len(defined)} of {n_resamples} resamples have no alpha and are left out, "
+            "which can narrow the interval",
+            UserWarning,
+            stacklevel=2,
         )
 
-    distribution = np.asarray(distribution, dtype=np.float64)
-    alpha_tail = (1.0 - confidence_level) / 2.0
-    low_quantile, high_quantile = np.quantile(distribution, [alpha_tail, 1.0 - alpha_tail])
-    low = float(low_quantile)
-    high = float(high_quantile)
+    if n_units < FEW_CLUSTERS:
+        warnings.warn(
+            f"only {n_units} units with two or more ratings; with fewer than {FEW_CLUSTERS}, "
+            "the interval can be too narrow",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    tail = (1.0 - confidence_level) / 2.0
+    low, high = np.quantile(defined, [tail, 1.0 - tail])
 
     return AlphaBootstrapResult(
-        alpha=float(_alpha),
-        observed=float(observed),
-        expected=float(expected),
-        low=low,
-        high=high,
+        alpha=point.alpha,
+        observed=point.observed,
+        expected=point.expected,
+        low=float(low),
+        high=float(high),
         distribution=pd.Series(distribution, name="alpha"),
         n_resamples=len(distribution),
         confidence_level=confidence_level,
@@ -2230,6 +2253,7 @@ __all__ = [
     "LengthMismatchError",
     "MatricesResult",
     "NewmanResult",
+    "NoVariationError",
     "NonNumericRatingsError",
     "PageRankResult",
     "RankingMethod",

@@ -51,6 +51,22 @@ def _votes(
     return xs.tolist(), ys.tolist(), np.where(wins, Winner.X, Winner.Y).tolist()
 
 
+@pytest.mark.parametrize("raters", [2, 5, 10])
+def test_alpha_bootstrap_coverage(raters: int) -> None:
+    # Two equally likely labels, each reported correctly with probability 0.8: two raters differ with probability
+    # 2 * 0.8 * 0.2, and by chance with probability 0.5.
+    truth = 1 - 0.32 / 0.5
+
+    def study(rng: np.random.Generator) -> bool:
+        labels = rng.random(60) < 0.5
+        ratings = np.where(rng.random((raters, 60)) < 0.8, labels, ~labels).astype(int)
+        seed = int(rng.integers(2**32))
+        result = evalica.alpha_bootstrap(pd.DataFrame(ratings), n_resamples=200, random_state=seed)
+        return result.low <= truth <= result.high
+
+    _covers(study, 200)
+
+
 @pytest.mark.parametrize("strengths", [np.zeros(5), np.linspace(-0.5, 0.5, 5)])
 def test_bradley_terry_covariance_coverage(strengths: npt.NDArray[np.float64]) -> None:
     def study(rng: np.random.Generator) -> bool:

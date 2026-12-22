@@ -13,6 +13,8 @@ An iterative method that stops at its iteration limit before converging warns wi
 
 .. autoclass:: evalica.NonNumericRatingsError
 
+.. autoclass:: evalica.NoVariationError
+
 .. autoclass:: evalica.ScoreDimensionError
 
 .. autoclass:: evalica.ScoresUndefinedError

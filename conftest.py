@@ -180,8 +180,8 @@ def rating_dataframes(
 
     df = pd.DataFrame(rows)
 
-    valid_counts = df.notna().sum(axis=0)
-    assume((valid_counts > 1).any())
+    pairable = df.loc[:, df.notna().sum(axis=0) > 1]
+    assume(len(pairable.melt()["value"].dropna().unique()) > 1)
 
     return df
 

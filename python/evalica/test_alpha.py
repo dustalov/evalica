@@ -17,10 +17,10 @@ import evalica
 from conftest import rating_dataframes
 from evalica import AlphaBootstrapResult, AlphaResult, DistanceName, SolverName
 from evalica.__main__ import read_alpha_csv
-from evalica._alpha import _alpha_bootstrap_naive, _coincidence_matrix, _compute_expected_matrix
+from evalica._alpha import _coincidence_matrix, _compute_expected_matrix
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
 
     from pytest_codspeed import BenchmarkFixture
 
@@ -112,13 +112,18 @@ def test_alpha_ordinal(solver: SolverName) -> None:
     assert res_int.solver == solver
 
 
+def _varies(data: pd.DataFrame) -> bool:
+    pairable = data.loc[:, data.notna().sum(axis=0) > 1]
+    return len(pairable.melt()["value"].dropna().unique()) > 1
+
+
 @st.composite
 def coded_ratings(draw: st.DrawFn, n_labels: int = 6) -> pd.DataFrame:
     n_observers = draw(st.integers(2, 5))
     n_units = draw(st.integers(2, 8))
     cell = st.none() | st.integers(0, n_labels - 1)
     df = pd.DataFrame([[draw(cell) for _ in range(n_units)] for _ in range(n_observers)], dtype=object)
-    assume((df.notna().sum(axis=0) > 1).any())
+    assume(_varies(df))
     return df
 
 
@@ -375,6 +380,7 @@ def test_alpha_bootstrap_solvers_hypothesis(
     alpha_pyo3 = evalica.alpha(data, distance=distance, solver="pyo3")
     alpha_naive = evalica.alpha(data, distance=distance, solver="naive")
     assume(alpha_pyo3.expected > 0.0 and alpha_naive.expected > 0.0)
+    assume((data.notna().sum(axis=0) > 1).sum() > 1)
 
     n_resamples = 1000
     confidence_level = 0.95
@@ -403,13 +409,14 @@ def test_alpha_bootstrap_solvers_hypothesis(
         assert result.n_resamples == n_resamples
         assert result.confidence_level == confidence_level
         assert len(result.distribution) == n_resamples
-        assert np.isfinite(result.distribution).all()
+        assert not np.isinf(result.distribution).any()
 
     assert result_pyo3.alpha == pytest.approx(result_naive.alpha)
     assert result_pyo3.observed == pytest.approx(result_naive.observed)
     assert result_pyo3.expected == pytest.approx(result_naive.expected)
-    assert np.all(result_pyo3.distribution >= -1.0)
-    assert np.all(result_naive.distribution >= -1.0)
+    np.testing.assert_allclose(result_pyo3.distribution, result_naive.distribution, rtol=1e-9, atol=1e-9)
+    assert result_pyo3.low == pytest.approx(result_naive.low)
+    assert result_pyo3.high == pytest.approx(result_naive.high)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -461,14 +468,22 @@ def test_alpha_non_numeric(solver: SolverName) -> None:
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
-def test_alpha_zero_expected(solver: SolverName) -> None:
+@pytest.mark.parametrize("function", [evalica.alpha, evalica.alpha_bootstrap])
+@pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio", lambda left, right: abs(left - right)])
+@given(rating=st.integers(0, 5), raters=st.integers(2, 4), units=st.integers(1, 4))
+def test_alpha_without_variation(
+    function: Callable[..., AlphaResult],
+    distance: DistanceName,
+    rating: int,
+    raters: int,
+    units: int,
+    solver: SolverName,
+) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
-    df = pd.DataFrame([["A", "A"], ["A", "A"]]).T
-    result = evalica.alpha(df, distance="nominal", solver=solver)
-    assert result.expected == 0.0
-    assert result.alpha == 1.0
+    with pytest.raises(evalica.NoVariationError, match="the ratings do not vary"):
+        function(pd.DataFrame(np.full((raters, units), rating)), distance=distance, solver=solver)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -485,18 +500,6 @@ def test_alpha_single_rater_units(solver: SolverName) -> None:
     ).T
     result = evalica.alpha(df, distance="nominal", solver=solver)
     assert isinstance(result, AlphaResult)
-    assert result.alpha == 1.0
-
-
-@pytest.mark.parametrize("solver", ["naive", "pyo3"])
-def test_alpha_n_total_edge_case(solver: SolverName) -> None:
-    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
-        pytest.skip("Rust extension is not available")
-
-    df = pd.DataFrame([[1.0], [1.0]])
-    result = evalica.alpha(df, distance="nominal", solver=solver)
-    assert isinstance(result, AlphaResult)
-    assert result.expected == 0.0
     assert result.alpha == 1.0
 
 
@@ -610,8 +613,8 @@ def test_alpha_bootstrap_nominal_reference(solver: SolverName) -> None:
     assert isinstance(result, AlphaBootstrapResult)
     assert isinstance(result, AlphaResult)
     assert result.alpha == pytest.approx(0.7434211)
-    assert 0.55 <= result.low <= 0.68
-    assert 0.82 <= result.high <= 0.91
+    assert 0.35 <= result.low <= 0.48
+    assert result.high == 1.0
     assert result.n_resamples == 5000
     assert result.confidence_level == 0.95
     assert len(result.distribution) == 5000
@@ -655,12 +658,10 @@ def test_alpha_bootstrap_solvers_match(
     assert result_pyo3.alpha == pytest.approx(result_naive.alpha)
     assert result_pyo3.observed == pytest.approx(result_naive.observed)
     assert result_pyo3.expected == pytest.approx(result_naive.expected)
-    assert result_pyo3.low == pytest.approx(result_naive.low, abs=0.02)
-    assert result_pyo3.high == pytest.approx(result_naive.high, abs=0.02)
+    assert result_pyo3.low == pytest.approx(result_naive.low)
+    assert result_pyo3.high == pytest.approx(result_naive.high)
 
-    pyo3_quantiles = np.quantile(result_pyo3.distribution, [0.025, 0.5, 0.975])
-    naive_quantiles = np.quantile(result_naive.distribution, [0.025, 0.5, 0.975])
-    assert pyo3_quantiles == pytest.approx(naive_quantiles, abs=0.02)
+    np.testing.assert_allclose(result_pyo3.distribution, result_naive.distribution, rtol=1e-9)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -680,13 +681,37 @@ def test_alpha_bootstrap_no_truncation(solver: SolverName) -> None:
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
-def test_alpha_bootstrap_zero_expected_error(solver: SolverName) -> None:
+def test_alpha_bootstrap_needs_two_units(solver: SolverName) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
-    df = pd.DataFrame([["A", "A"], ["A", "A"]]).T
-    with pytest.raises(ValueError, match="expected disagreement is zero"):
-        evalica.alpha_bootstrap(df, n_resamples=1000, solver=solver)
+    with pytest.raises(ValueError, match="at least two units with two or more ratings"):
+        evalica.alpha_bootstrap(pd.DataFrame([[1, 2], [2, None]]), solver=solver)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_alpha_bootstrap_leaves_out_undefined(solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    data = pd.DataFrame([[1, 2], [1, 2]])
+
+    with pytest.warns(UserWarning, match="have no alpha") as caught:
+        result = evalica.alpha_bootstrap(data, n_resamples=100, random_state=0, solver=solver)
+
+    undefined = int(result.distribution.isna().sum())
+    messages = [str(warning.message) for warning in caught]
+
+    assert 0 < undefined < 100
+    assert messages[0].startswith(f"{undefined} of 100 resamples have no alpha")
+    assert messages[1].startswith("only 2 units with two or more ratings; with fewer than 30")
+    assert result.n_resamples == 100
+    assert result.low == result.high == 1.0
+
+    seed = next(seed for seed in range(50) if 2 in np.random.default_rng(seed).multinomial(2, [0.5, 0.5]))
+
+    with pytest.raises(ValueError, match="no resample has an alpha; increase n_resamples"):
+        evalica.alpha_bootstrap(data, n_resamples=1, random_state=seed, solver=solver)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -748,12 +773,43 @@ def test_alpha_bootstrap_solver_error() -> None:
             evalica.alpha_bootstrap(data, solver="pyo3")
 
 
-def test_alpha_bootstrap_naive_internal_checks() -> None:
-    matrix_indices = np.array([[0, 1], [1, 0]], dtype=np.int64)
-    unique_values = np.array([1, 2], dtype=np.object_)
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
+@settings(max_examples=25)
+@given(codes=coded_ratings(), seed=st.integers(0, 2**32 - 1))
+def test_alpha_bootstrap_draws_whole_units(
+    codes: pd.DataFrame,
+    seed: int,
+    distance: DistanceName,
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
 
-    with pytest.raises(ValueError, match="n_resamples must be a positive integer"):
-        _alpha_bootstrap_naive(matrix_indices, unique_values, "nominal", 0)
+    units = codes.loc[:, codes.notna().sum(axis=0) > 1]
+    n_units = units.shape[1]
+    assume(n_units > 1)
+    draws = np.random.default_rng(seed).multinomial(n_units, np.full(n_units, 1 / n_units), size=5)
+    expected = []
 
-    dist = _alpha_bootstrap_naive(matrix_indices, unique_values, "nominal", 1000)
-    assert len(dist) == 1000
+    for times in draws:
+        resample = units.take(np.repeat(np.arange(n_units), times), axis=1).set_axis(range(n_units), axis=1)
+        expected.append(evalica.alpha(resample, distance, solver).alpha if _varies(resample) else np.nan)
+
+    assume(not np.isnan(expected).all())
+    result = evalica.alpha_bootstrap(codes, distance, solver, n_resamples=5, random_state=seed)
+
+    np.testing.assert_allclose(result.distribution, expected, atol=1e-9)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_alpha_bootstrap_chunks_change_nothing(codings: pd.DataFrame, solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    whole = evalica.alpha_bootstrap(codings, n_resamples=50, random_state=0, solver=solver)
+
+    with unittest.mock.patch("evalica.CHUNK", 1):
+        chunked = evalica.alpha_bootstrap(codings, n_resamples=50, random_state=0, solver=solver)
+
+    pd.testing.assert_series_equal(chunked.distribution, whole.distribution)

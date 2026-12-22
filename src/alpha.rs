@@ -9,18 +9,18 @@
 //! - Krippendorff, K. (2018). *Content Analysis: An Introduction to Its Methodology*.
 //!   Sage Publications, Thousand Oaks, CA.
 //! - Krippendorff, K. (2006). [*Bootstrapping Distributions for Krippendorff’s Alpha*][boot-algo].
-//! - Hayes, A. F. [*Statistical Methods and Macros for SPSS, SAS, and R*][hayes-macros].
+//! - Zapf, A., Castell, S., Morawietz, L., Karch, A. (2016). [*Measuring inter-rater reliability for nominal
+//!   data – which coefficients and confidence intervals are appropriate?*][zapf]
+//!   BMC Medical Research Methodology 16, 93.
 //!
 //! [boot-algo]: https://www.asc.upenn.edu/sites/default/files/2021-03/Algorithm%20for%20Bootstrapping%20a%20Distribution%20of%20Alpha.pdf
-//! [hayes-macros]: https://afhayes.com/spss-sas-and-r-macros-and-code.html
+//! [zapf]: https://doi.org/10.1186/s12874-016-0200-9
 
 use crate::checks::check_confidence_level;
 use crate::error::Error;
 use crate::utils::quantile;
 
-use ndarray::{Array2, ArrayView1, ArrayView2, Axis, Zip};
-use rand::rngs::StdRng;
-use rand::{RngExt, SeedableRng};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, CowArray};
 use std::collections::{HashMap, HashSet};
 
 /// Function type for custom distance metrics.
@@ -98,56 +98,43 @@ fn factorize_values(data: &ArrayView2<f64>) -> (Array2<i64>, Vec<f64>) {
     (coded, unique_values)
 }
 
-/// Build the coincidence matrix from coded unit values.
-///
-/// # Arguments
-///
-/// * `matrix_indices` - Coded matrix with -1 for missing values
-/// * `n_unique` - Number of unique non-missing values
-///
-/// # Returns
-///
-/// The coincidence matrix.
+/// The coincidences of one unit as `(row, column, value)`, without the zero ones.
 #[allow(clippy::suboptimal_flops)]
-fn coincidence_matrix(matrix_indices: &ArrayView2<i64>, n_unique: usize) -> Array2<f64> {
-    let mut coincidence = Array2::<f64>::zeros((n_unique, n_unique));
-    let mut counts = vec![0.0; n_unique];
-    let mut present = Vec::with_capacity(n_unique);
+fn unit_coincidences(unit_row: &ArrayView1<i64>, counts: &mut [f64]) -> Vec<(usize, usize, f64)> {
+    let mut present = Vec::new();
 
-    for unit_row in matrix_indices.rows() {
-        for &val in unit_row {
-            if let Ok(val_idx) = usize::try_from(val) {
-                if counts[val_idx] == 0.0 {
-                    present.push(val_idx);
-                }
-                counts[val_idx] += 1.0;
+    for &val in unit_row {
+        if let Ok(val_idx) = usize::try_from(val) {
+            if counts[val_idx] == 0.0 {
+                present.push(val_idx);
             }
+            counts[val_idx] += 1.0;
         }
-
-        // Krippendorff (2018): each unit adds its pairs of values, weighted by 1 / (m_u - 1).
-        let m_u: f64 = present.iter().map(|&v| counts[v]).sum();
-
-        if m_u >= MIN_RATERS as f64 {
-            let weight = 1.0 / (m_u - 1.0);
-
-            for &a in &present {
-                let weighted = weight * counts[a];
-
-                for &b in &present {
-                    coincidence[[a, b]] += weighted * counts[b];
-                }
-
-                coincidence[[a, a]] -= weighted;
-            }
-        }
-
-        for &v in &present {
-            counts[v] = 0.0;
-        }
-        present.clear();
     }
 
-    coincidence
+    let mut coincidences = Vec::new();
+
+    // Krippendorff (2018): each unit adds its pairs of values, weighted by 1 / (m_u - 1).
+    let m_u: f64 = present.iter().map(|&v| counts[v]).sum();
+
+    if m_u >= MIN_RATERS as f64 {
+        let weight = 1.0 / (m_u - 1.0);
+
+        for &a in &present {
+            let weighted = weight * counts[a];
+
+            for &b in &present {
+                let own = if a == b { weighted } else { 0.0 };
+                coincidences.push((a, b, weighted * counts[b] - own));
+            }
+        }
+    }
+
+    for &v in &present {
+        counts[v] = 0.0;
+    }
+
+    coincidences
 }
 
 /// Compute nominal distance matrix.
@@ -235,100 +222,113 @@ fn compute_expected_disagreement(marginals: &ArrayView1<f64>, delta: &ArrayView2
     }
 
     // Krippendorff (2018): the expected coincidences n_c n_k / (n - 1), with n_c (n_c - 1) on the diagonal.
-    Zip::indexed(delta).fold(0.0, |acc, (i, j), &d| {
-        let expected = if i == j {
-            marginals[i] * (marginals[i] - 1.0)
-        } else {
-            marginals[i] * marginals[j]
-        };
-        acc + expected / (n_total - 1.0) * d
-    })
-}
+    let mut shares = marginals.mapv(|n_c| n_c / (n_total - 1.0));
+    let mut total = 0.0;
 
-fn delta_matrix_from_distance(
-    distance: Distance,
-    n_unique: usize,
-    unique_values: &[f64],
-    marginals: &ArrayView1<f64>,
-) -> Array2<f64> {
-    match distance {
-        Distance::Nominal => nominal_distance(n_unique),
-        Distance::Ordinal => ordinal_distance(marginals),
-        Distance::Interval => interval_distance(unique_values),
-        Distance::Ratio => ratio_distance(unique_values),
-        Distance::CustomFunc(func) => func(unique_values),
-        Distance::CustomMatrix(matrix) => matrix,
+    for (i, &n_c) in marginals.indexed_iter() {
+        if n_c > 0.0 {
+            let share = shares[i];
+            shares[i] = (n_c - 1.0) / (n_total - 1.0);
+            total += n_c * delta.row(i).dot(&shares);
+            shares[i] = share;
+        }
     }
+
+    total
 }
 
-struct AlphaComputed {
-    delta: Array2<f64>,
-    observed_disagreement: f64,
-    expected_disagreement: f64,
-}
-
+/// Alpha of the ratings with its bootstrap distribution.
+#[derive(Clone, Debug, PartialEq)]
 pub struct AlphaBootstrap {
+    /// The alpha value.
     pub alpha: f64,
+    /// The observed disagreement.
     pub observed: f64,
+    /// The expected disagreement.
     pub expected: f64,
+    /// Alpha of every resample; `NaN` when its ratings do not vary.
     pub distribution: Vec<f64>,
 }
 
-#[allow(clippy::suboptimal_flops)]
-fn alpha_compute_from_factorized(
-    matrix_indices: &ArrayView2<i64>,
-    unique_values: &[f64],
-    distance: Distance,
-) -> AlphaComputed {
-    let n_unique = unique_values.len();
-    let coincidence = coincidence_matrix(matrix_indices, n_unique);
-    let marginals = coincidence.sum_axis(Axis(1));
-    let delta = delta_matrix_from_distance(distance, n_unique, unique_values, &marginals.view());
-    let observed_disagreement = Zip::from(&coincidence)
-        .and(&delta)
-        .fold(0.0, |acc, &c, &d| acc + c * d);
-    let expected_disagreement = compute_expected_disagreement(&marginals.view(), &delta.view());
-
-    AlphaComputed {
-        delta,
-        observed_disagreement,
-        expected_disagreement,
-    }
+/// The coincidences of every unit and what the distance needs to compare them.
+struct Units {
+    coincidences: Vec<Vec<(usize, usize, f64)>>,
+    n_unique: usize,
+    /// The distances, or none for the ordinal distance, which depends on the marginals.
+    delta: Option<Array2<f64>>,
 }
 
-fn unit_counts(matrix_indices: &ArrayView2<i64>) -> Vec<usize> {
-    matrix_indices
-        .rows()
-        .into_iter()
-        .map(|row| row.iter().filter(|&&v| v >= 0).count())
-        .collect()
-}
+impl Units {
+    fn new(matrix_indices: &ArrayView2<i64>, unique_values: &[f64], distance: Distance) -> Self {
+        let n_unique = unique_values.len();
+        let mut counts = vec![0.0; n_unique];
 
-fn compute_pair_errors(
-    matrix_indices: &ArrayView2<i64>,
-    delta: &ArrayView2<f64>,
-    expected_disagreement: f64,
-) -> Vec<f64> {
-    let mut errors = Vec::new();
-    let mut valid = Vec::with_capacity(matrix_indices.ncols());
-
-    for row in matrix_indices.rows() {
-        valid.clear();
-        valid.extend(row.iter().filter_map(|&v| usize::try_from(v).ok()));
-
-        if valid.len() < 2 {
-            continue;
+        Self {
+            coincidences: matrix_indices
+                .rows()
+                .into_iter()
+                .map(|row| unit_coincidences(&row, &mut counts))
+                .collect(),
+            n_unique,
+            delta: match distance {
+                Distance::Nominal => Some(nominal_distance(n_unique)),
+                Distance::Ordinal => None,
+                Distance::Interval => Some(interval_distance(unique_values)),
+                Distance::Ratio => Some(ratio_distance(unique_values)),
+                Distance::CustomFunc(func) => Some(func(unique_values)),
+                Distance::CustomMatrix(matrix) => Some(matrix),
+            },
         }
+    }
 
-        for i in 0..(valid.len() - 1) {
-            for j in (i + 1)..valid.len() {
-                let d = delta[[valid[i], valid[j]]];
-                errors.push((2.0 * d) / expected_disagreement);
+    /// The observed and the expected disagreement when every unit is taken the given number of times.
+    #[allow(clippy::suboptimal_flops)]
+    fn disagreements(&self, times: &ArrayView1<f64>) -> (f64, f64) {
+        let mut marginals = Array1::<f64>::zeros(self.n_unique);
+        let drawn = || {
+            self.coincidences
+                .iter()
+                .zip(times)
+                .filter(|&(_, &times)| times > 0.0)
+        };
+
+        for (coincidences, &times) in drawn() {
+            for &(a, _, value) in coincidences {
+                marginals[a] += times * value;
             }
         }
+
+        let delta = self.delta.as_ref().map_or_else(
+            || CowArray::from(ordinal_distance(&marginals.view())),
+            |delta| CowArray::from(delta.view()),
+        );
+
+        let mut observed = 0.0;
+
+        for (coincidences, &times) in drawn() {
+            for &(a, b, value) in coincidences {
+                observed += times * value * delta[[a, b]];
+            }
+        }
+
+        (
+            observed,
+            compute_expected_disagreement(&marginals.view(), &delta.view()),
+        )
     }
 
-    errors
+    /// Alpha of the units as they are, with its observed and expected disagreement.
+    fn alpha(&self) -> Result<(f64, f64, f64), Error> {
+        let (observed, expected) =
+            self.disagreements(&Array1::ones(self.coincidences.len()).view());
+
+        // Krippendorff (2006): without variation, alpha is 1 - 0 / 0.
+        if expected <= 0.0 {
+            return Err(Error::NoVariation);
+        }
+
+        Ok((1.0 - observed / expected, observed, expected))
+    }
 }
 
 /// Checks that every code is missing (-1) or a value index, and that some unit has two ratings.
@@ -351,15 +351,6 @@ fn check_codes(matrix_indices: &ArrayView2<i64>, n_unique: usize) -> Result<(), 
     Ok(())
 }
 
-/// Without expected disagreement, alpha is 1 when there is no observed disagreement either, and 0 otherwise.
-fn alpha_of(observed: f64, expected: f64) -> f64 {
-    if expected == 0.0 {
-        if observed == 0.0 { 1.0 } else { 0.0 }
-    } else {
-        1.0 - observed / expected
-    }
-}
-
 /// Compute Krippendorff's alpha from factorized data.
 ///
 /// This function calculates the inter-rater reliability coefficient &alpha; based on
@@ -377,7 +368,8 @@ fn alpha_of(observed: f64, expected: f64) -> f64 {
 ///
 /// # Errors
 ///
-/// Returns an error when a code is out of range, no unit has two ratings, or the ratings do not fit the distance.
+/// Returns an error when a code is out of range, no unit has two ratings, the ratings do not vary,
+/// or they do not fit the distance.
 pub fn alpha_from_factorized(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
@@ -385,144 +377,113 @@ pub fn alpha_from_factorized(
 ) -> Result<(f64, f64, f64), Error> {
     check_codes(matrix_indices, unique_values.len())?;
     check_values(&distance, unique_values)?;
-    let computed = alpha_compute_from_factorized(matrix_indices, unique_values, distance);
-
-    let alpha_value = alpha_of(
-        computed.observed_disagreement,
-        computed.expected_disagreement,
-    );
-
-    Ok((
-        alpha_value,
-        computed.observed_disagreement,
-        computed.expected_disagreement,
-    ))
+    Units::new(matrix_indices, unique_values, distance).alpha()
 }
 
-/// Compute Krippendorff's alpha confidence intervals with KALPHA-style bootstrap.
+/// The units with at least two ratings, the only ones that alpha counts and its bootstrap draws.
+#[must_use]
+pub fn pairable_units(matrix_indices: &ArrayView2<i64>) -> Array2<i64> {
+    let rows: Vec<usize> = matrix_indices
+        .rows()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, row)| row.iter().filter(|&&code| code >= 0).count() >= MIN_RATERS)
+        .map(|(unit, _)| unit)
+        .collect();
+
+    matrix_indices.select(Axis(0), &rows)
+}
+
+/// Bootstrap Krippendorff's alpha by resampling whole units.
 ///
-/// This method implements the bootstrapping algorithm described by Krippendorff (2006)
-/// and Hayes & Krippendorff (2007) to estimate the reliability of the alpha coefficient.
+/// Zapf et al. (2016) draw the units with replacement, each with all its ratings, and compute alpha again.
+/// They found that the algorithm of Krippendorff (2006), which draws single pairs of ratings and keeps
+/// the expected disagreement, covers the true alpha far less often than its confidence level.
 ///
 /// # Arguments
 ///
-/// * `matrix_indices` - Coded matrix with -1 for missing values
+/// * `matrix_indices` - Coded matrix with -1 for missing values, one row per unit of [`pairable_units`]
 /// * `unique_values` - Unique values corresponding to the codes
 /// * `distance` - Distance metric to use
-/// * `n_resamples` - Number of bootstrap samples
-/// * `seed` - Optional RNG seed
+/// * `counts` - How many times every resample draws each unit, as [`crate::method::resample_counts`] gives
 ///
 /// # Errors
 ///
-/// Returns an error when the bootstrap count is invalid or expected disagreement is zero.
-#[allow(clippy::suboptimal_flops)]
+/// Returns an error when there are no resamples, fewer than two units have two ratings, the counts do not
+/// match the units, the ratings do not vary, or the input is invalid as in [`alpha_from_factorized`].
 pub fn alpha_bootstrap_from_factorized(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
     distance: Distance,
-    n_resamples: usize,
-    seed: Option<u64>,
+    counts: &ArrayView2<f64>,
 ) -> Result<AlphaBootstrap, Error> {
-    if n_resamples == 0 {
+    check_codes(matrix_indices, unique_values.len())?;
+    check_values(&distance, unique_values)?;
+
+    let units = Units::new(matrix_indices, unique_values, distance);
+    let (alpha, observed, expected) = units.alpha()?;
+
+    if pairable_units(matrix_indices).nrows() < 2 {
+        return Err(Error::Value(
+            "alpha_bootstrap needs at least two units with two or more ratings".to_owned(),
+        ));
+    }
+
+    if counts.nrows() == 0 {
         return Err(Error::Value(
             "n_resamples must be a positive integer".to_owned(),
         ));
     }
 
-    check_codes(matrix_indices, unique_values.len())?;
-    check_values(&distance, unique_values)?;
-    let computed = alpha_compute_from_factorized(matrix_indices, unique_values, distance);
-    if computed.expected_disagreement <= 0.0 {
-        return Err(Error::Value(
-            "Bootstrapping is not defined when expected disagreement is zero.".to_owned(),
-        ));
+    if counts.ncols() != matrix_indices.nrows() {
+        return Err(Error::LengthMismatch);
     }
 
-    let unit_rater_counts = unit_counts(matrix_indices);
-    let pair_errors = compute_pair_errors(
-        matrix_indices,
-        &computed.delta.view(),
-        computed.expected_disagreement,
-    );
-    if pair_errors.is_empty() {
-        return Err(Error::Value(
-            "Bootstrapping cannot proceed without pairable units.".to_owned(),
-        ));
-    }
+    let distribution = counts
+        .rows()
+        .into_iter()
+        .map(|times| {
+            let (observed, expected) = units.disagreements(&times);
 
-    let mut distribution = vec![1.0; n_resamples];
-    let mut rng: StdRng =
-        seed.map_or_else(|| StdRng::from_rng(&mut rand::rng()), StdRng::seed_from_u64);
-
-    let mut previous_draws = vec![0; n_resamples];
-    let mut current_draws = vec![0; n_resamples];
-
-    for &raters_per_unit in &unit_rater_counts {
-        if raters_per_unit < MIN_RATERS {
-            continue;
-        }
-
-        let n_draws = (raters_per_unit * (raters_per_unit - 1)) / 2;
-        let weight = 1.0 / (raters_per_unit - 1) as f64;
-
-        for draw_index in 1..=n_draws {
-            for draw in &mut current_draws {
-                *draw = rng.random_range(0..pair_errors.len());
+            if expected > 0.0 {
+                1.0 - observed / expected
+            } else {
+                f64::NAN
             }
-
-            match draw_index {
-                1 => previous_draws.copy_from_slice(&current_draws),
-                2 => {
-                    for (current, &previous) in current_draws.iter_mut().zip(&previous_draws) {
-                        if *current == previous {
-                            *current = rng.random_range(0..pair_errors.len());
-                        }
-                    }
-                }
-                _ => {}
-            }
-
-            for (value, &draw) in distribution.iter_mut().zip(&current_draws) {
-                *value -= pair_errors[draw] * weight;
-            }
-        }
-    }
-
-    for value in &mut distribution {
-        *value = value.max(-1.0);
-    }
-
-    let alpha = alpha_of(
-        computed.observed_disagreement,
-        computed.expected_disagreement,
-    );
+        })
+        .collect();
 
     Ok(AlphaBootstrap {
         alpha,
-        observed: computed.observed_disagreement,
-        expected: computed.expected_disagreement,
+        observed,
+        expected,
         distribution,
     })
 }
 
-/// The equal-tailed percentile interval of a bootstrap distribution.
+/// The equal-tailed percentile interval of a bootstrap distribution, without its undefined draws.
 ///
 /// # Errors
 ///
-/// Returns an error if the confidence level is outside (0, 1) or the distribution is empty.
+/// Returns an error if the confidence level is outside (0, 1) or no draw is defined.
 pub fn percentile_interval(
     distribution: &[f64],
     confidence_level: f64,
 ) -> Result<(f64, f64), Error> {
     check_confidence_level(confidence_level)?;
 
-    if distribution.is_empty() {
+    let mut sorted: Vec<f64> = distribution
+        .iter()
+        .copied()
+        .filter(|draw| !draw.is_nan())
+        .collect();
+
+    if sorted.is_empty() {
         return Err(Error::Value(
-            "n_resamples must be a positive integer".to_owned(),
+            "no resample has an alpha; increase n_resamples".to_owned(),
         ));
     }
 
-    let mut sorted = distribution.to_vec();
     sorted.sort_by(f64::total_cmp);
 
     let tail = (1.0 - confidence_level) / 2.0;
@@ -546,7 +507,7 @@ pub fn percentile_interval(
 ///
 /// # Errors
 ///
-/// Returns an error if no units have at least 2 ratings or if the distance is unknown.
+/// Returns an error if no units have at least 2 ratings or the ratings do not vary.
 pub fn alpha(data: &ArrayView2<f64>, distance: Distance) -> Result<(f64, f64, f64), Error> {
     let mut has_valid_unit = false;
     for row in data.rows() {
@@ -569,6 +530,7 @@ pub fn alpha(data: &ArrayView2<f64>, distance: Distance) -> Result<(f64, f64, f6
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::method::resample_counts;
     use approx::assert_abs_diff_eq as assert_approx_eq;
     use ndarray::array;
 
@@ -656,8 +618,7 @@ mod tests {
             &codes.view(),
             &unique_values,
             Distance::Nominal,
-            5000,
-            Some(12345),
+            &resample_counts(codes.nrows(), 5000, Some(12345)).view(),
         )
         .unwrap();
 
@@ -666,24 +627,51 @@ mod tests {
     }
 
     #[test]
-    fn test_alpha_bootstrap_invalid_bootstrap_count() {
-        let data = array![[1.0, 2.0], [2.0, 3.0]];
-        let (codes, unique_values) = factorize_values(&data.view());
-        let result = alpha_bootstrap_from_factorized(
-            &codes.view(),
-            &unique_values,
-            Distance::Nominal,
-            0,
-            Some(1),
-        );
+    fn test_alpha_bootstrap_resamples_units() {
+        let codes = array![[0, 0], [1, 1], [0, 1]];
+        let values = [1.0, 2.0];
+        let run = |counts: Array2<f64>| {
+            alpha_bootstrap_from_factorized(
+                &codes.view(),
+                &values,
+                Distance::Nominal,
+                &counts.view(),
+            )
+        };
 
-        assert!(result.is_err());
-        assert!(
-            result
-                .err()
-                .expect("error expected")
-                .to_string()
-                .contains("positive integer")
+        let result = run(array![[1.0, 1.0, 1.0], [3.0, 0.0, 0.0], [2.0, 1.0, 0.0]]).unwrap();
+        assert_approx_eq!(result.distribution[0], result.alpha, epsilon = 1e-12);
+        assert!(result.distribution[1].is_nan());
+        assert_approx_eq!(result.distribution[2], 1.0, epsilon = 1e-12);
+
+        let (low, high) = percentile_interval(&result.distribution, 0.95).unwrap();
+        assert!(result.alpha < low && low < high && high <= 1.0);
+        assert!(percentile_interval(&[f64::NAN], 0.95).is_err());
+
+        assert_eq!(
+            run(Array2::zeros((0, 3))),
+            Err(Error::Value(
+                "n_resamples must be a positive integer".to_owned()
+            ))
+        );
+        assert_eq!(run(array![[1.0, 1.0]]), Err(Error::LengthMismatch));
+    }
+
+    #[test]
+    fn test_alpha_bootstrap_needs_two_units() {
+        let codes = array![[0, 1], [0, -1]];
+
+        assert_eq!(pairable_units(&codes.view()), array![[0, 1]]);
+        assert_eq!(
+            alpha_bootstrap_from_factorized(
+                &codes.view(),
+                &[1.0, 2.0],
+                Distance::Nominal,
+                &array![[1.0, 1.0]].view(),
+            ),
+            Err(Error::Value(
+                "alpha_bootstrap needs at least two units with two or more ratings".to_owned()
+            ))
         );
     }
 
@@ -699,6 +687,7 @@ mod tests {
             run(array![[0, -1], [1, -1]]),
             Err(Error::InsufficientRatings)
         );
+        assert_eq!(run(array![[0, 0], [0, 0]]), Err(Error::NoVariation));
         assert!(run(array![[0, 0], [1, 1]]).is_ok());
     }
 }

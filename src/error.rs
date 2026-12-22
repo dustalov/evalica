@@ -15,6 +15,8 @@ pub enum Error {
     UnknownDistance(String),
     /// No unit has at least two ratings.
     InsufficientRatings,
+    /// The ratings do not vary, so alpha is undefined.
+    NoVariation,
     /// A weight is negative or not finite.
     InvalidWeight,
     /// The weights overflow when summed.
@@ -44,6 +46,7 @@ impl Error {
             Self::UnknownWinner => "UnknownWinnerError",
             Self::UnknownDistance(_) => "UnknownDistanceError",
             Self::InsufficientRatings => "InsufficientRatingsError",
+            Self::NoVariation => "NoVariationError",
             Self::InvalidWeight | Self::WeightOverflow => "WeightError",
             Self::Separated { .. } => "SeparationError",
             Self::ScoreRange => "ScoreRangeError",
@@ -61,6 +64,9 @@ impl fmt::Display for Error {
             Self::UnknownWinner => f.write_str("invalid winner value"),
             Self::UnknownDistance(distance) => write!(f, "Unknown distance '{distance}'"),
             Self::InsufficientRatings => f.write_str("No units have at least 2 ratings."),
+            Self::NoVariation => f.write_str(
+                "alpha is undefined because the expected disagreement is zero: the ratings do not vary",
+            ),
             Self::InvalidWeight => f.write_str("weights must be finite and non-negative"),
             Self::WeightOverflow => f.write_str("weights overflow when summed"),
             Self::Separated { groups, hint } => {
