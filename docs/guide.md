@@ -82,7 +82,7 @@ c -0.697 -0.983 -0.412         3          3             False      0.0
 
 ```
 
-When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
+When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`; for Bradley–Terry and Newman, [take the logarithms](methods.md#getting-intervals-for-any-method) first. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
 
 ## 5. Combine Benchmarks
 

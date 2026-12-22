@@ -109,7 +109,8 @@ def rank_intervals(
     confidence intervals for all the differences, refined step by step (Mogstad et al., 2024).
     Then rank_low is 1 plus the number of clearly better elements, and rank_high is the number
     of elements minus the number of clearly worse ones. Only differences matter,
-    so the scores may have any location, as Bradley-Terry and Elo scores do.
+    so the scores may have any location, as Elo scores do. Bradley-Terry and Newman compare the elements
+    by the ratios of their scores: pass the logarithms of their scores and draws.
 
     Quote:
         Mogstad, M., Romano, J.P., Shaikh, A.M., Wilhelm, D.: Inference for Ranks with Applications

@@ -34,3 +34,5 @@ Elo updates the ratings after every game, so the last games weigh more than the 
 `covariance(method, xs, ys, winners, clusters=...)` is the quick way for `bradley_terry` and `newman`: pass its `scores` and `cov` to `rank_intervals`. The other methods have no closed form in Evalica, and `covariance` rejects them.
 
 `bootstrap(method, xs, ys, winners, clusters=...)` resamples the comparisons, or whole clusters of them, and refits the method. Pass its `distribution` to `rank_intervals(..., draws=...)` to get ranks that hold for all models at once. See [Reading a Leaderboard](uncertainty.md).
+
+`rank_intervals` works with differences, but Bradley–Terry and Newman compare models by the ratios of their scores. For these methods, pass the logarithms of both the scores and the draws.

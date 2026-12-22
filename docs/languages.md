@@ -108,7 +108,7 @@ result.elements.forEach((element, i) =>
 // sushi 1.284 0.682 2.027
 ```
 
-`rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
+`rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python; for Bradley–Terry and Newman, pass the [logarithms](methods.md#getting-intervals-for-any-method) of both. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
 
 ```javascript
 const { rankIntervals } = require("evalica");

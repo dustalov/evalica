@@ -1714,13 +1714,13 @@ def covariance(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    weights: Collection[float] | None = None,
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
+    weights: Collection[float] | None = None,
     win_weight: float | None = None,
     tie_weight: float | None = None,
-    solver: SolverName = SOLVER,
-    *,
     clusters: Collection[Hashable] | None = None,
+    solver: SolverName = SOLVER,
     **kwargs: object,
 ) -> CovarianceResult:
     """
@@ -1749,13 +1749,13 @@ def covariance(
         xs: The left-hand side elements.
         ys: The right-hand side elements.
         winners: The winner elements.
-        weights: The example weights.
         index: The index.
+        weights: The example weights.
         win_weight: The win weight; None keeps the default of the method.
         tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
-        solver: The solver.
         clusters: The cluster of every comparison, such as its prompt or its user; without it,
             every comparison is its own cluster. Fewer than 30 clusters raise a warning.
+        solver: The solver.
         **kwargs: The additional arguments for the ranking method, such as smoothing.
 
     Returns:
