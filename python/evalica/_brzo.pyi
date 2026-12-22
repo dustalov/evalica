@@ -36,6 +36,7 @@ def alpha_bootstrap(
     codes: Any,
     unique_values: Any,
     distance: Any,
+    groups: Any,
     counts: Any,
 ) -> tuple[float, float, float, Incomplete]: ...
 def alpha_confidence_interval(

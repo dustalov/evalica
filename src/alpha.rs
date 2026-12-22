@@ -21,10 +21,11 @@
 
 use crate::checks::check_confidence_level;
 use crate::error::Error;
-use crate::utils::{quantile, student_quantile};
+use crate::method::Interval;
+use crate::utils::{quantile, standard_deviation, student_quantile};
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, CowArray};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, CowArray};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Function type for custom distance metrics.
 /// Takes a slice of unique values and returns a distance matrix.
@@ -470,21 +471,19 @@ pub fn alpha_from_factorized(
     Units::new(matrix_indices, unique_values, distance).alpha()
 }
 
-/// The units with at least two ratings, the only ones that alpha counts and its bootstrap draws.
+/// The rows of the units with at least two ratings, the only ones that alpha counts and its bootstrap draws.
 #[must_use]
-pub fn pairable_units(matrix_indices: &ArrayView2<i64>) -> Array2<i64> {
-    let rows: Vec<usize> = matrix_indices
+pub fn pairable_units(matrix_indices: &ArrayView2<i64>) -> Vec<usize> {
+    matrix_indices
         .rows()
         .into_iter()
         .enumerate()
         .filter(|(_, row)| row.iter().filter(|&&code| code >= 0).count() >= MIN_RATERS)
         .map(|(unit, _)| unit)
-        .collect();
-
-    matrix_indices.select(Axis(0), &rows)
+        .collect()
 }
 
-/// Bootstrap Krippendorff's alpha by resampling whole units.
+/// Bootstrap Krippendorff's alpha by resampling whole units, or whole groups of them.
 ///
 /// Zapf et al. (2016) draw the units with replacement, each with all its ratings, and compute alpha again.
 /// They found that the algorithm of Krippendorff (2006), which draws single pairs of ratings and keeps
@@ -495,28 +494,40 @@ pub fn pairable_units(matrix_indices: &ArrayView2<i64>) -> Array2<i64> {
 /// * `matrix_indices` - Coded matrix with -1 for missing values, one row per unit of [`pairable_units`]
 /// * `unique_values` - Unique values corresponding to the codes
 /// * `distance` - Distance metric to use
-/// * `counts` - How many times every resample draws each unit, as [`crate::method::resample_counts`] gives
+/// * `groups` - The group of every unit, coded from 0; without clusters, give every unit its own
+/// * `counts` - How many times every resample draws each group, as [`crate::method::resample_counts`] gives
 ///
 /// # Errors
 ///
-/// Returns an error when there are no resamples, fewer than two units have two ratings, the counts do not
-/// match the units, the ratings do not vary, the raters never disagree, or the input is invalid as in
+/// Returns an error when there are no resamples, fewer than two units or groups have two ratings, the counts
+/// or the groups do not match, the ratings do not vary, the raters never disagree, or the input is invalid as in
 /// [`alpha_from_factorized`].
 pub fn alpha_bootstrap_from_factorized(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
     distance: Distance,
+    groups: &[usize],
     counts: &ArrayView2<f64>,
 ) -> Result<AlphaBootstrap, Error> {
     check_codes(matrix_indices, unique_values.len())?;
     check_values(&distance, unique_values)?;
 
+    if groups.len() != matrix_indices.nrows() {
+        return Err(Error::LengthMismatch);
+    }
+
     let units = Units::new(matrix_indices, unique_values, distance);
     let (alpha, observed, expected) = units.alpha()?;
 
-    if pairable_units(matrix_indices).nrows() < 2 {
+    let present: BTreeSet<usize> = pairable_units(matrix_indices)
+        .into_iter()
+        .map(|unit| groups[unit])
+        .collect();
+
+    if present.len() < 2 {
         return Err(Error::Value(
-            "alpha_bootstrap needs at least two units with two or more ratings".to_owned(),
+            "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
+                .to_owned(),
         ));
     }
 
@@ -530,7 +541,7 @@ pub fn alpha_bootstrap_from_factorized(
         ));
     }
 
-    if counts.ncols() != matrix_indices.nrows() {
+    if groups.iter().max() != counts.ncols().checked_sub(1).as_ref() {
         return Err(Error::LengthMismatch);
     }
 
@@ -538,7 +549,8 @@ pub fn alpha_bootstrap_from_factorized(
         .rows()
         .into_iter()
         .map(|times| {
-            let (observed, expected) = units.disagreements(&times);
+            let times: Array1<f64> = groups.iter().map(|&group| times[group]).collect();
+            let (observed, expected) = units.disagreements(&times.view());
 
             if expected > 0.0 {
                 1.0 - observed / expected
@@ -653,15 +665,12 @@ pub fn alpha_confidence_interval_from_factorized(
     })
 }
 
-/// The equal-tailed percentile interval of a bootstrap distribution, without its undefined draws.
+/// The equal-tailed percentile interval of a bootstrap distribution and its standard error, without its undefined draws.
 ///
 /// # Errors
 ///
 /// Returns an error if the confidence level is outside (0, 1) or no draw is defined.
-pub fn percentile_interval(
-    distribution: &[f64],
-    confidence_level: f64,
-) -> Result<(f64, f64), Error> {
+pub fn percentile_interval(distribution: &[f64], confidence_level: f64) -> Result<Interval, Error> {
     check_confidence_level(confidence_level)?;
 
     let mut sorted: Vec<f64> = distribution
@@ -679,7 +688,11 @@ pub fn percentile_interval(
     sorted.sort_by(f64::total_cmp);
 
     let tail = (1.0 - confidence_level) / 2.0;
-    Ok((quantile(&sorted, tail), quantile(&sorted, 1.0 - tail)))
+    Ok(Interval {
+        low: quantile(&sorted, tail),
+        high: quantile(&sorted, 1.0 - tail),
+        stderr: standard_deviation(&sorted),
+    })
 }
 
 /// Compute Krippendorff's alpha.
@@ -810,6 +823,7 @@ mod tests {
             &codes.view(),
             &unique_values,
             Distance::Nominal,
+            &(0..codes.nrows()).collect::<Vec<_>>(),
             &resample_counts(codes.nrows(), 5000, Some(12345)).view(),
         )
         .unwrap();
@@ -822,22 +836,30 @@ mod tests {
     fn test_alpha_bootstrap_resamples_units() {
         let codes = array![[0, 0], [1, 1], [0, 1]];
         let values = [1.0, 2.0];
-        let run = |counts: Array2<f64>| {
+        let clustered = |groups: &[usize], counts: Array2<f64>| {
             alpha_bootstrap_from_factorized(
                 &codes.view(),
                 &values,
                 Distance::Nominal,
+                groups,
                 &counts.view(),
             )
         };
+        let run = |counts: Array2<f64>| clustered(&[0, 1, 2], counts);
 
         let result = run(array![[1.0, 1.0, 1.0], [3.0, 0.0, 0.0], [2.0, 1.0, 0.0]]).unwrap();
         assert_approx_eq!(result.distribution[0], result.alpha, epsilon = 1e-12);
         assert!(result.distribution[1].is_nan());
         assert_approx_eq!(result.distribution[2], 1.0, epsilon = 1e-12);
 
-        let (low, high) = percentile_interval(&result.distribution, 0.95).unwrap();
+        let Interval { low, high, stderr } =
+            percentile_interval(&result.distribution, 0.95).unwrap();
         assert!(result.alpha < low && low < high && high <= 1.0);
+        assert_approx_eq!(
+            stderr,
+            (1.0 - result.alpha) / 2.0_f64.sqrt(),
+            epsilon = 1e-12
+        );
         assert!(percentile_interval(&[f64::NAN], 0.95).is_err());
 
         assert_eq!(
@@ -847,6 +869,15 @@ mod tests {
             ))
         );
         assert_eq!(run(array![[1.0, 1.0]]), Err(Error::LengthMismatch));
+
+        let pairs = clustered(&[0, 1, 0], array![[1.0, 1.0], [2.0, 0.0]]).unwrap();
+        let units = run(array![[1.0, 1.0, 1.0], [2.0, 0.0, 2.0]]).unwrap();
+        assert_eq!(pairs, units);
+        assert_eq!(
+            clustered(&[0, 1], array![[1.0, 1.0]]),
+            Err(Error::LengthMismatch)
+        );
+        assert!(clustered(&[0, 0, 0], array![[1.0]]).is_err());
     }
 
     #[test]
@@ -925,16 +956,18 @@ mod tests {
     fn test_alpha_bootstrap_needs_two_units() {
         let codes = array![[0, 1], [0, -1]];
 
-        assert_eq!(pairable_units(&codes.view()), array![[0, 1]]);
+        assert_eq!(pairable_units(&codes.view()), vec![0]);
         assert_eq!(
             alpha_bootstrap_from_factorized(
                 &codes.view(),
                 &[1.0, 2.0],
                 Distance::Nominal,
+                &[0, 1],
                 &array![[1.0, 1.0]].view(),
             ),
             Err(Error::Value(
-                "alpha_bootstrap needs at least two units with two or more ratings".to_owned()
+                "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
+                    .to_owned()
             ))
         );
     }

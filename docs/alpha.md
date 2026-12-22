@@ -221,7 +221,7 @@ You can check the coverage yourself. Ten raters report one of two equally likely
 
 ```
 
-Expect other numbers than from KALPHA: about the same with two raters, and usually a wider interval with more. The bootstrap also takes the units as independent and warns below 30; for related units, use `alpha_confidence_interval` with `clusters`. Both intervals describe the raters at hand, not other raters.
+Expect other numbers than from KALPHA: about the same with two raters, and usually a wider interval with more. The bootstrap takes [related units](#related-units) as `clusters` too, and then draws whole clusters, each with all its units; it warns below 30 units or clusters. Both intervals describe the raters at hand, not other raters.
 
 ## Ratings without Variation
 

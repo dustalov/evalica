@@ -128,6 +128,13 @@ def coded_ratings(draw: st.DrawFn, n_labels: int = 6) -> pd.DataFrame:
     return df
 
 
+@st.composite
+def clustered_ratings(draw: st.DrawFn) -> tuple[pd.DataFrame, list[int]]:
+    codes = draw(coded_ratings())
+    clusters = draw(st.lists(st.integers(0, 3), min_size=codes.shape[1], max_size=codes.shape[1]))
+    return codes, clusters
+
+
 def _relabel(codes: pd.DataFrame, labels: Sequence[object]) -> pd.DataFrame:
     rows = [[None if code is None else labels[code] for code in row] for row in codes.itertuples(index=False)]
     return pd.DataFrame(rows, dtype=object)
@@ -779,31 +786,41 @@ def test_alpha_bootstrap_solver_error() -> None:
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
 @pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
+@pytest.mark.parametrize("clustered", [False, True])
 @settings(max_examples=25)
-@given(codes=coded_ratings(), seed=st.integers(0, 2**32 - 1))
+@given(ratings=clustered_ratings(), seed=st.integers(0, 2**32 - 1))
 def test_alpha_bootstrap_draws_whole_units(
-    codes: pd.DataFrame,
+    ratings: tuple[pd.DataFrame, list[int]],
     seed: int,
+    *,
+    clustered: bool,
     distance: DistanceName,
     solver: SolverName,
 ) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
-    units = codes.loc[:, codes.notna().sum(axis=0) > 1]
-    n_units = units.shape[1]
-    assume(n_units > 1 and evalica.alpha(codes, distance, solver).observed > 0.0)
-    draws = np.random.default_rng(seed).multinomial(n_units, np.full(n_units, 1 / n_units), size=5)
+    codes, clusters = ratings if clustered else (ratings[0], None)
+    pairable = codes.notna().sum(axis=0).to_numpy() > 1
+    groups = np.arange(codes.shape[1]) if clusters is None else np.array(clusters)
+    present = [group for group in dict.fromkeys(groups) if group in groups[pairable]]
+    n_groups = len(present)
+    assume(n_groups > 1 and evalica.alpha(codes, distance, solver).observed > 0.0)
+    draws = np.random.default_rng(seed).multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=5)
     expected = []
 
     for times in draws:
-        resample = units.take(np.repeat(np.arange(n_units), times), axis=1).set_axis(range(n_units), axis=1)
+        drawn = [np.flatnonzero(pairable & (groups == group)) for group in np.repeat(present, times)]
+        units = codes.take(np.concatenate(drawn), axis=1)
+        resample = units.set_axis(range(units.shape[1]), axis=1)
         expected.append(evalica.alpha(resample, distance, solver).alpha if _varies(resample) else np.nan)
 
     assume(not np.isnan(expected).all())
-    result = evalica.alpha_bootstrap(codes, distance, solver, n_resamples=5, random_state=seed)
+    result = evalica.alpha_bootstrap(codes, distance, solver, clusters=clusters, n_resamples=5, random_state=seed)
 
     np.testing.assert_allclose(result.distribution, expected, atol=1e-9)
+    stderr = pd.Series(expected).std() if np.isfinite(expected).sum() > 1 else 0.0
+    assert result.stderr == pytest.approx(stderr, abs=1e-9)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -817,13 +834,6 @@ def test_alpha_bootstrap_chunks_change_nothing(codings: pd.DataFrame, solver: So
         chunked = evalica.alpha_bootstrap(codings, n_resamples=50, random_state=0, solver=solver)
 
     pd.testing.assert_series_equal(chunked.distribution, whole.distribution)
-
-
-@st.composite
-def clustered_ratings(draw: st.DrawFn) -> tuple[pd.DataFrame, list[int]]:
-    codes = draw(coded_ratings())
-    clusters = draw(st.lists(st.integers(0, 3), min_size=codes.shape[1], max_size=codes.shape[1]))
-    return codes, clusters
 
 
 def _has_interval(codes: pd.DataFrame, clusters: Collection[int], distance: DistanceName = "nominal") -> bool:

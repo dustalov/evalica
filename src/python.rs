@@ -436,10 +436,12 @@ fn alpha_bootstrap_pyo3<'py>(
     codes: &Bound<'py, PyAny>,
     unique_values: &Bound<'py, PyAny>,
     distance: &Bound<'py, PyAny>,
+    groups: &Bound<'py, PyAny>,
     counts: &Bound<'py, PyAny>,
 ) -> PyResult<(f64, f64, f64, Py<PyArray1<f64>>)> {
     let codes: PyArrayLike2<'py, i64> = codes.extract()?;
     let unique_values: PyArrayLike1<'py, f64> = unique_values.extract()?;
+    let groups = indices(groups)?;
     let counts: PyArrayLike2<'py, f64> = counts.extract()?;
     let codes_array = codes.as_array();
     let unique_values_array = unique_values.as_array();
@@ -453,6 +455,7 @@ fn alpha_bootstrap_pyo3<'py>(
         &codes_array,
         unique_slice,
         distance_enum,
+        &groups.as_array().to_vec(),
         &counts.as_array(),
     ) {
         Ok(result) => Ok((
