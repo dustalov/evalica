@@ -100,7 +100,7 @@ def test_covariance_coverage(strengths: npt.NDArray[np.float64]) -> None:
     def study(rng: np.random.Generator) -> bool:
         votes = _votes(rng, strengths, 600)
         fit = evalica.covariance(evalica.bradley_terry, *votes)
-        board = evalica.rank_intervals(fit.scores, cov=fit.cov, n_simulations=1000, random_state=rng)
+        board = evalica.rank_intervals(fit, n_simulations=1000, random_state=rng)
         return _contains(board, strengths)
 
     _covers(study, 200)
@@ -115,7 +115,7 @@ def test_covariance_coverage_in_clusters() -> None:
         wins = rng.random(600) < expit(tastes[users, xs] - tastes[users, ys])
         votes = xs.tolist(), ys.tolist(), np.where(wins, Winner.X, Winner.Y).tolist()
         fit = evalica.covariance(evalica.bradley_terry, *votes, clusters=users.tolist())
-        board = evalica.rank_intervals(fit.scores, cov=fit.cov, n_simulations=1000, random_state=rng)
+        board = evalica.rank_intervals(fit, n_simulations=1000, random_state=rng)
         return _contains(board, np.zeros(4))
 
     _covers(study, 200)
@@ -133,7 +133,7 @@ def test_newman_covariance_coverage(v: float) -> None:
         draw = rng.random(600) * (won + lost + tied)
         winners = np.select([draw < won, draw < won + lost], [Winner.X, Winner.Y], Winner.Draw).tolist()
         fit = evalica.covariance(evalica.newman, xs.tolist(), ys.tolist(), winners)
-        board = evalica.rank_intervals(fit.scores, cov=fit.cov, n_simulations=1000, random_state=rng)
+        board = evalica.rank_intervals(fit, n_simulations=1000, random_state=rng)
         return _contains(board, strengths)
 
     _covers(study, 200)
@@ -144,9 +144,7 @@ def test_bootstrap_coverage() -> None:
         votes = _votes(rng, np.zeros(4), 300)
         result = evalica.bootstrap(evalica.average_win_rate, *votes, n_resamples=300, random_state=rng)
         inside = bool(result.low[0] <= 0.5 <= result.high[0])
-        return inside and _contains(
-            evalica.rank_intervals(result.result.scores, draws=result.distribution), np.zeros(4)
-        )
+        return inside and _contains(evalica.rank_intervals(result), np.zeros(4))
 
     # The score interval and the rank intervals must both hold, so their errors add up.
     hits = sum(study(np.random.default_rng(seed)) for seed in range(100))

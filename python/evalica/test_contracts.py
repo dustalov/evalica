@@ -335,7 +335,7 @@ def test_covariance_is_centred_covariance(data: Games, name: str, solver: Solver
 
     pd.testing.assert_series_equal(fit.scores, fit.result.scores.transform(np.log))
     assert fit.scores.sum() == pytest.approx(0, abs=1e-9)
-    evalica.rank_intervals(fit.scores, cov=fit.cov, n_simulations=100)
+    evalica.rank_intervals(fit, n_simulations=100)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)

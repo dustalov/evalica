@@ -178,6 +178,33 @@ pub struct Covariance {
     pub cov: Vec<f64>,
 }
 
+#[wasm_bindgen]
+impl Covariance {
+    /// Finds the rank intervals of the elements, as `evalica.rank_intervals(result)` in Python,
+    /// which draws the normal deviations from another generator.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `ValueError` when the confidence level is outside (0, 1), or `nSimulations` is zero.
+    #[wasm_bindgen(js_name = "rankIntervals")]
+    pub fn rank_intervals(
+        &self,
+        confidence_level: Option<f64>,
+        simultaneous: Option<bool>,
+        n_simulations: Option<usize>,
+        random_state: Option<u64>,
+    ) -> Result<RankIntervals, Error> {
+        rank_intervals_from_covariance_wasm(
+            &self.scores,
+            &self.cov,
+            confidence_level,
+            simultaneous,
+            n_simulations,
+            random_state,
+        )
+    }
+}
+
 /// The bootstrap of a ranking method, in the order of the scored elements.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Debug, PartialEq)]
@@ -198,6 +225,41 @@ pub struct Bootstrap {
     pub missing: Vec<f64>,
     /// The draws, row-major: one row of the scored elements per resample, with `NaN` for a missing draw.
     pub distribution: Vec<f64>,
+    compares_ratios: bool,
+}
+
+#[wasm_bindgen]
+impl Bootstrap {
+    /// Finds the rank intervals of the elements, as `evalica.rank_intervals(result)` in Python.
+    ///
+    /// The scores of Bradley–Terry and Newman are ranked, and `low` and `high` given, as logarithms.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `ValueError` when an element has fewer than two draws, or the confidence level is outside (0, 1).
+    #[wasm_bindgen(js_name = "rankIntervals")]
+    pub fn rank_intervals(
+        &self,
+        confidence_level: Option<f64>,
+        simultaneous: Option<bool>,
+    ) -> Result<RankIntervals, Error> {
+        if !self.compares_ratios {
+            return rank_intervals_wasm(
+                &self.scores,
+                &self.distribution,
+                confidence_level,
+                simultaneous,
+            );
+        }
+
+        let logarithms = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
+        rank_intervals_wasm(
+            &logarithms(&self.scores),
+            &logarithms(&self.distribution),
+            confidence_level,
+            simultaneous,
+        )
+    }
 }
 
 fn winners_view(winners: &[u8]) -> Result<ArrayView1<'_, Winner>, Error> {
@@ -998,6 +1060,7 @@ pub fn bootstrap_wasm(
         stderr: Vec::new(),
         missing: Vec::new(),
         distribution: draws.iter().copied().collect(),
+        compares_ratios: method.0.compares_ratios(),
     };
 
     for (column, &element) in draws.columns().into_iter().zip(&bootstrap.elements) {
@@ -1239,6 +1302,56 @@ mod tests {
             bootstrap_method.map(str::to_owned),
             Some(0),
         )
+    }
+
+    #[wasm_bindgen_test]
+    fn test_rank_intervals_of_results() {
+        let xs = [0, 1, 0, 1, 2, 0, 2, 1].repeat(10);
+        let ys = [1, 2, 2, 0, 0, 1, 1, 0].repeat(10);
+        let winners = [1, 2, 0, 1, 2, 1, 1, 2].repeat(10);
+        let logarithms = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
+        let bootstrap = |method: &MethodJs| {
+            bootstrap_of(method, &xs, &ys, &winners, 3, None, None, None, None).unwrap()
+        };
+
+        for method in [
+            MethodJs::bradley_terry(None, None, None),
+            MethodJs::newman(None, None, None),
+        ] {
+            let result = bootstrap(&method);
+            assert_eq!(
+                result.rank_intervals(None, None).unwrap(),
+                rank_intervals_wasm(
+                    &logarithms(&result.scores),
+                    &logarithms(&result.distribution),
+                    None,
+                    None
+                )
+                .unwrap()
+            );
+
+            let fit =
+                covariance_wasm(&method, &xs, &ys, &winners, 3, None, None, None, None).unwrap();
+            assert_eq!(
+                fit.rank_intervals(None, None, None, Some(0)).unwrap(),
+                rank_intervals_from_covariance_wasm(
+                    &fit.scores,
+                    &fit.cov,
+                    None,
+                    None,
+                    None,
+                    Some(0)
+                )
+                .unwrap()
+            );
+        }
+
+        let result = bootstrap(&MethodJs::counting());
+        assert_eq!(
+            result.rank_intervals(Some(0.9), Some(false)).unwrap(),
+            rank_intervals_wasm(&result.scores, &result.distribution, Some(0.9), Some(false))
+                .unwrap()
+        );
     }
 
     #[wasm_bindgen_test]

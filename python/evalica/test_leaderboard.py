@@ -196,7 +196,7 @@ def test_bootstrap_draws() -> None:
     winners[3::12] = [y] * len(winners[3::12])
 
     result = evalica.bootstrap(evalica.bradley_terry, xs, ys, winners, n_resamples=200, random_state=0)
-    board = evalica.rank_intervals(result.result.scores, draws=result.distribution)
+    board = evalica.rank_intervals(result)
 
     assert board.scores.index[0] == "a"
     assert set(board.scores.index) == {"a", "b", "c"}
@@ -406,6 +406,58 @@ def test_leaderboard_errors(frame: pd.DataFrame, match: str) -> None:
 
         with pytest.raises(ValueError, match=match):
             evalica.leaderboard(frame)
+
+
+def _random_votes(seed: int) -> tuple[list[str], list[str], list[evalica.Winner]]:
+    rng = np.random.default_rng(seed)
+    strengths = np.linspace(-1.5, 1.5, 6)
+    xs = rng.integers(0, 6, 300)
+    ys = (xs + rng.integers(1, 6, 300)) % 6
+    wins = rng.random(300) < 1 / (1 + np.exp(strengths[ys] - strengths[xs]))
+    winners = np.select([rng.random(300) < 0.2, wins], [evalica.Winner.Draw, evalica.Winner.X], evalica.Winner.Y)
+    return [f"m{i}" for i in xs], [f"m{i}" for i in ys], winners.tolist()
+
+
+@pytest.mark.parametrize("seed", range(5))
+@pytest.mark.parametrize("method", [evalica.bradley_terry, evalica.newman])
+def test_rank_intervals_turn_over_with_the_winners(method: evalica.RankingMethod[str], seed: int) -> None:
+    xs, ys, winners = _random_votes(seed)
+    board, swapped = (
+        evalica.rank_intervals(evalica.bootstrap(method, x, y, winners, n_resamples=300, random_state=0))
+        for x, y in [(xs, ys), (ys, xs)]
+    )
+
+    pd.testing.assert_series_equal(board.rank_low, 7 - swapped.rank_high[board.rank_low.index], check_names=False)
+    pd.testing.assert_series_equal(board.low, -swapped.high[board.low.index], check_names=False, atol=1e-3)
+
+
+@pytest.mark.parametrize(
+    "method", ["average_win_rate", "bradley_terry", "counting", "eigen", "elo", "newman", "pagerank"]
+)
+def test_rank_intervals_of_a_bootstrap(method: str) -> None:
+    result = evalica.bootstrap(getattr(evalica, method), *_random_votes(0), n_resamples=200, random_state=0)
+    assert (result.n_resamples, result.confidence_level) == (200, 0.95)
+
+    scores, draws = result.result.scores, result.distribution
+
+    if method in {"bradley_terry", "newman"}:
+        scores, draws = scores.transform(np.log), draws.transform(np.log)
+
+    _same(evalica.rank_intervals(result), evalica.rank_intervals(scores, draws=draws))
+
+
+def test_rank_intervals_of_a_covariance() -> None:
+    fit = evalica.covariance(evalica.bradley_terry, *_random_votes(0))
+    explicit = evalica.rank_intervals(fit.scores, cov=fit.cov, random_state=0)
+    _same(evalica.rank_intervals(fit, random_state=0), explicit)
+
+
+@pytest.mark.parametrize("name", ["cov", "draws", "stderr"])
+def test_rank_intervals_of_a_result_take_no_uncertainty(name: str) -> None:
+    fit = evalica.covariance(evalica.bradley_terry, *_random_votes(0))
+
+    with pytest.raises(ValueError, match="the result has its own uncertainty"):
+        evalica.rank_intervals(fit, **{name: np.eye(6)})  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize("method", [evalica.bradley_terry, evalica.newman])

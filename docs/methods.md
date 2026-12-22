@@ -31,8 +31,35 @@ Elo updates the ratings after every game, so the last games weigh more than the 
 
 ## Getting Intervals for Any Method
 
-`covariance(method, xs, ys, winners, clusters=...)` is the quick way for `bradley_terry` and `newman`: pass its `scores` and `cov` to `rank_intervals`. The other methods have no closed form in Evalica, and `covariance` rejects them.
+Every method goes through the same three steps:
 
-`bootstrap(method, xs, ys, winners, clusters=...)` resamples the comparisons, or whole clusters of them, and refits the method. Pass its `distribution` to `rank_intervals(..., draws=...)` to get ranks that hold for all models at once. See [Reading a Leaderboard](uncertainty.md).
+| Step | Function |
+|---|---|
+| Score the models | `bradley_terry`, `newman`, `eigen`, `pagerank`, `elo`, `counting` or `average_win_rate` |
+| Measure how uncertain the scores are | `covariance(method, ...)`, in closed form, for `bradley_terry` and `newman`; `bootstrap(method, ...)`, by resampling, for any method |
+| Rank the models | `rank_intervals(result)` |
 
-`rank_intervals` works with differences, but Bradley–Terry and Newman compare models by the ratios of their scores. For these methods, pass the logarithms of both the scores and the draws.
+`covariance` and `bootstrap` score the models themselves, take the comparisons that belong together as `clusters=`, and give a result that goes into `rank_intervals` as it is:
+
+```pycon
+>>> from evalica import Winner, bootstrap, bradley_terry, covariance, rank_intervals
+>>> xs = ["a", "a", "b", "b", "c", "a", "c", "b"] * 30
+>>> ys = ["b", "c", "c", "a", "a", "b", "b", "c"] * 30
+>>> X, Y, Draw = Winner.X, Winner.Y, Winner.Draw
+>>> winners = [X, Y, X, Y, Y, X, Draw, X] * 30
+>>> closed_form = covariance(bradley_terry, xs, ys, winners)
+>>> rank_intervals(closed_form, random_state=0).to_frame()[["rank_low", "rank_high"]]
+   rank_low  rank_high
+a         1          1
+b         2          2
+c         3          3
+>>> resampled = bootstrap(bradley_terry, xs, ys, winners, random_state=0)
+>>> rank_intervals(resampled).to_frame()[["rank_low", "rank_high"]]
+   rank_low  rank_high
+a         1          1
+b         2          2
+c         3          3
+
+```
+
+The ranks hold for all the models at once; see [Reading a Leaderboard](uncertainty.md). They come from the differences between the scores. Bradley–Terry and Newman compare models by the ratios of their scores, so `rank_intervals` takes the logarithms of their results, and its `score`, `low` and `high` are log-scores. When you pass your own `scores` with `cov=`, `draws=` or `stderr=`, take the logarithms yourself.

@@ -178,6 +178,13 @@ impl Method {
         }
     }
 
+    /// Whether the method compares the elements by the ratios of their scores, so that the logarithms
+    /// of the scores are to be subtracted (Bradley and Terry, 1952; Davidson, 1970).
+    #[must_use]
+    pub const fn compares_ratios(&self) -> bool {
+        matches!(self, Self::BradleyTerry { .. } | Self::Newman { .. })
+    }
+
     /// The norm that fixes the scale of the scores, for the methods whose scores are defined up to a scale.
     fn norm(&self) -> Option<fn(&[f64]) -> f64> {
         match self {

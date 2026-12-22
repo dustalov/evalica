@@ -74,7 +74,7 @@ Arena-style data has no per-item scores, only which of two models won. `covarian
 ...     evalica.Winner.X,
 ... ] * 30
 >>> fit = evalica.covariance(evalica.bradley_terry, xs, ys, w)
->>> evalica.rank_intervals(fit.scores, cov=fit.cov, random_state=0).to_frame().round(3)
+>>> evalica.rank_intervals(fit, random_state=0).to_frame().round(3)
    score    low   high  rank_low  rank_high  tied_with_leader  missing
 a  0.962  0.658  1.266         1          1              True      0.0
 b -0.265 -0.398 -0.131         2          2             False      0.0
@@ -82,7 +82,7 @@ c -0.697 -0.983 -0.412         3          3             False      0.0
 
 ```
 
-When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties. For any other method, use `bootstrap(..., clusters=...)` and pass its `distribution` to `rank_intervals(..., draws=...)`; for Bradley–Terry and Newman, [take the logarithms](methods.md#getting-intervals-for-any-method) first. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
+When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties. For any other method, use `bootstrap(..., clusters=...)`, whose result goes into `rank_intervals` [the same way](methods.md#getting-intervals-for-any-method). The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
 
 ## 5. Combine Benchmarks
 

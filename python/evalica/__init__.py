@@ -1566,6 +1566,8 @@ class BootstrapResult:
         missing: The share of resamples in which each element has no score.
         distribution: The bootstrap draws (resamples x elements); a missing draw is NaN.
         index: The index of elements.
+        n_resamples: The number of resamples.
+        confidence_level: The confidence level.
 
     """
 
@@ -1576,6 +1578,8 @@ class BootstrapResult:
     missing: pd.Series[float]
     distribution: pd.DataFrame = field(repr=False)
     index: pd.Index
+    n_resamples: int
+    confidence_level: float
 
 
 def bootstrap(
@@ -1728,13 +1732,15 @@ def bootstrap(
         missing=_float_series(np.isnan(draws).mean(axis=0), labels, "missing"),
         distribution=pd.DataFrame(draws, columns=labels),
         index=index,
+        n_resamples=n_resamples,
+        confidence_level=confidence_level,
     )
 
 
 @dataclass(frozen=True)
 class CovarianceResult:
     """
-    The log-scores of a pairwise method with their covariance, for `rank_intervals(scores, cov=cov)`.
+    The log-scores of a pairwise method with their covariance, for `rank_intervals`.
 
     Attributes:
         result: The result of the method, with the scores themselves.
@@ -1769,10 +1775,9 @@ def covariance(
     the score contributions within each cluster. For Newman, the model of Davidson (1970), the covariance includes
     the uncertainty of the tie parameter; without ties, it is the one of Bradley-Terry. The log-scores sum to zero;
     with the `smoothing` of Bradley-Terry, H includes the curvature of the penalty, as in arena-rank.
-    Pass both to `rank_intervals`:
+    Pass the result to `rank_intervals`:
 
-        >>> fit = covariance(bradley_terry, xs, ys, winners, clusters=prompts)
-        >>> rank_intervals(fit.scores, cov=fit.cov)
+        >>> rank_intervals(covariance(bradley_terry, xs, ys, winners, clusters=prompts))
 
     The covariance does not change when all weights are multiplied by the same number,
     so weights say how much each comparison counts relative to the others.
