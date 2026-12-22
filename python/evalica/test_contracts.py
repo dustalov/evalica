@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import inspect
 import warnings
 from functools import partial
 from itertools import combinations
@@ -273,7 +274,7 @@ def test_eigen_is_perron_vector(data: Games, solver: SolverName) -> None:
     assume(_primitive(graph))
 
     xs_indexed, ys_indexed, _ = evalica.indexing(data.xs, data.ys, index)
-    matrices = evalica.matrices(xs_indexed, ys_indexed, data.winners, index, data.weights)
+    matrices = evalica.matrices(xs_indexed, ys_indexed, data.winners, index, weights=data.weights)
     matrix = matrices.win_matrix + 0.5 * matrices.tie_matrix
 
     eigenvalues, eigenvectors = np.linalg.eig(matrix)
@@ -676,6 +677,18 @@ def test_bootstrap_keeps_the_defaults_of_the_method(name: str, solver: SolverNam
         result = evalica.bootstrap(_method(name), xs, ys, winners, n_resamples=2, random_state=0, solver=solver)
 
     pd.testing.assert_series_equal(result.result.scores, expected)
+
+
+def test_options_are_keyword_only() -> None:
+    data = {"method", "xs", "ys", "winners", "xs_indexed", "ys_indexed", "index"}
+    data |= {"data", "distance", "scores", "board", "table", "judge", "humans"}
+
+    for name in evalica.__all__:
+        function = getattr(evalica, name)
+
+        if inspect.isfunction(function):
+            parameters = inspect.signature(function).parameters.values()
+            assert {p.name for p in parameters if p.kind is p.POSITIONAL_OR_KEYWORD} <= data, name
 
 
 X2 = (["a", "b"], ["b", "a"], [Winner.X, Winner.Y])

@@ -751,6 +751,18 @@ def test_alpha_bootstrap_leaves_out_undefined(solver: SolverName) -> None:
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_alpha_bootstrap_takes_a_generator(codings: pd.DataFrame, solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    run = partial(evalica.alpha_bootstrap, codings, n_resamples=10, solver=solver)
+    seeded = run(random_state=0)
+    generated = run(random_state=np.random.default_rng(0))
+
+    pd.testing.assert_series_equal(generated.distribution, seeded.distribution)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
 def test_alpha_bootstrap_negative_random_state_error(solver: SolverName) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
@@ -833,7 +845,7 @@ def test_alpha_bootstrap_draws_whole_units(
     groups = np.arange(codes.shape[1]) if clusters is None else np.array(clusters)
     present = [group for group in dict.fromkeys(groups) if group in groups[pairable]]
     n_groups = len(present)
-    assume(n_groups > 1 and evalica.alpha(codes, distance, solver).observed > 0.0)
+    assume(n_groups > 1 and evalica.alpha(codes, distance, solver=solver).observed > 0.0)
     draws = np.random.default_rng(seed).multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=5)
     expected = []
 
@@ -841,10 +853,12 @@ def test_alpha_bootstrap_draws_whole_units(
         drawn = [np.flatnonzero(pairable & (groups == group)) for group in np.repeat(present, times)]
         units = codes.take(np.concatenate(drawn), axis=1)
         resample = units.set_axis(range(units.shape[1]), axis=1)
-        expected.append(evalica.alpha(resample, distance, solver).alpha if _varies(resample) else np.nan)
+        expected.append(evalica.alpha(resample, distance, solver=solver).alpha if _varies(resample) else np.nan)
 
     assume(not np.isnan(expected).all())
-    result = evalica.alpha_bootstrap(codes, distance, solver, clusters=clusters, n_resamples=5, random_state=seed)
+    result = evalica.alpha_bootstrap(
+        codes, distance, solver=solver, clusters=clusters, n_resamples=5, random_state=seed
+    )
 
     np.testing.assert_allclose(result.distribution, expected, atol=1e-9)
     stderr = pd.Series(expected).std() if np.isfinite(expected).sum() > 1 else 0.0
@@ -909,7 +923,7 @@ def test_alpha_confidence_interval_is_the_limit_of_the_jackknife(
 
     present = np.unique(np.array(clusters)[codes.notna().sum(axis=0).to_numpy() > 1])
     rest = [copies.drop(columns=copies.columns[copied == cluster]) for cluster in present]
-    left_out = np.array([evalica.alpha(data, distance, solver).alpha for data in rest])
+    left_out = np.array([evalica.alpha(data, distance, solver=solver).alpha for data in rest])
     n_clusters = times * len(present)
     jackknife = np.sqrt((n_clusters - 1) * np.mean((left_out - np.mean(left_out)) ** 2))
 
@@ -932,7 +946,7 @@ def test_alpha_confidence_interval_properties(
     assume(_has_interval(codes, clusters, distance))
     result = evalica.alpha_confidence_interval(codes, distance, clusters=clusters, solver=solver)
 
-    point = evalica.alpha(codes, distance, solver)
+    point = evalica.alpha(codes, distance, solver=solver)
     assert (result.alpha, result.observed, result.expected) == (point.alpha, point.observed, point.expected)
     assert result.stderr > 0
     assert -1 <= result.low < result.alpha < result.high <= 1
@@ -1037,7 +1051,7 @@ def test_alpha_warns_about_intervals_without_width(
     with pytest.warns(UserWarning, match="the interval has no width, which does not mean that alpha is certain"):
         result = function(data, distance, solver=solver)
 
-    point = evalica.alpha(data, distance, solver).alpha
+    point = evalica.alpha(data, distance, solver=solver).alpha
     np.testing.assert_allclose([result.alpha, result.low, result.high], point, rtol=1e-12)
     assert result.stderr == pytest.approx(0, abs=1e-12)
     assert not agree or (result.low, result.high) == (1.0, 1.0)

@@ -579,6 +579,7 @@ def matrices(
     ys_indexed: Collection[int],
     winners: Collection[Winner],
     index: pd.Index,
+    *,
     weights: Collection[float] | None = None,
     solver: SolverName = SOLVER,
 ) -> MatricesResult:
@@ -656,9 +657,9 @@ class RankingMethod(Protocol[T_contra]):
         xs: Collection[T_contra],
         ys: Collection[T_contra],
         winners: Collection[Winner],
+        *,
         index: pd.Index | Collection[Hashable] | None = None,
         weights: Collection[float] | None = None,
-        *,
         win_weight: float = ...,
         tie_weight: float = ...,
         solver: SolverName = ...,
@@ -710,6 +711,7 @@ def counting(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -792,6 +794,7 @@ def average_win_rate(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -886,6 +889,7 @@ def bradley_terry(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -1022,6 +1026,7 @@ def newman(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     v_init: float = 0.5,
     weights: Collection[float] | None = None,
@@ -1156,6 +1161,7 @@ def elo(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     initial: float = 1000.0,
     base: float = 10.0,
@@ -1279,6 +1285,7 @@ def eigen(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     weights: Collection[float] | None = None,
     win_weight: float = 1.0,
@@ -1392,6 +1399,7 @@ def pagerank(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
     damping: float = 0.85,
     weights: Collection[float] | None = None,
@@ -1501,6 +1509,7 @@ class ScoreDimensionError(ValueError):
 
 def pairwise_scores(
     scores: npt.NDArray[np.float64],
+    *,
     solver: SolverName = SOLVER,
 ) -> npt.NDArray[np.float64]:
     """
@@ -1576,12 +1585,12 @@ def bootstrap(
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
-    weights: Collection[float] | None = None,
+    *,
     index: pd.Index | Collection[Hashable] | None = None,
+    weights: Collection[float] | None = None,
     win_weight: float | None = None,
     tie_weight: float | None = None,
     solver: SolverName = SOLVER,
-    *,
     clusters: Collection[Hashable] | None = None,
     n_resamples: int = 1000,
     confidence_level: float = 0.95,
@@ -1606,8 +1615,8 @@ def bootstrap(
         xs: The left-hand side elements.
         ys: The right-hand side elements.
         winners: The winner elements.
-        weights: The example weights.
         index: The index.
+        weights: The example weights.
         win_weight: The win weight; None keeps the default of the method.
         tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
         solver: The solver.
@@ -2109,6 +2118,7 @@ def _alpha_inputs(
 def alpha(
     data: pd.DataFrame,
     distance: DistanceFunc[float] | DistanceName = "nominal",
+    *,
     solver: SolverName = SOLVER,
 ) -> AlphaResult:
     """
@@ -2254,12 +2264,12 @@ def _warn_if_few_units(n_units: int) -> None:
 def alpha_bootstrap(
     data: pd.DataFrame,
     distance: DistanceFunc[float] | DistanceName = "nominal",
-    solver: SolverName = SOLVER,
     *,
+    solver: SolverName = SOLVER,
     clusters: Collection[Hashable] | None = None,
     n_resamples: int = 5000,
     confidence_level: float = 0.95,
-    random_state: int | None = None,
+    random_state: int | np.random.Generator | None = None,
 ) -> AlphaBootstrapResult:
     """
     Compute a confidence interval for Krippendorff's alpha by resampling the units.
@@ -2287,7 +2297,7 @@ def alpha_bootstrap(
         clusters: The cluster of every unit, such as the question that several units share.
         n_resamples: Number of bootstrap samples.
         confidence_level: The confidence level.
-        random_state: The random seed (non-negative integer or None).
+        random_state: The random state.
 
     Returns:
         The alpha bootstrap result.
@@ -2297,9 +2307,7 @@ def alpha_bootstrap(
         msg = "n_resamples must be a positive integer"
         raise ValueError(msg)
     _check_confidence_level(confidence_level)
-    if random_state is not None and random_state < 0:
-        msg = "random_state must be a non-negative integer or None"
-        raise ValueError(msg)
+    rng = np.random.default_rng(random_state)
 
     point = alpha(data, distance=distance, solver=solver)
 
@@ -2312,7 +2320,6 @@ def alpha_bootstrap(
         msg = "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
         raise ValueError(msg)
 
-    rng = np.random.default_rng(random_state)
     step = max(1, CHUNK // len(codes))
     chunks = []
 
