@@ -95,7 +95,7 @@ def test_covariance_coverage_in_clusters() -> None:
 
 @pytest.mark.parametrize("v", [0.05, 0.5])
 def test_newman_covariance_coverage(v: float) -> None:
-    strengths = np.linspace(-0.5, 0.5, 5)
+    strengths = np.array([-0.5, -0.25, 0.0, 0.25, 0.5])
 
     def study(rng: np.random.Generator) -> bool:
         xs = rng.integers(0, 5, 600)
