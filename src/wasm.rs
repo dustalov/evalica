@@ -132,6 +132,8 @@ pub struct AlphaBootstrap {
     pub observed: f64,
     /// The expected disagreement.
     pub expected: f64,
+    /// The standard error of alpha.
+    pub stderr: f64,
     /// The lower bound of the confidence interval.
     pub low: f64,
     /// The upper bound of the confidence interval.
@@ -687,13 +689,13 @@ pub fn alpha_confidence_interval_wasm(
 #[wasm_bindgen(js_name = "alphaBootstrap")]
 /// Bootstraps Krippendorff's alpha of factorized ratings, as `evalica.alpha_bootstrap` in Python.
 ///
-/// Every resample draws whole units with replacement. A resample whose ratings do not vary has no alpha:
+/// Every resample draws whole units, or whole clusters of them, with replacement. A resample whose ratings do not vary has no alpha:
 /// it is `NaN` in the distribution and left out of the interval.
 ///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
-/// the ratings do not vary, the raters never disagree, or fewer than two units have two or more ratings.
+/// the ratings do not vary, the raters never disagree, or fewer than two units or clusters have two or more ratings.
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn alpha_bootstrap_wasm(
     codes: &[i64],
@@ -701,6 +703,7 @@ pub fn alpha_bootstrap_wasm(
     n_units: usize,
     n_raters: usize,
     distance: Option<String>,
+    clusters: Option<Vec<usize>>,
     n_resamples: Option<usize>,
     confidence_level: Option<f64>,
     random_state: Option<u64>,
@@ -709,15 +712,24 @@ pub fn alpha_bootstrap_wasm(
     check_confidence_level(confidence_level)?;
 
     let distance = Distance::parse(distance.as_deref().unwrap_or(DISTANCE))?;
-    let codes = alpha::pairable_units(&codes_view(codes, n_units, n_raters)?);
+    let codes = codes_view(codes, n_units, n_raters)?;
+    let clustered = clusters.is_some();
+    let clusters = groups(clusters, n_units)?;
+    let units = alpha::pairable_units(&codes);
+    let groups = groups(
+        Some(units.iter().map(|&unit| clusters[unit]).collect()),
+        units.len(),
+    )?;
+    let n_groups = groups.iter().max().map_or(0, |&group| group + 1);
     let n_resamples = n_resamples.unwrap_or(N_RESAMPLES);
     let result = alpha::alpha_bootstrap_from_factorized(
-        &codes.view(),
+        &codes.select(ndarray::Axis(0), &units).view(),
         unique_values,
         distance,
-        &resample_counts(codes.nrows(), n_resamples, random_state).view(),
+        &groups,
+        &resample_counts(n_groups, n_resamples, random_state).view(),
     )?;
-    let (low, high) = alpha::percentile_interval(&result.distribution, confidence_level)?;
+    let interval = alpha::percentile_interval(&result.distribution, confidence_level)?;
     let undefined = result
         .distribution
         .iter()
@@ -730,14 +742,19 @@ pub fn alpha_bootstrap_wasm(
         ));
     }
 
-    warn_if_few_units(codes.nrows());
+    if clustered {
+        warn_if_few_clusters(n_groups);
+    } else {
+        warn_if_few_units(n_groups);
+    }
 
     Ok(AlphaBootstrap {
         alpha: result.alpha,
         observed: result.observed,
         expected: result.expected,
-        low,
-        high,
+        stderr: interval.stderr,
+        low: interval.low,
+        high: interval.high,
         distribution: result.distribution,
     })
 }
@@ -1511,6 +1528,7 @@ mod tests {
             11,
             4,
             None,
+            None,
             Some(1000),
             None,
             Some(12345),
@@ -1521,6 +1539,28 @@ mod tests {
         assert_abs_diff_eq!(result.alpha, 0.7434211, epsilon = 1e-6);
         assert!(result.low <= result.alpha && result.alpha <= result.high);
         assert!(result.distribution.iter().all(|v| v.is_finite()));
+        assert!(result.stderr > 0.0);
+
+        let of = |clusters: Vec<usize>| {
+            alpha_bootstrap_wasm(
+                &codes,
+                &unique_values,
+                11,
+                4,
+                None,
+                Some(clusters),
+                Some(1000),
+                None,
+                Some(12345),
+            )
+        };
+        assert_eq!(of((0..11).rev().collect()).unwrap(), result);
+        assert!(of(vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5]).unwrap().stderr > 0.0);
+        assert_eq!(of(vec![0; 10]).unwrap_err(), Error::LengthMismatch);
+        assert_eq!(
+            of(vec![0; 11]).unwrap_err().to_string(),
+            "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
+        );
     }
 
     #[wasm_bindgen_test]
@@ -1834,14 +1874,26 @@ mod tests {
             Error::LengthMismatch
         );
 
-        let unit =
-            alpha_bootstrap_wasm(&[0, 1, 0, -1], &[1.0, 2.0], 2, 2, None, None, None, Some(0));
+        let unit = alpha_bootstrap_wasm(
+            &[0, 1, 0, -1],
+            &[1.0, 2.0],
+            2,
+            2,
+            None,
+            None,
+            None,
+            None,
+            Some(0),
+        );
         assert_eq!(
             unit.unwrap_err(),
-            value("alpha_bootstrap needs at least two units with two or more ratings")
+            value(
+                "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
+            )
         );
 
-        let confidence = alpha_bootstrap_wasm(&[0, 0], &[1.0], 1, 2, None, None, Some(1.0), None);
+        let confidence =
+            alpha_bootstrap_wasm(&[0, 0], &[1.0], 1, 2, None, None, None, Some(1.0), None);
         assert_eq!(
             confidence.unwrap_err(),
             value("confidence_level must be between 0 and 1")

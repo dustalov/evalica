@@ -756,6 +756,16 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ValueError,
         "at least two units with two or more ratings",
     ),
+    "one cluster to resample": (
+        partial(evalica.alpha_bootstrap, pd.DataFrame([[1.0, 1.0], [2.0, 1.0]]), clusters=["a", "a"]),
+        ValueError,
+        "at least two units with two or more ratings, or two clusters",
+    ),
+    "cluster length to resample": (
+        partial(evalica.alpha_bootstrap, pd.DataFrame([[1.0, 1.0], [2.0, 1.0]]), clusters=["a"]),
+        evalica.LengthMismatchError,
+        "clusters must have one entry per unit",
+    ),
     "agreement to resample": (
         partial(evalica.alpha_bootstrap, pd.DataFrame([[1.0, 2.0], [1.0, 2.0]])),
         evalica.IntervalUndefinedError,

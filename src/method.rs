@@ -8,7 +8,7 @@ use crate::counting::{average_win_rate, counting};
 use crate::elo::elo;
 use crate::error::Error;
 use crate::linalg::{eigen, pagerank};
-use crate::utils::{Compared, compared, quantile, separation};
+use crate::utils::{Compared, compared, quantile, separation, standard_deviation};
 use crate::{Convergence, Winner};
 
 /// The default weight of a win.
@@ -582,13 +582,7 @@ pub fn interval(
         )));
     }
 
-    let n = kept.len() as f64;
-    let stderr = if kept.len() > 1 {
-        let mean = kept.iter().sum::<f64>() / n;
-        (kept.iter().map(|draw| (draw - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt()
-    } else {
-        0.0
-    };
+    let stderr = standard_deviation(&kept);
 
     kept.sort_by(f64::total_cmp);
     let tail = (1.0 - confidence_level) / 2.0;

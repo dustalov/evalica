@@ -67,7 +67,7 @@ fn main() -> Result<(), evalica::error::Error> {
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance` and `nextPairs`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function. The full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance` and `nextPairs`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function. The full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
 
 ```javascript
 const { bradleyTerry } = require("evalica");
@@ -143,7 +143,7 @@ fit.elements.forEach((element, i) =>
 
 Eight votes are too few to separate three items, so every rank spans 1 to 3, as in Python.
 
-`alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing, in a `BigInt64Array`; its options are `distance`, `clusters` and `confidenceLevel`.
+`alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing, in a `BigInt64Array`; its options are `distance`, `clusters` and `confidenceLevel`. `alphaBootstrap` takes the same ratings and gives the interval by resampling; its options are `distance`, `clusters`, `nResamples`, `confidenceLevel` and `randomState`, a `BigInt`.
 
 `nextPairs(elements, rankLow, rankHigh, total, top)` chooses the pairs to compare next from the rank intervals of the `elements` out of `total`, as `next_pairs` in Python; its options are `size` and `randomState`, a `BigInt`. It returns the indices `xs` and `ys`, which are empty when the top is found.
 

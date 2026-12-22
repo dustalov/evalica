@@ -243,6 +243,7 @@ class AlphaBootstrapResult(AlphaResult):
         alpha: The alpha value.
         observed: The observed disagreement.
         expected: The expected disagreement.
+        stderr: The standard error of alpha: the standard deviation of the distribution.
         low: The lower bound of the confidence interval.
         high: The upper bound of the confidence interval.
         distribution: The alpha of every resample; NaN when its ratings do not vary.
@@ -252,6 +253,7 @@ class AlphaBootstrapResult(AlphaResult):
 
     """
 
+    stderr: float
     low: float
     high: float
     distribution: pd.Series[float]
@@ -2184,9 +2186,7 @@ def alpha_confidence_interval(
         The alpha result with its confidence interval.
 
     """
-    if not 0.0 < confidence_level < 1.0:
-        msg = "confidence_level must be between 0 and 1"
-        raise ValueError(msg)
+    _check_confidence_level(confidence_level)
 
     codes, unique_values, numeric_values = _alpha_inputs(data, distance)
     metric = _custom_distance(distance, unique_values) if callable(distance) else distance
@@ -2226,6 +2226,12 @@ def alpha_confidence_interval(
     )
 
 
+def _check_confidence_level(confidence_level: float) -> None:
+    if not 0.0 < confidence_level < 1.0:
+        msg = "confidence_level must be between 0 and 1"
+        raise ValueError(msg)
+
+
 def _warn_if_few_units(n_units: int) -> None:
     if n_units < FEW_CLUSTERS:
         warnings.warn(
@@ -2241,6 +2247,7 @@ def alpha_bootstrap(
     distance: DistanceFunc[float] | DistanceName = "nominal",
     solver: SolverName = SOLVER,
     *,
+    clusters: Collection[Hashable] | None = None,
     n_resamples: int = 5000,
     confidence_level: float = 0.95,
     random_state: int | None = None,
@@ -2253,7 +2260,8 @@ def alpha_bootstrap(
     in the KALPHA macro, which draws single pairs of ratings as if they were independent and keeps the expected
     disagreement: Zapf et al. (2016) found that its 95% intervals contain the true alpha in only 60% of the cases.
     A resample whose ratings do not vary has no alpha: it is NaN in the distribution and left out of the interval,
-    and a warning counts such resamples. Fewer than 30 units with two or more ratings raise a warning.
+    and a warning counts such resamples. When units are related, their clusters are drawn whole instead.
+    Fewer than 30 units with two or more ratings, or clusters of them, raise a warning.
     Without disagreement, every resample has alpha 1, which would make up an interval without uncertainty,
     so IntervalUndefinedError is raised. alpha_confidence_interval gives an interval without resampling.
 
@@ -2266,6 +2274,7 @@ def alpha_bootstrap(
         data: Ratings by observer (rows) and unit (columns).
         distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
         solver: The solver to use (naive or pyo3).
+        clusters: The cluster of every unit, such as the question that several units share.
         n_resamples: Number of bootstrap samples.
         confidence_level: The confidence level.
         random_state: The random seed (non-negative integer or None).
@@ -2277,9 +2286,7 @@ def alpha_bootstrap(
     if n_resamples <= 0:
         msg = "n_resamples must be a positive integer"
         raise ValueError(msg)
-    if not 0.0 < confidence_level < 1.0:
-        msg = "confidence_level must be between 0 and 1"
-        raise ValueError(msg)
+    _check_confidence_level(confidence_level)
     if random_state is not None and random_state < 0:
         msg = "random_state must be a non-negative integer or None"
         raise ValueError(msg)
@@ -2288,26 +2295,34 @@ def alpha_bootstrap(
 
     codes, unique_values, numeric_values = _alpha_inputs(data, distance)
     metric = _custom_distance(distance, unique_values) if callable(distance) else distance
-    n_units = len(codes)
+    pairable = data.notna().sum(axis=0).to_numpy() > 1
+    codes_of_groups, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
+    n_groups = len(codes_of_groups)
 
-    if n_units < 2:  # noqa: PLR2004
-        msg = "alpha_bootstrap needs at least two units with two or more ratings"
+    if n_groups < 2:  # noqa: PLR2004
+        msg = "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
         raise ValueError(msg)
 
     if point.observed <= 0.0:
         raise IntervalUndefinedError(NO_DISAGREEMENT)
 
     rng = np.random.default_rng(random_state)
-    step = max(1, CHUNK // n_units)
+    step = max(1, CHUNK // len(codes))
     chunks = []
 
     for start in range(0, n_resamples, step):
-        counts = rng.multinomial(n_units, np.full(n_units, 1 / n_units), size=min(step, n_resamples - start))
+        counts = rng.multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=min(step, n_resamples - start))
 
         if solver == "pyo3":
-            *_, chunk = _brzo.alpha_bootstrap(codes, numeric_values, metric, counts.astype(np.float64))
+            *_, chunk = _brzo.alpha_bootstrap(
+                codes,
+                numeric_values,
+                metric,
+                groups.astype(np.uintp),
+                counts.astype(np.float64),
+            )
         else:
-            chunk = _alpha_bootstrap_naive(codes, unique_values, metric, counts)
+            chunk = _alpha_bootstrap_naive(codes, unique_values, metric, counts[:, groups])
 
         chunks.append(chunk)
 
@@ -2326,7 +2341,10 @@ def alpha_bootstrap(
             stacklevel=2,
         )
 
-    _warn_if_few_units(n_units)
+    if clusters is None:
+        _warn_if_few_units(n_groups)
+    else:
+        warn_if_few_clusters(groups, clustered=True)
 
     tail = (1.0 - confidence_level) / 2.0
     low, high = np.quantile(defined, [tail, 1.0 - tail])
@@ -2335,6 +2353,7 @@ def alpha_bootstrap(
         alpha=point.alpha,
         observed=point.observed,
         expected=point.expected,
+        stderr=float(defined.std(ddof=1)) if len(defined) > 1 else 0.0,
         low=float(low),
         high=float(high),
         distribution=pd.Series(distribution, name="alpha"),

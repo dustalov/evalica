@@ -355,6 +355,23 @@ pub fn fsum(values: impl IntoIterator<Item = f64>) -> f64 {
     hi
 }
 
+/// The sample standard deviation, or 0 for fewer than two values.
+#[must_use]
+pub fn standard_deviation(values: &[f64]) -> f64 {
+    if values.len() < 2 {
+        return 0.0;
+    }
+
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    (values
+        .iter()
+        .map(|value| (value - mean).powi(2))
+        .sum::<f64>()
+        / (n - 1.0))
+        .sqrt()
+}
+
 /// The `q`-quantile of sorted values, as `numpy.quantile` computes it, interpolating from the nearer end.
 ///
 /// Hyndman, R.J., Fan, Y.: Sample Quantiles in Statistical Packages.

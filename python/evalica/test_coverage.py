@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import warnings
+from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -80,7 +81,12 @@ def test_alpha_confidence_interval_coverage(raters: int) -> None:
     _covers(study, 500)
 
 
-def test_alpha_confidence_interval_coverage_in_clusters() -> None:
+@pytest.mark.parametrize(
+    "interval", [evalica.alpha_confidence_interval, partial(evalica.alpha_bootstrap, n_resamples=200)]
+)
+def test_alpha_coverage_in_clusters(
+    interval: Callable[..., evalica.AlphaConfidenceIntervalResult | evalica.AlphaBootstrapResult],
+) -> None:
     # The raters guess on 30% of the questions, each with five units, and are right with probability 0.95 on the others.
     truth = 1 - (0.3 * 0.5 + 0.7 * 2 * 0.95 * 0.05) / 0.5
     questions = np.repeat(np.arange(40), 5)
@@ -89,7 +95,7 @@ def test_alpha_confidence_interval_coverage_in_clusters() -> None:
         labels = rng.random(200) < 0.5
         correct = np.where(rng.random(40) < 0.3, 0.5, 0.95)[questions]
         ratings = np.where(rng.random((3, 200)) < correct, labels, ~labels).astype(int)
-        result = evalica.alpha_confidence_interval(pd.DataFrame(ratings), clusters=questions)
+        result = interval(pd.DataFrame(ratings), clusters=questions)
         return result.low <= truth <= result.high
 
     _covers(study, 500)
