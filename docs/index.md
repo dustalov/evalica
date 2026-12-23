@@ -94,12 +94,12 @@ fn main() -> Result<(), evalica::error::Error> {
 :sync: javascript
 
 ```javascript
-const { elo } = require("evalica");
+const { Winner, elo } = require("evalica");
 
 const items = ["pizza", "burger", "sushi"];
 const xs = [0, 1, 0];
 const ys = [1, 2, 2];
-const winners = [1, 2, 0]; // 1 = X won, 2 = Y won, 0 = draw
+const winners = [Winner.X, Winner.Y, Winner.Draw];
 
 const result = elo(xs, ys, winners, items.length);
 result.elements.forEach((element, i) => console.log(items[element], result.scores[i].toFixed(6)));

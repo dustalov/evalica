@@ -10,7 +10,7 @@ pub enum Error {
     /// An index is out of range.
     IndexOutOfRange,
     /// A winner code is not a known winner.
-    UnknownWinner(u8),
+    UnknownWinner(String),
     /// The distance is not a known distance.
     UnknownDistance(String),
     /// No unit has at least two ratings.

@@ -133,7 +133,7 @@ impl TryFrom<u8> for Winner {
             0 => Ok(Self::Draw),
             1 => Ok(Self::X),
             2 => Ok(Self::Y),
-            _ => Err(error::Error::UnknownWinner(value)),
+            _ => Err(error::Error::UnknownWinner(value.to_string())),
         }
     }
 }
@@ -180,6 +180,6 @@ mod tests {
         assert_eq!(strided, array![Winner::X, Winner::Y, Winner::Y]);
 
         let invalid = Winner::view_from(&codes.slice(s![1..;2])).unwrap_err();
-        assert_eq!(invalid, crate::error::Error::UnknownWinner(7));
+        assert_eq!(invalid, crate::error::Error::UnknownWinner("7".to_owned()));
     }
 }

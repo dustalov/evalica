@@ -67,13 +67,14 @@ fn main() -> Result<(), evalica::error::Error> {
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance` and `nextPairs`. They take arrays of indices and winners (`1` when X won, `2` when Y won, `0` for a draw); the options are optional and in the order of the Rust function. The full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance` and `nextPairs`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
 
 ```javascript
-const { bradleyTerry } = require("evalica");
+const { Winner, bradleyTerry } = require("evalica");
 
 const items = ["pizza", "burger", "sushi"];
-const result = bradleyTerry([0, 1, 0, 1], [1, 2, 2, 0], [1, 2, 0, 1], items.length);
+const result = bradleyTerry(
+    [0, 1, 0, 1], [1, 2, 2, 0], [Winner.X, Winner.Y, Winner.Draw, Winner.X], items.length);
 
 result.elements.forEach((element, i) => console.log(items[element], result.scores[i].toFixed(3)));
 // pizza 0.855
@@ -91,7 +92,36 @@ await init();
 
 Python gives the same scores for `bradley_terry([0, 1, 0, 1], [1, 2, 2, 0], [Winner.X, Winner.Y, Winner.Draw, Winner.X])`.
 
-`bootstrap(method, xs, ys, winners, total)` refits a method built by `Method` on resampled comparisons, as `bootstrap` in Python; its options follow in the order `weights`, `winWeight`, `tieWeight`, `clusters`, `nResamples`, `confidenceLevel`, `bootstrapMethod` and `randomState`, a `BigInt`. It returns the full fit with `low`, `high`, `stderr`, `missing` and the `distribution` of the draws, one row of the scored elements per resample. The resamples come from another generator than NumPy's, so the intervals agree with Python's in distribution, not digit for digit.
+When your data has names rather than indices, number the names first:
+
+```javascript
+const { Winner, elo } = require("evalica");
+
+const votes = [
+    { a: "pizza", b: "burger", winner: "a" },
+    { a: "burger", b: "sushi", winner: "b" },
+    { a: "pizza", b: "sushi", winner: "tie" },
+];
+const outcome = { a: Winner.X, b: Winner.Y, tie: Winner.Draw };
+
+const items = [...new Set(votes.flatMap((vote) => [vote.a, vote.b]))];
+const index = new Map(items.map((item, i) => [item, i]));
+
+const result = elo(
+    votes.map((vote) => index.get(vote.a)),
+    votes.map((vote) => index.get(vote.b)),
+    votes.map((vote) => outcome[vote.winner]),
+    items.length,
+    { k: 32 },
+);
+
+result.elements.forEach((element, i) => console.log(items[element], result.scores[i].toFixed(1)));
+// pizza 1016.0
+// burger 968.7
+// sushi 1015.3
+```
+
+`bootstrap(method, xs, ys, winners, total)` refits a method built by `Method` on resampled comparisons, as `bootstrap` in Python; its options are `weights`, `winWeight`, `tieWeight`, `clusters`, `nResamples`, `confidenceLevel`, `bootstrapMethod` and `randomState`. It returns the full fit with `low`, `high`, `stderr`, `missing` and the `distribution` of the draws, one row of the scored elements per resample. The resamples come from another generator than NumPy's, so the intervals agree with Python's in distribution, not digit for digit.
 
 ```javascript
 const { Method, bootstrap } = require("evalica");
@@ -100,8 +130,7 @@ const items = ["pizza", "burger", "sushi"];
 const xs = [0, 1, 0, 1, 2, 0, 2, 1];
 const ys = [1, 2, 2, 0, 0, 1, 1, 0];
 const winners = [1, 2, 0, 1, 2, 1, 1, 2];
-const result = bootstrap(Method.bradleyTerry(undefined, undefined, 1.0), xs, ys, winners, items.length,
-    undefined, undefined, undefined, undefined, 1000, 0.95, "percentile", 42n);
+const result = bootstrap(Method.bradleyTerry({ smoothing: 1 }), xs, ys, winners, items.length, { randomState: 42 });
 
 result.elements.forEach((element, i) =>
     console.log(items[element], result.scores[i].toFixed(3), result.low[i].toFixed(3), result.high[i].toFixed(3)));
@@ -110,7 +139,7 @@ result.elements.forEach((element, i) =>
 // sushi 1.284 0.682 2.027
 ```
 
-The results of `bootstrap` and `covariance` rank themselves: `result.rankIntervals()` is `rank_intervals(result)` in Python. Its options are `confidenceLevel` and `simultaneous`, and for `covariance` also `nSimulations` and `randomState`, a `BigInt`. For your own scores, `rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python; for Bradley–Terry and Newman, pass the [logarithms](methods.md#getting-intervals-for-any-method) of both. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
+The results of `bootstrap` and `covariance` rank themselves: `result.rankIntervals()` is `rank_intervals(result)` in Python. Its options are `confidenceLevel` and `simultaneous`, and for `covariance` also `nSimulations` and `randomState`. For your own scores, `rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python; for Bradley–Terry and Newman, pass the [logarithms](methods.md#getting-intervals-for-any-method) of both. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
 
 ```javascript
 const { rankIntervals } = require("evalica");
@@ -122,7 +151,7 @@ console.log(Array.from(result.rankLow), Array.from(result.rankHigh));
 // [ 1, 2, 3 ] [ 1, 2, 3 ]
 ```
 
-`covariance(method, xs, ys, winners, total)` fits `Method.bradleyTerry()` or `Method.newman()` and returns the logarithms of its scores in `scores`, their `cov`, row-major, and `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options follow in the order `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous`, `nSimulations` and `randomState`, a `BigInt`.
+`covariance(method, xs, ys, winners, total)` fits `Method.bradleyTerry()` or `Method.newman()` and returns the logarithms of its scores in `scores`, their `cov`, row-major, and `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options are `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous`, `nSimulations` and `randomState`.
 
 ```javascript
 const { Method, covariance } = require("evalica");
@@ -132,7 +161,7 @@ const xs = [0, 1, 0, 1, 2, 0, 2, 1];
 const ys = [1, 2, 2, 0, 0, 1, 1, 0];
 const winners = [1, 2, 0, 1, 2, 1, 1, 2];
 const fit = covariance(Method.bradleyTerry(), xs, ys, winners, items.length);
-const result = fit.rankIntervals(0.95, true, 10000, 42n);
+const result = fit.rankIntervals({ randomState: 42 });
 
 fit.elements.forEach((element, i) =>
     console.log(items[element], fit.scores[i].toFixed(3), result.rankLow[i], result.rankHigh[i]));
@@ -143,8 +172,8 @@ fit.elements.forEach((element, i) =>
 
 Eight votes are too few to separate three items, so every rank spans 1 to 3, as in Python.
 
-`alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing, in a `BigInt64Array`; its options are `distance`, `clusters` and `confidenceLevel`. `alphaBootstrap` takes the same ratings and gives the interval by resampling; its options are `distance`, `clusters`, `nResamples`, `confidenceLevel` and `randomState`, a `BigInt`.
+`alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing; its options are `distance`, `clusters` and `confidenceLevel`. `alphaBootstrap` takes the same ratings and gives the interval by resampling; its options are `distance`, `clusters`, `nResamples`, `confidenceLevel` and `randomState`.
 
-`nextPairs(elements, rankLow, rankHigh, total, top)` chooses the pairs to compare next from the rank intervals of the `elements` out of `total`, as `next_pairs` in Python; its options are `size` and `randomState`, a `BigInt`. It returns the indices `xs` and `ys`, which are empty when the top is found.
+`nextPairs(elements, rankLow, rankHigh, total, top)` chooses the pairs to compare next from the rank intervals of the `elements` out of `total`, as `next_pairs` in Python; its options are `size` and `randomState`. It returns the indices `xs` and `ys`, which are empty when the top is found.
 
 A ranking has `scores`, the `elements` they belong to, the `absent` elements that were never compared, and the `iterations` of an iterative method (8 here). Invalid input throws an `Error` whose `name` is the Python exception name, such as `LengthMismatchError`; see [Errors](errors.md). A method that stops at its iteration limit warns with `console.warn`.

@@ -43,7 +43,7 @@ $ make check
 
 This runs every check of the CI, which calls the same targets of the `Makefile`: formatting, Clippy and the Rust tests, the oldest supported Rust, the WebAssembly build and its tests, the linters and type checkers, the tests of both implementations, the command line, the documentation and the metadata. To run some of them, name them: `make rust coverage`; `make -k check` goes on past a failure. The Python tools run through `uv run`.
 
-The `wasm` target needs the WebAssembly target, `rustup target add wasm32-unknown-unknown`, and the test runner of `wasm-bindgen-cli`; if the runner is missing, the target prints the command that installs the right version.
+The `wasm` and `js` targets need Node.js, the WebAssembly target, `rustup target add wasm32-unknown-unknown`, and `wasm-bindgen-cli`; if it is missing, `make wasm` prints the command that installs the right version.
 
 The `docs` target runs the case studies, which download their data, and `meta` downloads its tools; both need the network.
 
@@ -51,7 +51,7 @@ The `docs` target runs the case studies, which download their data, and `meta` d
 
 Every method has a pure-Python reference in `python/evalica/` and a Rust core in `src/`, which Python and JavaScript both call. A change touches all of them:
 
-- A check of the input goes into the Python reference and the Rust core, into the `ERRORS` table of `python/evalica/test_contracts.py`, which runs it against every implementation, and into `test_checks` in `src/wasm.rs`.
+- A check of the input goes into the Python reference and the Rust core, into the `ERRORS` table of `python/evalica/test_contracts.py`, which runs it against every implementation, and into the `_checks` tests of `src/wasm.rs`.
 - A new error needs a variant in `src/error.rs`, a Python class in `python/evalica/__init__.py`, its mapping in `src/python.rs` and an entry in `docs/errors.md`.
 - A new option on a method has the same default in Python, Rust and JavaScript (`src/wasm.rs`).
 - After changing a function exposed to Python, regenerate the type stubs with `uv run scripts/stubs.sh`.
