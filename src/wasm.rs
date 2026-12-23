@@ -8,8 +8,9 @@ use crate::covariance::covariance;
 use crate::error::Error;
 use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
 use crate::method::{
-    BASE, Comparisons, DAMPING, Fit, INITIAL, K, LIMIT, Method, SCALE, SMOOTHING, TOLERANCE,
-    V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap, interval, resample_counts,
+    BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, Fit, INITIAL, K, LIMIT, Method, Newman,
+    PageRank, SCALE, SMOOTHING, TOLERANCE, V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap,
+    interval, resamples,
 };
 use js_sys::{Array, BigInt, Float64Array, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2};
@@ -527,7 +528,7 @@ struct Input {
     ys: Vec<usize>,
     winners: Vec<Winner>,
     total: usize,
-    weights: Vec<f64>,
+    weights: Option<Vec<f64>>,
     win_weight: f64,
     tie_weight: f64,
 }
@@ -555,7 +556,7 @@ impl Input {
             ys: indices("ys", ys)?,
             winners: winners_of(winners)?,
             total,
-            weights: weights.unwrap_or_else(|| vec![1.0; xs.len()]),
+            weights,
             win_weight,
             tie_weight,
         })
@@ -567,13 +568,10 @@ impl Input {
             ys: ArrayView1::from(&self.ys),
             winners: ArrayView1::from(&self.winners),
             total: self.total,
+            weights: self.weights.as_ref().map(ArrayView1::from),
             win_weight: self.win_weight,
-            tie_weight: self.tie_weight,
+            tie_weight: Some(self.tie_weight),
         }
-    }
-
-    fn weights(&self) -> ArrayView1<'_, f64> {
-        ArrayView1::from(&self.weights)
     }
 }
 
@@ -589,7 +587,7 @@ fn rank(
     let mut options = Options::new(options)?;
     let method = read(&mut options)?;
     let input = Input::read(&method, xs, ys, winners, total, options)?;
-    let fit = method.fit(&input.comparisons(), &input.weights())?;
+    let fit = method.fit(&input.comparisons())?;
     Ok(Ranking::from_fit(&method, &fit))
 }
 
@@ -612,43 +610,43 @@ fn distance_of(options: &mut Options) -> Result<Distance, Error> {
 }
 
 fn read_bradley_terry(options: &mut Options) -> Result<Method, Error> {
-    Ok(Method::BradleyTerry {
+    Ok(Method::BradleyTerry(BradleyTerry {
         tolerance: options.number("tolerance")?.unwrap_or(TOLERANCE),
         limit: options.count("limit")?.unwrap_or(LIMIT),
         smoothing: options.number("smoothing")?.unwrap_or(SMOOTHING),
-    })
+    }))
 }
 
 fn read_newman(options: &mut Options) -> Result<Method, Error> {
-    Ok(Method::Newman {
+    Ok(Method::Newman(Newman {
         v_init: options.number("vInit")?.unwrap_or(V_INIT),
         tolerance: options.number("tolerance")?.unwrap_or(TOLERANCE),
         limit: options.count("limit")?.unwrap_or(LIMIT),
-    })
+    }))
 }
 
 fn read_eigen(options: &mut Options) -> Result<Method, Error> {
-    Ok(Method::Eigen {
+    Ok(Method::Eigen(Eigen {
         tolerance: options.number("tolerance")?.unwrap_or(TOLERANCE),
         limit: options.count("limit")?.unwrap_or(LIMIT),
-    })
+    }))
 }
 
 fn read_pagerank(options: &mut Options) -> Result<Method, Error> {
-    Ok(Method::PageRank {
+    Ok(Method::PageRank(PageRank {
         damping: options.number("damping")?.unwrap_or(DAMPING),
         tolerance: options.number("tolerance")?.unwrap_or(TOLERANCE),
         limit: options.count("limit")?.unwrap_or(LIMIT),
-    })
+    }))
 }
 
 fn read_elo(options: &mut Options) -> Result<Method, Error> {
-    Ok(Method::Elo {
+    Ok(Method::Elo(Elo {
         initial: options.number("initial")?.unwrap_or(INITIAL),
         base: options.number("base")?.unwrap_or(BASE),
         scale: options.number("scale")?.unwrap_or(SCALE),
         k: options.number("k")?.unwrap_or(K),
-    })
+    }))
 }
 
 #[wasm_bindgen(js_name = "counting")]
@@ -996,7 +994,7 @@ pub fn alpha_bootstrap_wasm(
         unique_values,
         distance,
         &groups,
-        &resample_counts(n_groups, n_resamples, random_state).view(),
+        resamples(n_groups, n_resamples, random_state),
     )?;
     let interval = alpha::percentile_interval(&result.distribution, confidence_level)?;
     let undefined = result
@@ -1290,13 +1288,11 @@ pub fn bootstrap_wasm(
         }
     };
 
-    let counts = resample_counts(n_groups, n_resamples, random_state);
     let result = bootstrap(
         &method.0,
         &input.comparisons(),
-        &input.weights(),
-        &ArrayView1::from(&groups),
-        &counts.view(),
+        &groups,
+        resamples(n_groups, n_resamples, random_state),
     )?;
 
     if let Some(convergence) = result.unconverged {
@@ -1376,12 +1372,7 @@ pub fn covariance_wasm(
     let input = Input::read(method, xs, ys, winners, total, options)?;
     let clustered = clusters.is_some();
     let groups = groups(clusters, xs.len())?;
-    let result = covariance(
-        method,
-        &input.comparisons(),
-        &input.weights(),
-        &ArrayView1::from(&groups),
-    )?;
+    let result = covariance(method, &input.comparisons(), &groups)?;
     let ranking = Ranking::from_fit(method, &result.fit);
 
     if clustered && !ranking.elements.is_empty() {

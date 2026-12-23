@@ -522,6 +522,7 @@ pub fn ndtri(p: f64) -> f64 {
     if q < 0.0 { -value } else { value }
 }
 
+/// The data that the tests of several modules share.
 #[cfg(test)]
 pub mod fixtures {
     use crate::Winner;

@@ -36,7 +36,7 @@
 ## Installation
 
 - Python: `pip install evalica` or `conda install conda-forge::evalica`
-- Rust: `cargo add evalica ndarray` (API on [docs.rs](https://docs.rs/evalica))
+- Rust: `cargo add evalica` (API on [docs.rs](https://docs.rs/evalica))
 - JavaScript: `npm install evalica` (API on [jsDocs.io](https://www.jsdocs.io/package/evalica))
 
 [Rust and JavaScript](https://evalica.readthedocs.io/latest/languages.html) shows how to call Evalica from both.

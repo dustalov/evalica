@@ -60,10 +60,9 @@ Strings are categorical labels, so `interval` and `ratio` need numbers; convert 
 :sync: rust
 
 ```rust
-use evalica::alpha::{Distance, alpha_confidence_interval_from_factorized};
-use ndarray::array;
+use evalica::{alpha::{Distance, alpha_confidence_interval_from_factorized}, ndarray::array};
 
-fn main() -> Result<(), evalica::error::Error> {
+fn main() -> Result<(), evalica::Error> {
     // one row per unit, one column per rater: the index of the rating in `values`, or -1 if missing
     let codes = array![
         [0, 0, -1, 0],

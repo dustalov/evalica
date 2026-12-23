@@ -16,8 +16,8 @@ use crate::error::Error;
 use crate::leaderboard::{Ranks, clearly_better, next_pairs, rank_draws};
 use crate::linalg::{eigen, pagerank};
 use crate::method::{
-    BASE, Comparisons, DAMPING, INITIAL, K, LIMIT, Method, SCALE, SMOOTHING, TOLERANCE, V_INIT,
-    bootstrap,
+    BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, INITIAL, K, LIMIT, Method, Newman,
+    PageRank, SCALE, SMOOTHING, TOLERANCE, V_INIT, bootstrap,
 };
 use crate::utils::{compared, separation};
 use crate::utils::{matrices, pairwise_scores};
@@ -454,7 +454,7 @@ fn alpha_bootstrap_pyo3<'py>(
         unique_slice,
         distance_enum,
         &groups.as_array().to_vec(),
-        &counts.as_array(),
+        counts.as_array().rows(),
     ) {
         Ok(result) => Ok((
             result.alpha,
@@ -579,28 +579,28 @@ fn method_from(
     Ok(match name {
         "counting" => Method::Counting,
         "average_win_rate" => Method::AverageWinRate,
-        "bradley_terry" => Method::BradleyTerry {
+        "bradley_terry" => Method::BradleyTerry(BradleyTerry {
             tolerance,
             limit,
             smoothing: smoothing.unwrap_or(SMOOTHING),
-        },
-        "newman" => Method::Newman {
+        }),
+        "newman" => Method::Newman(Newman {
             v_init: v_init.unwrap_or(V_INIT),
             tolerance,
             limit,
-        },
-        "eigen" => Method::Eigen { tolerance, limit },
-        "pagerank" => Method::PageRank {
+        }),
+        "eigen" => Method::Eigen(Eigen { tolerance, limit }),
+        "pagerank" => Method::PageRank(PageRank {
             damping: damping.unwrap_or(DAMPING),
             tolerance,
             limit,
-        },
-        "elo" => Method::Elo {
+        }),
+        "elo" => Method::Elo(Elo {
             initial: initial.unwrap_or(INITIAL),
             base: base.unwrap_or(BASE),
             scale: scale.unwrap_or(SCALE),
             k: k.unwrap_or(K),
-        },
+        }),
         _ => return Err(PyValueError::new_err(format!("unknown method {name:?}"))),
     })
 }
@@ -648,15 +648,15 @@ fn bootstrap_pyo3<'py>(
         ys: ys.as_array(),
         winners: winners_view(&winners)?,
         total,
+        weights: Some(weights.as_array()),
         win_weight,
-        tie_weight,
+        tie_weight: Some(tie_weight),
     };
     let result = bootstrap(
         &method,
         &comparisons,
-        &weights.as_array(),
-        &groups.as_array(),
-        &counts.as_array(),
+        &groups.as_array().to_vec(),
+        counts.as_array().rows(),
     )?;
 
     Ok((
@@ -700,15 +700,11 @@ fn covariance_pyo3<'py>(
         ys: ys.as_array(),
         winners: winners_view(&winners)?,
         total,
+        weights: Some(weights.as_array()),
         win_weight,
-        tie_weight,
+        tie_weight: Some(tie_weight),
     };
-    let result = covariance(
-        &method,
-        &comparisons,
-        &weights.as_array(),
-        &groups.as_array(),
-    )?;
+    let result = covariance(&method, &comparisons, &groups.as_array().to_vec())?;
 
     Ok(result.cov.into_pyarray(py).unbind())
 }
