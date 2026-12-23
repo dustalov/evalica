@@ -13,7 +13,7 @@ from scipy.special import ndtri
 
 import evalica
 
-from . import PYO3_AVAILABLE, SOLVER, SolverError, _brzo
+from . import SOLVER, _brzo, _check_solver
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Hashable, Iterator
@@ -180,8 +180,7 @@ def rank_intervals(
     scores = _scores(scores)
     _check_level(confidence_level)
 
-    if solver == "pyo3" and not PYO3_AVAILABLE:
-        raise SolverError(solver)
+    _check_solver(solver)
 
     point = scores.to_numpy().astype(np.float64)
     basis: Basis
@@ -194,9 +193,7 @@ def rank_intervals(
             covariance = np.diag(_stderr(stderr, scores.index) ** 2)
             basis = "summaries"
 
-        if not isinstance(n_simulations, (int, np.integer)) or n_simulations < 1:
-            msg = "n_simulations must be a positive integer"
-            raise ValueError(msg)
+        check_positive("n_simulations", n_simulations)
 
         rng = np.random.default_rng(random_state)
         by_score = np.argsort(-point, kind="stable")
@@ -316,11 +313,10 @@ def next_pairs(
     elif not isinstance(index, pd.Index):
         index = pd.Index(list(index))
     _check_index(index, labels)
-    _check_positive("top", top)
-    _check_positive("size", size)
+    check_positive("top", top)
+    check_positive("size", size)
 
-    if solver == "pyo3" and not PYO3_AVAILABLE:
-        raise SolverError(solver)
+    _check_solver(solver)
 
     rank_low = board.rank_low.to_numpy()
     rank_high = board.rank_high.reindex(labels).to_numpy()
@@ -357,7 +353,7 @@ def _check_index(index: pd.Index, labels: pd.Index) -> None:
         raise ValueError(msg)
 
 
-def _check_positive(name: str, value: object) -> None:
+def check_positive(name: str, value: object) -> None:
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
         msg = f"{name} must be a positive integer"
         raise ValueError(msg)
@@ -507,7 +503,7 @@ def leaderboard(
     )
 
     counts = numerator.notna().sum(axis=1).to_numpy()
-    missing = pd.Series(1 - counts / numerator.shape[1], index=models, name="missing")
+    missing = pd.Series(1 - counts / scores["item"].nunique(), index=models, name="missing")
 
     return dataclasses.replace(board, missing=missing.reindex(board.scores.index))
 
@@ -906,6 +902,10 @@ def _score_table(scores: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, npt.
         msg = "scores must be finite; leave out the rows without a score"
         raise ValueError(msg)
 
+    if len(columns) == 2 and (data["denominator"] < 0).any():  # noqa: PLR2004
+        msg = "denominators must be non-negative"
+        raise ValueError(msg)
+
     if "cluster" in data.columns:
         labelled = scores.dropna(subset=["cluster"]).groupby("item")["cluster"].nunique().gt(1).any()
 
@@ -953,6 +953,10 @@ def _check_table(scores: pd.DataFrame) -> list[str]:
         raise ValueError(msg)
 
     keys = ["model", "item", "sample"] if "sample" in scores.columns else ["model", "item"]
+
+    if scores[keys].isna().any(axis=None):
+        msg = f"the columns {keys} must not have missing values"
+        raise ValueError(msg)
 
     if scores.duplicated(keys).any():
         msg = "several rows have the same model and item; number the repeated runs in a sample column"

@@ -318,6 +318,18 @@ def test_leaderboard_ratio_matches_bootstrap() -> None:
     )
 
 
+def test_leaderboard_item_without_scores() -> None:
+    scores = pd.DataFrame(
+        [(model, item, np.nan if item == 0 else float(item % 2)) for model in "ab" for item in range(4)],
+        columns=["model", "item", "score"],
+    )
+
+    with pytest.warns(UserWarning, match="with fewer than"):
+        board = evalica.leaderboard(scores, random_state=0)
+
+    assert board.missing.to_dict() == {"a": 0.25, "b": 0.25}
+
+
 def test_leaderboard_ragged() -> None:
     df = _table(np.random.default_rng(5)).drop(columns="cluster")
     ragged = df[~((df["model"] == "m0") & (df["item"].str[1:].astype(int) % 4 == 0))]
@@ -408,6 +420,14 @@ def test_leaderboard_warns_on_few_items() -> None:
         (
             pd.DataFrame({"model": ["a", "a"], "item": [1, 2], "score": [1.0, 0.0], "cluster": ["x", None]}),
             "clusters must not be missing",
+        ),
+        (
+            pd.DataFrame({"model": ["a", "a", "a"], "item": [1, 2, None], "score": [1.0, 0.0, 1.0]}),
+            r"the columns \['model', 'item'\] must not have missing values",
+        ),
+        (
+            pd.DataFrame({"model": ["a", "a"], "item": [1, 2], "numerator": [2, 1], "denominator": [2, -1]}),
+            "denominators must be non-negative",
         ),
     ],
 )
@@ -663,7 +683,7 @@ def test_corrected_needs_the_same_clusters() -> None:
 
 
 def test_rank_intervals_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("evalica._leaderboard.PYO3_AVAILABLE", False)
+    monkeypatch.setattr(evalica, "PYO3_AVAILABLE", False)
 
     with pytest.raises(evalica.SolverError):
         evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0], solver="pyo3")
@@ -758,7 +778,7 @@ def test_next_pairs_meet_a_lone_element(solver: SolverName) -> None:
 
 def test_next_pairs_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
     board = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0])
-    monkeypatch.setattr("evalica._leaderboard.PYO3_AVAILABLE", False)
+    monkeypatch.setattr(evalica, "PYO3_AVAILABLE", False)
 
     with pytest.raises(evalica.SolverError):
         evalica.next_pairs(board, top=1, solver="pyo3")

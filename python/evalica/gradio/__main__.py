@@ -108,16 +108,16 @@ def handler(
     if not pd.Series(["left", "right", "winner"]).isin(df_pairs.columns).all():
         raise gr.Error("Columns must exist: left, right, winner")  # noqa: EM101, TRY003
 
-    if not df_pairs["winner"].isin(pd.Series(["left", "right", "tie"])).all():
-        raise gr.Error("Allowed winner values: left, right, tie")  # noqa: EM101, TRY003
-
-    df_pairs = df_pairs[["left", "right", "winner"]]
-
-    df_pairs = df_pairs.dropna(axis=0)
-
     df_pairs["winner"] = df_pairs["winner"].str.lower().map(WINNERS)
 
-    scores = invoke(algorithm, df_pairs["left"], df_pairs["right"], df_pairs["winner"])
+    if df_pairs["winner"].isna().any():
+        raise gr.Error("Allowed winner values: left, right, tie")  # noqa: EM101, TRY003
+
+    try:
+        winners = [Winner(winner) for winner in df_pairs["winner"].astype(int)]
+        scores = invoke(algorithm, df_pairs["left"], df_pairs["right"], winners)
+    except ValueError as e:
+        raise gr.Error(f"Computation error: {e}") from e  # noqa: EM102, TRY003
 
     df_result = scores.to_frame(name="score")
     df_result.index.name = "item"

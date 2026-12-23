@@ -25,6 +25,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import IO
 
+import numpy as np
 import pandas as pd
 
 import evalica
@@ -40,14 +41,18 @@ WINNERS = {
 def read_csv(f: IO[str]) -> tuple[list[str], list[str], list[Winner]]:
     df_input = pd.read_csv(f, dtype=str)
 
-    df_input["winner"] = df_input["winner"].str.lower().map(WINNERS)
-    df_input = df_input[~df_input["winner"].isna()]
+    if missing := [column for column in ("left", "right", "winner") if column not in df_input.columns]:
+        msg = f"the input has no columns {missing}; it needs left, right and winner"
+        raise ValueError(msg)
 
-    xs = df_input["left"].tolist()
-    ys = df_input["right"].tolist()
-    ws = [Winner(w) for w in df_input["winner"].astype(int)]
+    winners = df_input["winner"].str.lower().map(WINNERS)
 
-    return xs, ys, ws
+    if winners.isna().any():
+        row = int(np.argmax(winners.isna()))
+        msg = f"invalid winner {df_input['winner'].iloc[row]!r} in comparison {row + 1}; use left, right or tie"
+        raise ValueError(msg)
+
+    return df_input["left"].tolist(), df_input["right"].tolist(), [Winner(winner) for winner in winners.astype(int)]
 
 
 def read_alpha_csv(f: IO[str]) -> pd.DataFrame:
@@ -83,7 +88,8 @@ def write_alpha_csv(f: IO[str], result: AlphaResult) -> None:
 
 def invoke(args: argparse.Namespace, f_in: IO[str]) -> pd.Series[float]:
     algorithm: evalica.RankingMethod[str] = args.algorithm
-    return algorithm(*read_csv(f_in)).scores
+    options = {"smoothing": args.smoothing} if "smoothing" in args else {}
+    return algorithm(*read_csv(f_in), **options).scores
 
 
 def invoke_alpha(args: argparse.Namespace, f_in: IO[str]) -> AlphaResult:
@@ -102,12 +108,11 @@ ALGORITHMS = {
 }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Evalica v" + evalica.__version__)
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="evalica", description="Evalica v" + evalica.__version__)
     parser.add_argument("-i", "--input", help="input.csv", required=True, type=Path)
     parser.add_argument("-o", "--output", help="output.csv", type=Path)
     parser.add_argument("--version", action="version", version="Evalica v" + evalica.__version__)
-    parser.set_defaults()
 
     subparsers = parser.add_subparsers(required=True, dest="command")
 
@@ -118,6 +123,14 @@ def main() -> None:
         subparser = pairwise_subparsers.add_parser(name)
         subparser.set_defaults(algorithm=algorithm)
 
+        if algorithm is evalica.bradley_terry:
+            subparser.add_argument(
+                "--smoothing",
+                type=float,
+                default=0.0,
+                help="pseudo-count added to every item, so that the scores always exist (default: 0)",
+            )
+
     alpha_parser = subparsers.add_parser("alpha", help="Krippendorff's alpha")
     alpha_parser.add_argument(
         "-d",
@@ -127,10 +140,13 @@ def main() -> None:
         help="distance metric (default: nominal)",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
-    with args.input.open(encoding="UTF-8") as f_in:
-        result = invoke_alpha(args, f_in) if args.command == "alpha" else invoke(args, f_in)
+    try:
+        with args.input.open(encoding="UTF-8") as f_in:
+            result = invoke_alpha(args, f_in) if args.command == "alpha" else invoke(args, f_in)
+    except (OSError, TypeError, ValueError) as e:
+        parser.exit(1, f"evalica: error: {e}\n")
 
     with args.output.open("w", encoding="UTF-8") if args.output else nullcontext(sys.stdout) as f_out:
         if isinstance(result, AlphaResult):
