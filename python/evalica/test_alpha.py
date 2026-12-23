@@ -3,7 +3,6 @@ from __future__ import annotations
 import io
 import re
 import string
-import sys
 import unittest.mock
 from functools import partial
 from typing import TYPE_CHECKING
@@ -610,19 +609,13 @@ def test_alpha_custom_distance_solvers_match() -> None:
     assert result_pyo3.expected == pytest.approx(result_naive.expected)
 
 
-def test_alpha_solver_error() -> None:
-    with unittest.mock.patch.dict(sys.modules, {"evalica._brzo": None}):
-        sys.modules.pop("evalica", None)
+def test_alpha_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
+    data = pd.DataFrame([[1, 2], [2, 3]])
 
-        with pytest.warns():
-            import evalica  # noqa: PLC0415
-
-        assert not evalica.PYO3_AVAILABLE
-
-        data = pd.DataFrame([[1, 2], [2, 3]])
-
+    for function in (evalica.alpha, evalica.alpha_bootstrap, evalica.alpha_confidence_interval):
         with pytest.raises(evalica.SolverError, match="The 'pyo3' solver is not available"):
-            evalica.alpha(data, solver="pyo3")
+            function(data, solver="pyo3")
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -806,24 +799,6 @@ def test_alpha_bootstrap_pyo3_custom_distance() -> None:
     assert res_custom.solver == "pyo3"
 
 
-def test_alpha_bootstrap_solver_error() -> None:
-    with unittest.mock.patch.dict(sys.modules, {"evalica._brzo": None}):
-        sys.modules.pop("evalica", None)
-
-        with pytest.warns():
-            import evalica  # noqa: PLC0415
-
-        assert not evalica.PYO3_AVAILABLE
-
-        data = pd.DataFrame([[1, 2], [2, 3]])
-
-        with pytest.raises(evalica.SolverError, match="The 'pyo3' solver is not available"):
-            evalica.alpha_bootstrap(data, solver="pyo3")
-
-        with pytest.raises(evalica.SolverError, match="The 'pyo3' solver is not available"):
-            evalica.alpha_confidence_interval(data, solver="pyo3")
-
-
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
 @pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
 @pytest.mark.parametrize("clustered", [False, True])
@@ -872,7 +847,7 @@ def test_alpha_bootstrap_chunks_change_nothing(codings: pd.DataFrame, solver: So
 
     whole = evalica.alpha_bootstrap(codings, n_resamples=50, random_state=0, solver=solver)
 
-    with unittest.mock.patch("evalica.RESAMPLED", 1):
+    with unittest.mock.patch("evalica._resampling.RESAMPLED", 1):
         chunked = evalica.alpha_bootstrap(codings, n_resamples=50, random_state=0, solver=solver)
 
     pd.testing.assert_series_equal(chunked.distribution, whole.distribution)

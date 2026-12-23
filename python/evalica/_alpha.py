@@ -11,17 +11,12 @@ import numpy as np
 import numpy.typing as npt
 from scipy.special import stdtrit
 
-from . import (
-    DistanceName,
-    InsufficientRatingsError,
-    NoVariationError,
-    UnknownDistanceError,
-)
+from ._errors import InsufficientRatingsError, NoVariationError, UnknownDistanceError
 
 if TYPE_CHECKING:
     import pandas as pd
 
-    from . import DistanceFunc
+    from ._agreement import DistanceFunc, DistanceName
 
 MIN_RATERS = 2
 """The ratings that a unit needs to count."""

@@ -13,14 +13,15 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import ndtri
 
-import evalica
-
-from . import SOLVER, _brzo, _check_solver
+from ._inputs import FEW_CLUSTERS, check_positive
+from ._rankings import BradleyTerryResult, NewmanResult
+from ._solver import SOLVER, _brzo, _check_solver
+from ._uncertainty import BootstrapResult, CovarianceResult
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Hashable, Iterator
 
-    from . import BootstrapResult, CovarianceResult, SolverName
+    from ._solver import SolverName
 
 Basis = Literal["covariance", "draws", "summaries"]
 """The source of the uncertainty of a leaderboard."""
@@ -30,14 +31,6 @@ FEW_ITEMS = 300
 The number of items below which the intervals get a warning.
 
 Bowyer et al. (2025), arXiv:2503.01747: no normal intervals in LLM evaluation with fewer than a few hundred items.
-"""
-
-FEW_CLUSTERS = 30
-"""
-The number of clusters below which the intervals get a warning.
-
-Cameron and Miller (2015), Section VI: with few clusters, the intervals are too narrow. They give no exact limit:
-few means fewer than 20 to 50 clusters, and 30 lies in this range.
 """
 
 FEW_DRAWS = 200
@@ -123,7 +116,7 @@ def _estimate(
     """Return the scores to subtract from each other, with their covariance or draws."""
     given = sum(value is not None for value in (cov, draws, stderr))
 
-    if not isinstance(scores, (evalica.BootstrapResult, evalica.CovarianceResult)):
+    if not isinstance(scores, (BootstrapResult, CovarianceResult)):
         if given != 1:
             msg = "pass exactly one of cov, draws, or stderr"
             raise ValueError(msg)
@@ -134,10 +127,10 @@ def _estimate(
         msg = "the result has its own uncertainty; pass no cov, draws, or stderr with it"
         raise ValueError(msg)
 
-    if isinstance(scores, evalica.CovarianceResult):
+    if isinstance(scores, CovarianceResult):
         return scores.scores, scores.cov, None
 
-    if isinstance(scores.result, (evalica.BradleyTerryResult, evalica.NewmanResult)):
+    if isinstance(scores.result, (BradleyTerryResult, NewmanResult)):
         # Bradley and Terry (1952), Davidson (1970): the probabilities depend only on the ratios of the scores.
         return scores.result.scores.transform(np.log), None, scores.distribution.transform(np.log)
 
@@ -370,13 +363,6 @@ def _check_index(index: pd.Index, labels: pd.Index) -> None:
 
     if len(lost) > 0:
         msg = f"index has no {lost.tolist()}"
-        raise ValueError(msg)
-
-
-def check_positive(name: str, value: object) -> None:
-    """Raise an error that names the argument unless it is a positive integer."""
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
-        msg = f"{name} must be a positive integer"
         raise ValueError(msg)
 
 
@@ -994,18 +980,6 @@ def _warn_if_few(per_model: npt.NDArray[np.intp], models: pd.Index, *, clustered
         warnings.warn(
             f"only {np.min(per_model[few])} {unit}{' with human scores' if human else ''} for {models[few].tolist()}; "
             f"with fewer than {threshold}, the intervals can be too narrow",
-            UserWarning,
-            stacklevel=3,
-        )
-
-
-def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> None:
-    """Warn that the intervals can be too narrow with fewer than `FEW_CLUSTERS` clusters."""
-    n_clusters = len(np.unique(groups))
-
-    if clustered and 0 < n_clusters < FEW_CLUSTERS:
-        warnings.warn(
-            f"only {n_clusters} clusters; with fewer than {FEW_CLUSTERS}, the intervals can be too narrow",
             UserWarning,
             stacklevel=3,
         )
