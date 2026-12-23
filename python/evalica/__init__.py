@@ -54,7 +54,7 @@ class ScoreRangeError(ScoresUndefinedError):
 
 
 class SolverError(RuntimeError):
-    """The requested solver is not available."""
+    """The requested solver is unknown or not available."""
 
     def __init__(self, solver: str) -> None:
         """
@@ -64,7 +64,16 @@ class SolverError(RuntimeError):
             solver: The solver name.
 
         """
-        super().__init__(f"The '{solver}' solver is not available")
+        super().__init__(f"The '{solver}' solver is not available; use {' or '.join(map(repr, _available_solvers()))}")
+
+
+def _available_solvers() -> list[SolverName]:
+    return ["pyo3", "naive"] if PYO3_AVAILABLE else ["naive"]
+
+
+def _check_solver(solver: str) -> None:
+    if solver not in _available_solvers():
+        raise SolverError(solver)
 
 
 class SeparationError(ScoresUndefinedError):
@@ -336,6 +345,7 @@ from ._leaderboard import (  # noqa: E402
     CHUNK,
     FEW_CLUSTERS,
     Leaderboard,
+    check_positive,
     leaderboard,
     next_pairs,
     rank_intervals,
@@ -399,18 +409,30 @@ def _wrap_weights(weights: Collection[float] | npt.NDArray[np.float64] | None, n
 
 
 def _wrap_winners(winners: Collection[Winner] | npt.NDArray[Any]) -> npt.NDArray[np.uint8]:
-    if isinstance(winners, (np.ndarray, pd.Series)) and winners.dtype.kind in "biu":
+    if isinstance(winners, (np.ndarray, pd.Series)) and np.asarray(winners).dtype.kind in "biu":
         array = np.asarray(winners)
     else:
-        try:
-            array = np.frombuffer(bytes(list(winners)), np.uint8)
-        except (TypeError, ValueError) as e:
-            raise UnknownWinnerError from e
+        winners = list(winners)
 
-    if array.ndim != 1 or not np.isin(array, (Winner.Draw, Winner.X, Winner.Y)).all():
-        raise UnknownWinnerError
+        try:
+            array = np.frombuffer(bytes(winners), np.uint8)
+        except (TypeError, ValueError) as e:
+            raise _unknown_winner(winners) from e
+
+    if array.ndim != 1:
+        msg = "winners must be one-dimensional"
+        raise UnknownWinnerError(msg)
+
+    if not np.isin(array, WINNERS).all():
+        raise _unknown_winner(array.tolist())
 
     return array.astype(np.uint8, copy=False)
+
+
+def _unknown_winner(winners: Collection[Any]) -> UnknownWinnerError:
+    unknown = next(winner for winner in winners if not isinstance(winner, numbers.Integral) or winner not in WINNERS)
+    msg = f"invalid winner value {unknown!r}; use Winner.X, Winner.Y or Winner.Draw"
+    return UnknownWinnerError(msg)
 
 
 def _wrap_indices(indices: Collection[int], total: int) -> npt.NDArray[np.uintp]:
@@ -479,11 +501,20 @@ def _indexing(
     elif not isinstance(index, pd.Index):
         index = _as_index(index)
 
-    xi = index.get_indexer(_as_index(xs))
-    yi = index.get_indexer(_as_index(ys))
+    if not index.is_unique:
+        msg = "index must have unique labels"
+        raise ValueError(msg)
+
+    if index.hasnans:
+        msg = "elements must not be missing; leave out the comparisons without both elements"
+        raise ValueError(msg)
+
+    left, right = _as_index(xs), _as_index(ys)
+    xi, yi = index.get_indexer(left), index.get_indexer(right)
 
     if (xi < 0).any() or (yi < 0).any():
-        msg = "Unknown element in reindexing"
+        unknown = left[xi < 0].append(right[yi < 0]).unique()
+        msg = f"index has no {unknown.tolist()}"
         raise TypeError(msg)
 
     return xi.astype(np.uintp), yi.astype(np.uintp), index
@@ -497,8 +528,14 @@ def _prepare(
     index: pd.Index | Collection[Hashable] | None,
 ) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp], npt.NDArray[np.uint8], npt.NDArray[np.float64], pd.Index]:
     xs_indexed, ys_indexed, index = _indexing(xs, ys, index)
+    winners_array, weights_array = _wrap_winners(winners), _wrap_weights(weights, len(xs_indexed))
+    lengths = [len(xs_indexed), len(ys_indexed), len(winners_array), len(weights_array)]
 
-    return xs_indexed, ys_indexed, _wrap_winners(winners), _wrap_weights(weights, len(xs_indexed)), index
+    if len(set(lengths)) > 1:
+        msg = "xs, ys, winners and weights must have the same length, not {}, {}, {} and {}".format(*lengths)
+        raise LengthMismatchError(msg)
+
+    return xs_indexed, ys_indexed, winners_array, weights_array, index
 
 
 def _compared(
@@ -518,8 +555,7 @@ def _compared(
     Comparisons of an element with itself are ignored. If a hint is given, the scores exist only
     when the graph of wins and ties is strongly connected, so a separated graph raises SeparationError with the hint.
     """
-    if solver == "pyo3" and not PYO3_AVAILABLE:
-        raise SolverError(solver)
+    _check_solver(solver)
 
     if solver == "pyo3":
         win_matrix, tie_matrix, present = _brzo.compared(
@@ -604,10 +640,9 @@ def matrices(
     winners = _wrap_winners(winners)
     weights = _wrap_weights(weights, len(xs_indexed))
 
-    if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
+    _check_solver(solver)
 
+    if solver == "pyo3":
         win_matrix, tie_matrix = _brzo.matrices(
             xs=xs_indexed,
             ys=ys_indexed,
@@ -1198,10 +1233,9 @@ def elo(
     """
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
-    if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
+    _check_solver(solver)
 
+    if solver == "pyo3":
         scores = _brzo.elo(
             xs=xs_indexed,
             ys=ys_indexed,
@@ -1508,7 +1542,7 @@ class ScoreDimensionError(ValueError):
 
 
 def pairwise_scores(
-    scores: npt.NDArray[np.float64],
+    scores: npt.ArrayLike,
     *,
     solver: SolverName = SOLVER,
 ) -> npt.NDArray[np.float64]:
@@ -1523,13 +1557,14 @@ def pairwise_scores(
         The matrix representing pairwise scores between the elements.
 
     """
+    scores = np.asarray(scores, dtype=np.float64)
+
     if scores.ndim != 1:
         raise ScoreDimensionError(scores.ndim)
 
-    if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
+    _check_solver(solver)
 
+    if solver == "pyo3":
         pairwise: npt.NDArray[np.float64] = _brzo.pairwise_scores(scores)
         return pairwise
 
@@ -1547,8 +1582,7 @@ def pairwise_frame(scores: pd.Series[float]) -> pd.DataFrame:
         The data frame representing pairwise scores between the elements.
 
     """
-    arr = np.asarray(scores.array, dtype=np.float64)
-    return pd.DataFrame(pairwise_scores(arr), index=scores.index, columns=scores.index)
+    return pd.DataFrame(pairwise_scores(scores), index=scores.index, columns=scores.index)
 
 
 @dataclass(frozen=True)
@@ -1632,16 +1666,11 @@ def bootstrap(
         The bootstrap result.
 
     """
-    weights_array = _wrap_weights(weights, len(xs))
-
-    if len(weights_array) != len(xs):
-        raise LengthMismatchError
-
+    _check_solver(solver)
+    _, _, _, weights_array, index = _prepare(xs, ys, winners, weights, index)
     groups = _clusters(clusters, len(xs))
     n_groups = int(np.max(groups, initial=-1)) + 1
     _check_bootstrap(n_groups, n_resamples, confidence_level, bootstrap_method, clustered=clusters is not None)
-
-    _, _, index = _indexing(xs, ys, index)
 
     options: dict[str, Any] = {
         **{
@@ -1742,8 +1771,8 @@ class CovarianceResult:
 
     Attributes:
         result: The result of the method, with the scores themselves.
-        scores: The logarithms of the scores, which sum to zero.
-        cov: The covariance of the log-scores.
+        scores: The logarithms of the scores, which sum to zero, best first.
+        cov: The covariance of the log-scores, with the rows and columns in the order of the scores.
 
     """
 
@@ -1804,6 +1833,8 @@ def covariance(
         The log-scores with their covariance, and the result of the method.
 
     """
+    _check_solver(solver)
+
     options: dict[str, Any] = {
         **{
             name: value for name, value in (("win_weight", win_weight), ("tie_weight", tie_weight)) if value is not None
@@ -1859,10 +1890,12 @@ def covariance(
             smoothing=arguments.get("smoothing", 0.0),
         )
 
+    order = labels.get_indexer(result.scores.index)
+
     return CovarianceResult(
         result=result,
         scores=result.scores.transform(np.log),
-        cov=pd.DataFrame(cov, index=labels, columns=labels),
+        cov=pd.DataFrame(cov[np.ix_(order, order)], index=result.scores.index, columns=result.scores.index),
     )
 
 
@@ -1934,9 +1967,7 @@ def _check_bootstrap(
         msg = "bootstrap needs at least two comparisons, or two clusters"
         raise ValueError(msg)
 
-    if n_resamples < 1:
-        msg = "n_resamples must be positive"
-        raise ValueError(msg)
+    check_positive("n_resamples", n_resamples)
 
     if not 0 < confidence_level < 1:
         msg = "confidence_level must be between 0 and 1"
@@ -2067,6 +2098,19 @@ def _factorize_matrix(matrix: npt.NDArray[np.object_]) -> tuple[npt.NDArray[np.i
     return codes.reshape(matrix.shape), np.asarray(labels, dtype=np.object_)
 
 
+def _ratings(data: pd.DataFrame | npt.ArrayLike) -> pd.DataFrame:
+    if isinstance(data, pd.DataFrame):
+        return data
+
+    matrix = np.asarray(data, dtype=object)
+
+    if matrix.ndim != 2:  # noqa: PLR2004
+        msg = "data must have one row per rater and one column per unit"
+        raise ValueError(msg)
+
+    return pd.DataFrame(matrix)
+
+
 def _alpha_inputs(
     data: pd.DataFrame,
     distance: DistanceFunc[float] | DistanceName,
@@ -2080,7 +2124,7 @@ def _alpha_inputs(
     Factorize the ratings and validate them against the distance once for both solvers.
 
     Args:
-        data: Ratings by observer (rows) and unit (columns).
+        data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
         distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
 
     Returns:
@@ -2116,7 +2160,7 @@ def _alpha_inputs(
 
 
 def alpha(
-    data: pd.DataFrame,
+    data: pd.DataFrame | npt.ArrayLike,
     distance: DistanceFunc[float] | DistanceName = "nominal",
     *,
     solver: SolverName = SOLVER,
@@ -2132,7 +2176,7 @@ def alpha(
     sets it to 0, irr for R to 1 and statsmodels to NaN; Evalica makes up no value.
 
     Args:
-        data: Ratings by observer (rows) and unit (columns).
+        data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
         distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
         solver: The solver to use (naive or pyo3).
 
@@ -2140,12 +2184,10 @@ def alpha(
         The alpha result.
 
     """
-    codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
+    _check_solver(solver)
+    codes, unique_values, numeric_values, metric = _alpha_inputs(_ratings(data), distance)
 
     if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
-
         _alpha, observed, expected = _brzo.alpha(codes, numeric_values, metric)
     else:
         _alpha, observed, expected = _alpha_naive(codes, unique_values, metric)
@@ -2159,7 +2201,7 @@ def alpha(
 
 
 def alpha_confidence_interval(
-    data: pd.DataFrame,
+    data: pd.DataFrame | npt.ArrayLike,
     distance: DistanceFunc[float] | DistanceName = "nominal",
     *,
     clusters: Collection[Hashable] | None = None,
@@ -2184,7 +2226,7 @@ def alpha_confidence_interval(
         <https://arxiv.org/abs/2210.13265>.
 
     Args:
-        data: Ratings by observer (rows) and unit (columns).
+        data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
         distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
         clusters: The cluster of every unit, such as the question that several units share.
         confidence_level: The confidence level.
@@ -2194,16 +2236,15 @@ def alpha_confidence_interval(
         The alpha result with its confidence interval.
 
     """
+    _check_solver(solver)
     _check_confidence_level(confidence_level)
 
+    data = _ratings(data)
     codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
     pairable = data.notna().sum(axis=0).to_numpy() > 1
     _, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
 
     if solver == "pyo3":
-        if not PYO3_AVAILABLE:
-            raise SolverError(solver)
-
         result = _brzo.alpha_confidence_interval(
             codes,
             numeric_values,
@@ -2262,7 +2303,7 @@ def _warn_if_few_units(n_units: int) -> None:
 
 
 def alpha_bootstrap(
-    data: pd.DataFrame,
+    data: pd.DataFrame | npt.ArrayLike,
     distance: DistanceFunc[float] | DistanceName = "nominal",
     *,
     solver: SolverName = SOLVER,
@@ -2291,7 +2332,7 @@ def alpha_bootstrap(
         <https://doi.org/10.1186/s12874-016-0200-9>.
 
     Args:
-        data: Ratings by observer (rows) and unit (columns).
+        data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
         distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
         solver: The solver to use (naive or pyo3).
         clusters: The cluster of every unit, such as the question that several units share.
@@ -2303,12 +2344,11 @@ def alpha_bootstrap(
         The alpha bootstrap result.
 
     """
-    if n_resamples <= 0:
-        msg = "n_resamples must be a positive integer"
-        raise ValueError(msg)
+    check_positive("n_resamples", n_resamples)
     _check_confidence_level(confidence_level)
     rng = np.random.default_rng(random_state)
 
+    data = _ratings(data)
     point = alpha(data, distance=distance, solver=solver)
 
     codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)

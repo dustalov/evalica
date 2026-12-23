@@ -97,11 +97,12 @@ Repository = "https://github.com/dustalov/evalica"
 
 [tool.coverage.run]
 source = ["python/evalica"]
-omit = ["python/evalica/__main__.py", "python/evalica/gradio/*.py"]
+omit = ["python/evalica/gradio/*.py"]
 
 [tool.coverage.report]
 exclude_also = [
     "if TYPE_CHECKING:",
+    "if __name__ == .__main__.:",
     "pytest.skip",
 ]
 fail_under = 100

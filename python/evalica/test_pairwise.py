@@ -974,7 +974,7 @@ def test_bootstrap_clusters() -> None:
     ("kwargs", "error", "match"),
     [
         ({"weights": [1.0] * 5}, evalica.LengthMismatchError, None),
-        ({"n_resamples": 0}, ValueError, "n_resamples must be positive"),
+        ({"n_resamples": 0}, ValueError, "n_resamples must be a positive integer"),
         ({"confidence_level": 1.0}, ValueError, "confidence_level must be between 0 and 1"),
         ({"bootstrap_method": "normal"}, ValueError, "bootstrap_method must be percentile, basic, or BCa"),
     ],
@@ -1189,7 +1189,7 @@ def test_invalid_winners(
 
     xs, ys, winners = call
 
-    with pytest.raises(evalica.UnknownWinnerError, match="invalid winner value"):
+    with pytest.raises(evalica.UnknownWinnerError, match=r"invalid winner value|winners must be one-dimensional"):
         method(xs, ys, cast("Collection[evalica.Winner]", winners), solver=solver)
 
 

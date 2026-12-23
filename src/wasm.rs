@@ -1721,7 +1721,7 @@ mod tests {
         );
         assert_eq!(
             bootstrap_error(None, Some(0), None, None),
-            value("n_resamples must be positive")
+            value("n_resamples must be a positive integer")
         );
         assert_eq!(
             bootstrap_error(None, None, Some(1.0), None),

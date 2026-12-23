@@ -537,7 +537,9 @@ pub fn check_bootstrap(
     }
 
     if n_resamples < 1 {
-        return Err(Error::Value("n_resamples must be positive".to_owned()));
+        return Err(Error::Value(
+            "n_resamples must be a positive integer".to_owned(),
+        ));
     }
 
     check_confidence_level(confidence_level)

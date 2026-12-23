@@ -10,7 +10,7 @@ pub enum Error {
     /// An index is out of range.
     IndexOutOfRange,
     /// A winner code is not a known winner.
-    UnknownWinner,
+    UnknownWinner(u8),
     /// The distance is not a known distance.
     UnknownDistance(String),
     /// No unit has at least two ratings.
@@ -43,7 +43,7 @@ impl Error {
         match self {
             Self::LengthMismatch => "LengthMismatchError",
             Self::IndexOutOfRange => "IndexError",
-            Self::UnknownWinner => "UnknownWinnerError",
+            Self::UnknownWinner(_) => "UnknownWinnerError",
             Self::UnknownDistance(_) => "UnknownDistanceError",
             Self::InsufficientRatings => "InsufficientRatingsError",
             Self::NoVariation => "NoVariationError",
@@ -61,7 +61,10 @@ impl fmt::Display for Error {
         match self {
             Self::LengthMismatch => f.write_str("mismatching input shapes"),
             Self::IndexOutOfRange => f.write_str("index out of range"),
-            Self::UnknownWinner => f.write_str("invalid winner value"),
+            Self::UnknownWinner(code) => write!(
+                f,
+                "invalid winner value {code}; use 1 when X won, 2 when Y won, or 0 for a draw"
+            ),
             Self::UnknownDistance(distance) => write!(f, "Unknown distance '{distance}'"),
             Self::InsufficientRatings => f.write_str("No units have at least 2 ratings."),
             Self::NoVariation => f.write_str(

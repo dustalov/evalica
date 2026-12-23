@@ -317,6 +317,13 @@ def _covariance(data: Games, name: str, solver: SolverName, **kwargs: Any) -> ev
     )
 
 
+def _assert_same_covariance(actual: pd.DataFrame, expected: pd.DataFrame, atol: float, floor: float = 0.0) -> None:
+    matrix = expected.to_numpy()
+    aligned = actual.loc[expected.index, expected.columns].to_numpy()
+
+    np.testing.assert_allclose(aligned, matrix, atol=max(atol * np.abs(matrix).max(), floor))
+
+
 @pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("name", COVARIANCES)
 @given(data=connected_games())
@@ -327,7 +334,7 @@ def test_covariance_is_centred_covariance(data: Games, name: str, solver: Solver
     matrix = fit.cov.to_numpy()
     scale = np.abs(matrix).max()
 
-    assert list(fit.cov.index) == list(fit.cov.columns)
+    assert list(fit.cov.index) == list(fit.cov.columns) == list(fit.scores.index)
     assert sorted(fit.cov.index) == sorted(set(data.xs) | set(data.ys))
     assert np.isfinite(matrix).all()
     np.testing.assert_allclose(matrix, matrix.T, atol=1e-12 * scale)
@@ -371,10 +378,10 @@ def test_covariance_sums_the_effects_of_the_clusters(data: Games, name: str, see
 def test_covariance_ignores_weight_scale(data: Games, name: str, factor: float, solver: SolverName) -> None:
     _skip_unavailable(solver)
 
-    cov = _covariance(data, name, solver).cov.to_numpy()
-    scaled = _covariance(data, name, solver, weights=[factor * weight for weight in data.weights]).cov.to_numpy()
+    cov = _covariance(data, name, solver).cov
+    scaled = _covariance(data, name, solver, weights=[factor * weight for weight in data.weights]).cov
 
-    np.testing.assert_allclose(scaled, cov, atol=1e-6 * np.abs(cov).max())
+    _assert_same_covariance(scaled, cov, atol=1e-6)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -390,9 +397,8 @@ def test_covariance_clusters_of_copies(data: Games, name: str, solver: SolverNam
     singletons = _covariance(data, name, solver, clusters=list(range(len(data.xs)))).cov
     clustered = _covariance(copies, name, solver, clusters=clusters).cov
 
-    scale = np.abs(cov.to_numpy()).max()
-    np.testing.assert_allclose(singletons.to_numpy(), cov.to_numpy(), atol=1e-12 * scale)
-    np.testing.assert_allclose(clustered.loc[cov.index, cov.index].to_numpy(), cov.to_numpy(), atol=1e-6 * scale)
+    _assert_same_covariance(singletons, cov, atol=1e-12)
+    _assert_same_covariance(clustered, cov, atol=1e-6)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -403,9 +409,9 @@ def test_covariance_of_newman_without_ties_is_bradley_terry(data: Games, solver:
     winners: list[Winner] = [Winner.X if winner == Winner.Draw else winner for winner in data.winners]
     decided = Games(data.xs, data.ys, winners, data.weights)
     newman = _covariance(decided, "newman", solver).cov
-    expected = _covariance(decided, "bradley_terry", solver).cov.to_numpy()
+    expected = _covariance(decided, "bradley_terry", solver).cov
 
-    np.testing.assert_allclose(newman.to_numpy(), expected, atol=1e-6 * np.abs(expected).max())
+    _assert_same_covariance(newman, expected, atol=1e-6)
 
 
 @pytest.mark.parametrize("name", COVARIANCES)
@@ -416,10 +422,10 @@ def test_covariance_solver_parity(data: Games, name: str, seed: int) -> None:
     clusters = np.random.default_rng(seed).integers(0, 3, len(data.xs)).tolist()
     assume(len(set(clusters)) > 1)
 
-    naive = _covariance(data, name, "naive", clusters=clusters).cov.to_numpy()
-    pyo3 = _covariance(data, name, "pyo3", clusters=clusters).cov.to_numpy()
+    naive = _covariance(data, name, "naive", clusters=clusters).cov
+    pyo3 = _covariance(data, name, "pyo3", clusters=clusters).cov
 
-    np.testing.assert_allclose(pyo3, naive, atol=max(1e-6 * np.abs(naive).max(), 1e-12))
+    _assert_same_covariance(pyo3, naive, atol=1e-6, floor=1e-12)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -720,6 +726,66 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         evalica.ScoresUndefinedError,
         "ties but no wins",
     ),
+    "unknown winner": (
+        partial(evalica.counting, ["a", "b"], ["b", "a"], cast("list[Winner]", [Winner.X, "b"])),
+        evalica.UnknownWinnerError,
+        "invalid winner value 'b'; use Winner.X, Winner.Y or Winner.Draw",
+    ),
+    "unknown winner code": (
+        partial(evalica.counting, ["a", "b"], ["b", "a"], cast("list[Winner]", np.array([1, 7]))),
+        evalica.UnknownWinnerError,
+        "invalid winner value 7",
+    ),
+    "missing winner": (
+        partial(evalica.counting, ["a", "b"], ["b", "a"], cast("list[Winner]", pd.Series([np.nan, 1.0]))),
+        evalica.UnknownWinnerError,
+        "invalid winner value nan",
+    ),
+    "matrix of winners": (
+        partial(evalica.counting, ["a", "b"], ["b", "a"], cast("list[Winner]", np.ones((2, 1), dtype=np.uint8))),
+        evalica.UnknownWinnerError,
+        "winners must be one-dimensional",
+    ),
+    "short winners": (
+        partial(evalica.counting, ["a", "b"], ["b", "a"], [Winner.X]),
+        evalica.LengthMismatchError,
+        "xs, ys, winners and weights must have the same length, not 2, 2, 1 and 2",
+    ),
+    "short winners of matrices": (
+        partial(evalica.matrices, [0, 1], [1, 0], [Winner.X], index=pd.Index(["a", "b"])),
+        evalica.LengthMismatchError,
+        None,
+    ),
+    "short weights to resample": (
+        partial(evalica.bootstrap, evalica.counting, *X2, weights=[1.0]),
+        evalica.LengthMismatchError,
+        "xs, ys, winners and weights must have the same length, not 2, 2, 2 and 1",
+    ),
+    "missing element": (
+        partial(evalica.counting, ["a", None], ["b", "a"], [Winner.X, Winner.Y]),
+        ValueError,
+        "elements must not be missing",
+    ),
+    "element outside index": (
+        partial(evalica.counting, *X2, index=["a", "c"]),
+        TypeError,
+        r"index has no \['b'\]",
+    ),
+    "repeated element": (
+        partial(evalica.counting, *X2, index=["a", "b", "a"]),
+        ValueError,
+        "index must have unique labels",
+    ),
+    "fractional resamples": (
+        partial(evalica.bootstrap, evalica.counting, *X2, n_resamples=10.5),  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
+        ValueError,
+        "n_resamples must be a positive integer",
+    ),
+    "ratings of one rater": (
+        partial(evalica.alpha, [1, 2, 3]),
+        ValueError,
+        "one row per rater and one column per unit",
+    ),
     "separation": (
         partial(evalica.bradley_terry, ["a"], ["b"], [Winner.X]),
         evalica.SeparationError,
@@ -908,6 +974,11 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         IndexError,
         "index out of range",
     ),
+    "huge index": (
+        partial(evalica.matrices, (2**64,), [0], [Winner.X], index=pd.Index(["a"])),
+        IndexError,
+        "index out of range",
+    ),
 }
 
 
@@ -924,3 +995,23 @@ def test_errors_are_named_in_both_solvers(case: str, solver: SolverName) -> None
             function(solver=solver)
 
     assert type(info.value) is error
+
+
+@pytest.mark.parametrize(
+    "function",
+    [
+        *(partial(_method(name), *X2) for name in METHODS),
+        partial(evalica.bootstrap, evalica.counting, *X2),
+        partial(evalica.covariance, evalica.bradley_terry, *X2),
+        partial(evalica.matrices, [0], [1], [Winner.X], pd.Index(["a", "b"])),
+        partial(evalica.pairwise_scores, [1.0, 2.0]),
+        partial(evalica.alpha, [[1, 2], [1, 1]]),
+        partial(evalica.alpha_bootstrap, [[1, 2], [1, 1]]),
+        partial(evalica.alpha_confidence_interval, [[1, 2], [1, 1]]),
+        partial(evalica.rank_intervals, pd.Series([1.0, 0.0]), stderr=[1.0, 1.0]),
+        partial(evalica.next_pairs, BOARD, top=1),
+    ],
+)
+def test_unknown_solver(function: Callable[..., Any]) -> None:
+    with pytest.raises(evalica.SolverError, match=r"The 'rust' solver is not available; use .*'naive'"):
+        function(solver="rust")

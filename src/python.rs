@@ -66,7 +66,7 @@ impl From<Error> for PyErr {
         match error {
             Error::LengthMismatch => LengthMismatchError::new_err(message),
             Error::IndexOutOfRange => PyIndexError::new_err(message),
-            Error::UnknownWinner => UnknownWinnerError::new_err(message),
+            Error::UnknownWinner(_) => UnknownWinnerError::new_err(message),
             Error::UnknownDistance(distance) => UnknownDistanceError::new_err(distance),
             Error::InsufficientRatings => InsufficientRatingsError::new_err(()),
             Error::NoVariation => NoVariationError::new_err(()),

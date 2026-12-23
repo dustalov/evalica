@@ -133,7 +133,7 @@ impl TryFrom<u8> for Winner {
             0 => Ok(Self::Draw),
             1 => Ok(Self::X),
             2 => Ok(Self::Y),
-            _ => Err(error::Error::UnknownWinner),
+            _ => Err(error::Error::UnknownWinner(value)),
         }
     }
 }
@@ -145,8 +145,8 @@ impl Winner {
     ///
     /// Returns an error if any code is not a valid winner.
     pub fn view_from<'a>(codes: &ArrayView1<'a, u8>) -> Result<ArrayView1<'a, Self>, error::Error> {
-        if codes.iter().any(|&code| Self::try_from(code).is_err()) {
-            return Err(error::Error::UnknownWinner);
+        for &code in codes {
+            Self::try_from(code)?;
         }
 
         // SAFETY: Winner is repr(u8) and every code is a valid discriminant.
@@ -180,6 +180,6 @@ mod tests {
         assert_eq!(strided, array![Winner::X, Winner::Y, Winner::Y]);
 
         let invalid = Winner::view_from(&codes.slice(s![1..;2])).unwrap_err();
-        assert_eq!(invalid, crate::error::Error::UnknownWinner);
+        assert_eq!(invalid, crate::error::Error::UnknownWinner(7));
     }
 }
