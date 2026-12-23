@@ -130,7 +130,7 @@ pub fn rank_draws(
             .copied()
             .filter(|draw| !draw.is_nan())
             .collect();
-        present.sort_by(f64::total_cmp);
+        present.sort_unstable_by(f64::total_cmp);
         low[element] = quantile(&present, tail);
         high[element] = quantile(&present, 1.0 - tail);
         missing[element] = (column.len() - present.len()) as f64 / column.len() as f64;
@@ -302,12 +302,15 @@ pub fn clearly_better(
         return Err(Error::LengthMismatch);
     }
 
+    let columns = deviations.t();
+    let columns = columns.as_standard_layout();
+    let columns = columns.view();
     let pairs: Vec<(usize, usize)> = (0..n)
         .flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)))
         .collect();
     let delta: Vec<f64> = pairs.iter().map(|&(i, j)| scores[i] - scores[j]).collect();
     let se = pair_variance.map_or_else(
-        || pair_stderr(deviations, &pairs),
+        || pair_stderr(&columns, &pairs),
         |matrix| {
             pairs
                 .iter()
@@ -321,7 +324,7 @@ pub fn clearly_better(
     if simultaneous {
         let all: Vec<usize> = (0..pairs.len()).collect();
 
-        for p in stepdown(deviations, &pairs, &all, &delta, &se, confidence_level) {
+        for p in stepdown(&columns, &pairs, &all, &delta, &se, confidence_level) {
             better[pairs[p]] = true;
         }
 
@@ -344,7 +347,7 @@ pub fn clearly_better(
             .filter(|&p| pairs[p].0 == k || pairs[p].1 == k)
             .collect();
 
-        for p in stepdown(deviations, &pairs, &mine, &delta, &se, confidence_level) {
+        for p in stepdown(&columns, &pairs, &mine, &delta, &se, confidence_level) {
             let (winner, loser) = pairs[p];
             votes[[winner, loser]] += 1;
             n_better[k] += usize::from(loser == k);
@@ -361,45 +364,57 @@ pub fn clearly_better(
     })
 }
 
-/// The standard deviation of every pairwise difference over the draws where both elements are present.
+/// The standard deviation of every pairwise difference, which is the same in both directions.
+///
+/// The rows of `columns` are the deviations of one element across the draws.
+fn pair_stderr(columns: &ArrayView2<f64>, pairs: &[(usize, usize)]) -> Vec<f64> {
+    let n = columns.nrows();
+    let mut stderr = Array2::zeros((n, n));
+
+    for i in 0..n {
+        for j in 0..i {
+            stderr[[i, j]] = difference_stderr(&columns.row(i), &columns.row(j));
+            stderr[[j, i]] = stderr[[i, j]];
+        }
+    }
+
+    pairs.iter().map(|&pair| stderr[pair]).collect()
+}
+
+/// The standard deviation of the difference of two elements over the draws where both are present.
 ///
 /// The sums are exactly rounded, as in the Python reference, so that both decide alike;
 /// a difference that never varies has the standard deviation 0 exactly, whatever the rounding of its mean.
 #[allow(clippy::float_cmp)]
-fn pair_stderr(deviations: &ArrayView2<f64>, pairs: &[(usize, usize)]) -> Vec<f64> {
-    pairs
+fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>) -> f64 {
+    let difference: Vec<f64> = x
         .iter()
-        .map(|&(i, j)| {
-            let difference: Vec<f64> = deviations
-                .rows()
-                .into_iter()
-                .map(|draw| draw[i] - draw[j])
-                .filter(|difference| !difference.is_nan())
-                .collect();
+        .zip(y)
+        .map(|(a, b)| a - b)
+        .filter(|difference| !difference.is_nan())
+        .collect();
 
-            if difference.len() < 2 {
-                return f64::NAN;
-            }
+    if difference.len() < 2 {
+        return f64::NAN;
+    }
 
-            let lowest = difference.iter().copied().fold(f64::INFINITY, f64::min);
-            let highest = difference.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let lowest = difference.iter().copied().fold(f64::INFINITY, f64::min);
+    let highest = difference.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
-            if lowest == highest {
-                return 0.0;
-            }
+    if lowest == highest {
+        return 0.0;
+    }
 
-            let count = difference.len() as f64;
-            let mean = fsum(difference.iter().copied()) / count;
-            (fsum(difference.iter().map(|value| (value - mean).powi(2))) / (count - 1.0)).sqrt()
-        })
-        .collect()
+    let count = difference.len() as f64;
+    let mean = fsum(difference.iter().copied()) / count;
+    (fsum(difference.iter().map(|value| (value - mean).powi(2))) / (count - 1.0)).sqrt()
 }
 
 /// The ordered pairs among `candidates` (row better than column) that are clearly apart.
 ///
 /// A rejected pair leaves the next critical value, but its reverse stays, as it is a hypothesis of its own.
 fn stepdown(
-    deviations: &ArrayView2<f64>,
+    columns: &ArrayView2<f64>,
     pairs: &[(usize, usize)],
     candidates: &[usize],
     delta: &[f64],
@@ -418,7 +433,7 @@ fn stepdown(
         .collect();
 
     while !active.is_empty() {
-        let critical = critical_value(deviations, pairs, &active, se, confidence_level);
+        let critical = critical_value(columns, pairs, &active, se, confidence_level);
         let (new, rest): (Vec<usize>, Vec<usize>) =
             active.iter().partition(|&&p| delta[p] > critical * se[p]);
 
@@ -436,22 +451,26 @@ fn stepdown(
 
 /// The quantile of the largest standardised deviation of the active differences across the draws.
 fn critical_value(
-    deviations: &ArrayView2<f64>,
+    columns: &ArrayView2<f64>,
     pairs: &[(usize, usize)],
     active: &[usize],
     se: &[f64],
     confidence_level: f64,
 ) -> f64 {
-    let mut largest: Vec<f64> = deviations
-        .rows()
+    let mut largest = Array1::from_elem(columns.ncols(), f64::NEG_INFINITY);
+
+    for &p in active {
+        let (x, y) = pairs[p];
+        let stderr = se[p];
+
+        Zip::from(&mut largest)
+            .and(columns.row(x))
+            .and(columns.row(y))
+            .for_each(|largest, a, b| *largest = largest.max((a - b) / stderr));
+    }
+
+    let mut largest: Vec<f64> = largest
         .into_iter()
-        .map(|draw| {
-            active
-                .iter()
-                .map(|&p| (draw[pairs[p].0] - draw[pairs[p].1]) / se[p])
-                .filter(|standardised| !standardised.is_nan())
-                .fold(f64::NEG_INFINITY, f64::max)
-        })
         .filter(|maximum| maximum.is_finite())
         .collect();
 
@@ -459,7 +478,7 @@ fn critical_value(
         return f64::NAN;
     }
 
-    largest.sort_by(f64::total_cmp);
+    largest.sort_unstable_by(f64::total_cmp);
     quantile(&largest, confidence_level)
 }
 

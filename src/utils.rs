@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_2_PI, FRAC_PI_2};
 use std::hash::Hash;
 use std::ops::AddAssign;
 
-use ndarray::{Array2, ArrayView1, ArrayView2, Axis, ErrorKind, ShapeError, Zip};
+use ndarray::{Array2, Array3, ArrayView1, ArrayView2, Axis, ErrorKind, ShapeError, Zip};
 use num_traits::{Float, Num};
 
 use crate::Winner;
@@ -27,17 +27,11 @@ macro_rules! check_lengths {
 #[macro_export]
 macro_rules! check_total {
     ($total:expr, $($xs:expr),+ $(,)?) => {{
-        let max_value = std::iter::empty()
-            $(
-                .chain($xs.iter())
-            )+
-            .max()
-            .map(|&x| x)
-            .unwrap_or(0);
-
-        if max_value >= $total {
-            return Err(ShapeError::from_kind(ErrorKind::OutOfBounds).into());
-        }
+        $(
+            if $xs.iter().any(|&x| x >= $total) {
+                return Err(ShapeError::from_kind(ErrorKind::OutOfBounds).into());
+            }
+        )+
     }};
 }
 
@@ -101,23 +95,19 @@ where
 
     check_total!(total, xs, ys);
 
-    let mut wins = Array2::zeros((total, total));
-    let mut ties = Array2::zeros((total, total));
+    let mut outcomes = Array3::zeros((3, total, total));
 
-    Zip::from(xs).and(ys).and(winners).and(weights).for_each(
-        |&x, &y, &winner, &weight| match winner {
-            Winner::X => {
-                wins[[x, y]] += weight;
-            }
-            Winner::Y => {
-                wins[[y, x]] += weight;
-            }
-            Winner::Draw => {
-                ties[[x, y]] += weight;
-                ties[[y, x]] += weight;
-            }
-        },
-    );
+    Zip::from(xs)
+        .and(ys)
+        .and(winners)
+        .and(weights)
+        .for_each(|&x, &y, &winner, &weight| {
+            outcomes[[usize::from(u8::from(winner)), x, y]] += weight;
+        });
+
+    let outcome = |winner: Winner| outcomes.index_axis(Axis(0), usize::from(u8::from(winner)));
+    let wins = &outcome(Winner::X) + &outcome(Winner::Y).t();
+    let ties = &outcome(Winner::Draw) + &outcome(Winner::Draw).t();
 
     Ok((wins, ties))
 }
@@ -262,13 +252,11 @@ pub fn separation(matrix: &ArrayView2<f64>) -> Vec<Vec<usize>> {
     let mut reach = Array2::from_shape_fn((n, n), |(i, j)| i == j || matrix[[i, j]] > 0.0);
 
     for k in 0..n {
-        for i in 0..n {
-            if reach[[i, k]] {
-                for j in 0..n {
-                    if reach[[k, j]] {
-                        reach[[i, j]] = true;
-                    }
-                }
+        let through = reach.row(k).to_owned();
+
+        for mut row in reach.rows_mut() {
+            if row[k] {
+                row.zip_mut_with(&through, |reached, &onward| *reached |= onward);
             }
         }
     }

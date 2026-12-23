@@ -1,6 +1,4 @@
-use std::collections::HashMap;
-
-use ndarray::{Array1, Array2, ArrayView1};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::Winner;
 use crate::error::Error;
@@ -77,13 +75,27 @@ fn counted(
     let mut sorted: Vec<usize> = kept.iter().map(|comparison| comparison.group).collect();
     sorted.sort_unstable();
     sorted.dedup();
-    let codes: HashMap<usize, usize> = sorted.iter().enumerate().map(|(c, &g)| (g, c)).collect();
 
     for comparison in &mut kept {
-        comparison.group = codes[&comparison.group];
+        comparison.group = sorted.partition_point(|&group| group < comparison.group);
     }
 
     (kept, sorted.len())
+}
+
+/// The product of the transposed matrix and the matrix itself, whose entries are mostly zeros.
+fn sparse_product(matrix: &ArrayView2<f64>) -> Array2<f64> {
+    let mut product = Array2::zeros((matrix.ncols(), matrix.ncols()));
+
+    for row in matrix.rows() {
+        for (i, &value) in row.iter().enumerate() {
+            if value != 0.0 {
+                product.row_mut(i).scaled_add(value, &row);
+            }
+        }
+    }
+
+    product
 }
 
 /// Estimates the covariance of the log-scores of Bradley–Terry or Newman, as `evalica.covariance` in Python.
@@ -217,7 +229,11 @@ pub fn covariance(
     };
 
     let correction = n_clusters as f64 / n_clusters.saturating_sub(1).max(1) as f64;
-    let meat = (contributions.t().to_owned() * correction).dot(&contributions);
+    let meat = if tie_information > 0.0 {
+        (contributions.t().to_owned() * correction).dot(&contributions)
+    } else {
+        sparse_product(&contributions.view()) * correction
+    };
     let centre = Array2::<f64>::eye(n) - 1.0 / n.max(1) as f64;
     let cov = centre.dot(&bread).dot(&meat).dot(&bread).dot(&centre);
     let cov = (&cov + &cov.t()) / 2.0;

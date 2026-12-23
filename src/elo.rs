@@ -100,8 +100,9 @@ where
             }
 
             // Elo (1978): logistic expected score; the rating moves by k times actual minus expected.
-            let expected_x = A::one() / (A::one() + base.powf((scores[y] - scores[x]) / scale));
-            let expected_y = A::one() / (A::one() + base.powf((scores[x] - scores[y]) / scale));
+            let odds = base.powf((scores[y] - scores[x]) / scale);
+            let expected_x = A::one() / (A::one() + odds);
+            let expected_y = A::one() / (A::one() + odds.recip());
 
             let (scored_x, scored_y) = match winner {
                 Winner::X => (weight * win_weight, A::zero()),

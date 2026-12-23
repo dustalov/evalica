@@ -1,6 +1,6 @@
 use std::ops::AddAssign;
 
-use ndarray::{Array1, ArrayView1, ArrayView2, ErrorKind, ScalarOperand, ShapeError, Zip};
+use ndarray::{Array1, ArrayView2, ErrorKind, ScalarOperand, ShapeError, Zip};
 
 use crate::Convergence;
 use crate::checks::{check_non_negative, check_tolerance};
@@ -187,14 +187,13 @@ pub fn newman(
     }
 
     let win_tie_half = win_matrix + &(tie_matrix / 2.0);
+    let win_tie_half_t = win_tie_half.t().as_standard_layout().into_owned();
 
     let mut scores_old = Array1::<f64>::zeros(n);
     let mut sqrt_scores = scores.mapv(f64::sqrt);
 
-    let mut numerator_terms = vec![0.0; n];
-    let mut denominator_terms = vec![0.0; n];
-    let mut v_numerator_terms = vec![0.0; n];
-    let mut v_denominator_terms = vec![0.0; n];
+    let mut numerator_terms = Array1::<f64>::zeros(n);
+    let mut denominator_terms = Array1::<f64>::zeros(n);
 
     while !converged && iterations < limit {
         iterations += 1;
@@ -209,23 +208,28 @@ pub fn newman(
             let score_i = scores[i];
             let sqrt_score_i = sqrt_scores[i];
 
-            for j in 0..n {
-                let score_j = scores[j];
-                let sqrt_scores_outer = sqrt_scores[j] * sqrt_score_i;
-                let sum_scores = score_j + score_i;
-                let common_denominator =
-                    loss_share * sum_scores + 2.0 * tie_share * sqrt_scores_outer;
+            Zip::from(&mut numerator_terms)
+                .and(&mut denominator_terms)
+                .and(win_tie_half.row(i))
+                .and(win_tie_half_t.row(i))
+                .and(&scores)
+                .and(&sqrt_scores)
+                .for_each(
+                    |numerator, denominator, &wins, &losses, &score_j, &sqrt_score_j| {
+                        let sqrt_scores_outer = sqrt_score_j * sqrt_score_i;
+                        let sum_scores = score_j + score_i;
+                        let common_denominator =
+                            loss_share * sum_scores + 2.0 * tie_share * sqrt_scores_outer;
 
-                numerator_terms[j] = win_tie_half[[i, j]]
-                    * (loss_share * score_j + tie_share * sqrt_scores_outer)
-                    / common_denominator;
-                denominator_terms[j] = win_tie_half[[j, i]]
-                    * (loss_share + tie_share * (sqrt_scores[j] / sqrt_score_i))
-                    / common_denominator;
-            }
+                        *numerator = wins * (loss_share * score_j + tie_share * sqrt_scores_outer)
+                            / common_denominator;
+                        *denominator = losses
+                            * (loss_share + tie_share * (sqrt_score_j / sqrt_score_i))
+                            / common_denominator;
+                    },
+                );
 
-            scores[i] = ArrayView1::from(&numerator_terms).sum()
-                / ArrayView1::from(&denominator_terms).sum();
+            scores[i] = numerator_terms.sum() / denominator_terms.sum();
 
             if !(scores[i].is_finite() && scores[i] > 0.0) {
                 return Err(Error::ScoreRange);
@@ -244,19 +248,29 @@ pub fn newman(
         let mut v_denominator = 0.0;
 
         for i in 0..n {
-            for j in 0..n {
-                let sqrt_scores_outer = sqrt_scores[i] * sqrt_scores[j];
-                let sum_scores = scores[i] + scores[j];
-                let common_denominator =
-                    loss_share * sum_scores + 2.0 * tie_share * sqrt_scores_outer;
+            let score_i = scores[i];
+            let sqrt_score_i = sqrt_scores[i];
 
-                v_numerator_terms[j] = tie_matrix[[i, j]] * sum_scores / common_denominator;
-                v_denominator_terms[j] =
-                    win_matrix[[i, j]] * sqrt_scores_outer / common_denominator;
-            }
+            Zip::from(&mut numerator_terms)
+                .and(&mut denominator_terms)
+                .and(tie_matrix.row(i))
+                .and(win_matrix.row(i))
+                .and(&scores)
+                .and(&sqrt_scores)
+                .for_each(
+                    |numerator, denominator, &ties, &wins, &score_j, &sqrt_score_j| {
+                        let sqrt_scores_outer = sqrt_score_i * sqrt_score_j;
+                        let sum_scores = score_i + score_j;
+                        let common_denominator =
+                            loss_share * sum_scores + 2.0 * tie_share * sqrt_scores_outer;
 
-            v_numerator += ArrayView1::from(&v_numerator_terms).sum();
-            v_denominator += ArrayView1::from(&v_denominator_terms).sum();
+                        *numerator = ties * sum_scores / common_denominator;
+                        *denominator = wins * sqrt_scores_outer / common_denominator;
+                    },
+                );
+
+            v_numerator += numerator_terms.sum();
+            v_denominator += denominator_terms.sum();
         }
 
         v = (v_numerator / 2.0) / (v_denominator * 2.0);

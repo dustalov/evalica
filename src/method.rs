@@ -584,7 +584,7 @@ pub fn interval(
 
     let stderr = standard_deviation(&kept);
 
-    kept.sort_by(f64::total_cmp);
+    kept.sort_unstable_by(f64::total_cmp);
     let tail = (1.0 - confidence_level) / 2.0;
     let (low, high) = (quantile(&kept, tail), quantile(&kept, 1.0 - tail));
 
