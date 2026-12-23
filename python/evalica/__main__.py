@@ -14,6 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""The command line of Evalica."""
+
 from __future__ import annotations
 
 __author__ = "Dmitry Ustalov"
@@ -36,9 +38,11 @@ WINNERS = {
     "right": Winner.Y,
     "tie": Winner.Draw,
 }
+"""The names of the outcomes in the input."""
 
 
 def read_csv(f: IO[str]) -> tuple[list[str], list[str], list[Winner]]:
+    """Read the comparisons from the columns left, right and winner."""
     df_input = pd.read_csv(f, dtype=str)
 
     if missing := [column for column in ("left", "right", "winner") if column not in df_input.columns]:
@@ -68,6 +72,7 @@ def read_alpha_csv(f: IO[str]) -> pd.DataFrame:
 
 
 def write_csv(f: IO[str], scores: pd.Series[float]) -> pd.DataFrame:
+    """Write the items with their scores and ranks, best first."""
     df_output = pd.DataFrame(scores.rename("score"))
     df_output.index.name = "item"
     df_output = df_output.sort_values(by="score", ascending=False)
@@ -77,6 +82,7 @@ def write_csv(f: IO[str], scores: pd.Series[float]) -> pd.DataFrame:
 
 
 def write_alpha_csv(f: IO[str], result: AlphaResult) -> None:
+    """Write alpha with its disagreements."""
     df_output = pd.DataFrame(
         {
             "metric": ["alpha", "observed", "expected"],
@@ -87,12 +93,14 @@ def write_alpha_csv(f: IO[str], result: AlphaResult) -> None:
 
 
 def invoke(args: argparse.Namespace, f_in: IO[str]) -> pd.Series[float]:
+    """Rank the items of the input with the chosen method."""
     algorithm: evalica.RankingMethod[str] = args.algorithm
     options = {"smoothing": args.smoothing} if "smoothing" in args else {}
     return algorithm(*read_csv(f_in), **options).scores
 
 
 def invoke_alpha(args: argparse.Namespace, f_in: IO[str]) -> AlphaResult:
+    """Compute alpha of the ratings in the input."""
     data = read_alpha_csv(f_in)
     return evalica.alpha(data, distance=args.distance)
 
@@ -106,9 +114,11 @@ ALGORITHMS = {
     "pagerank": evalica.pagerank,
     "newman": evalica.newman,
 }
+"""The ranking methods by their names on the command line."""
 
 
 def main(argv: list[str] | None = None) -> None:
+    """Run the command line."""
     parser = argparse.ArgumentParser(prog="evalica", description="Evalica v" + evalica.__version__)
     parser.add_argument("-i", "--input", help="input.csv", required=True, type=Path)
     parser.add_argument("-o", "--output", help="output.csv", type=Path)

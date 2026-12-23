@@ -237,6 +237,7 @@ impl<'a> Comparisons<'a> {
         }
     }
 
+    /// The weight of every comparison; 1 by default.
     pub(crate) fn weights(&self) -> CowArray<'a, f64, Ix1> {
         self.weights.map_or_else(
             || CowArray::from(Array1::ones(self.xs.len())),

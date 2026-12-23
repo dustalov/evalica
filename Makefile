@@ -3,70 +3,81 @@
 RUN ?= uv run
 PYTEST := pytest -n logical --dist worksteal
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"$$/\1/p' Cargo.toml)
+OLDEST_PYTHON := $(shell sed -n 's/^requires-python = ">=\([0-9.]*\).*$$/\1/p' pyproject.toml)
 WASM_BINDGEN := $(shell sed -n '/^name = "wasm-bindgen"$$/{n;s/^version = "\(.*\)"$$/\1/p;}' Cargo.lock)
 
-.PHONY: check rust msrv wasm js lint stubs types test coverage naive cli docs meta
+.PHONY: check help rust msrv wasm js lint stubs types test coverage naive oldest cli docs meta
 
-check: rust msrv wasm js lint stubs types coverage naive cli docs meta
+check: rust msrv wasm js lint stubs types coverage naive oldest cli docs meta ## Run every check of the CI
 
-rust:
+help: ## List the targets
+	@sed -n 's/^\([a-z]*\):.*## \(.*\)/\1: \2/p' Makefile
+
+rust: ## Check the format of the Rust core, lint, test and document it
 	cargo fmt --check
 	cargo clippy --locked --all-targets --all-features -- -D warnings
 	cargo test --locked
 	cargo doc --locked --no-deps
 
-msrv:
+msrv: ## Build the core with the oldest supported Rust
 	rustup toolchain install $(MSRV) --profile minimal
 	cargo +$(MSRV) check --locked --all-features
 
-wasm:
+wasm: ## Test the WebAssembly functions
 	@command -v wasm-bindgen-test-runner >/dev/null || \
 		{ echo "wasm-bindgen-test-runner is missing: cargo install wasm-bindgen-cli --version $(WASM_BINDGEN)" >&2; exit 1; }
 	cargo check --locked --target wasm32-unknown-unknown --features wasm
 	CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
 		cargo test --locked --target wasm32-unknown-unknown --features wasm
 
-js:
+js: ## Run the JavaScript examples of the documentation
 	cargo build --locked --release --target wasm32-unknown-unknown --features wasm
 	wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --target nodejs --out-dir target/js/node_modules/evalica/node
 	cp js/package.json target/js/node_modules/evalica
 	node scripts/javascript.mjs target/js
 
-lint:
+lint: ## Lint the Python code and run the Python examples of the documentation
 	$(RUN) ruff check
 	$(RUN) ruff format --check
 	$(RUN) nbqa mypy docs/*.ipynb docs/case-studies/*.ipynb
 	ls README.md docs/*.md | xargs -n 1 -P 4 $(RUN) python3 -m doctest
 
-stubs:
+stubs: ## Check that the type stubs of the Rust extension are up to date
 	$(RUN) scripts/stubs.sh
 	git diff --exit-code python/evalica/_brzo.pyi
 
-types:
+types: ## Check the types
 	$(RUN) mypy .
 	$(RUN) ty check
 	$(RUN) python3 -m mypy.stubtest evalica._brzo
 
-test:
+test: ## Run the Python tests
 	$(RUN) $(PYTEST)
 
-coverage:
+coverage: ## Run the Python tests, which must cover every line
 	$(RUN) $(PYTEST) --cov
 
-naive:
+naive: ## Run the Python tests without the Rust core
 	EVALICA_NIJE_BRZO=1 $(RUN) $(PYTEST)
 
-cli:
+oldest: ## Run the Python tests with the oldest supported Python and dependencies
+	$(RUN) true
+	uv venv --quiet --allow-existing --python $(OLDEST_PYTHON) target/oldest
+	uv pip compile --quiet --python-version $(OLDEST_PYTHON) --resolution lowest-direct --output-file target/oldest.txt pyproject.toml
+	uv pip install --quiet --python target/oldest --requirements pyproject.toml --extra dev --constraints target/oldest.txt
+	PYTHONPATH=python target/oldest/bin/$(PYTEST)
+
+cli: ## Run the command line and the web app
 	$(RUN) python3 -m evalica.gradio --version
 	$(RUN) python3 -m evalica --input=data/food.csv pairwise counting >/dev/null
 	$(RUN) python3 -m evalica --input=data/codings.csv alpha >/dev/null
 	$(RUN) evalica --input=data/food.csv pairwise counting >/dev/null
 	$(RUN) evalica --input=data/codings.csv alpha --distance=ordinal >/dev/null
 
-docs:
+docs: ## Build the documentation, which runs the case studies
 	$(RUN) sphinx-build -j auto -W --keep-going -q -b html docs "$$(mktemp -d)"
 
-meta:
+meta: ## Check the versions, the citation and the workflows
 	uvx cffconvert --validate
 	python3 scripts/version.py
 	uvx zizmor@1.33.1 --offline .github/workflows/

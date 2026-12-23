@@ -1,3 +1,5 @@
+"""The leaderboards: scores with their intervals and ranks."""
+
 from __future__ import annotations
 
 import dataclasses
@@ -21,17 +23,35 @@ if TYPE_CHECKING:
     from . import BootstrapResult, CovarianceResult, SolverName
 
 Basis = Literal["covariance", "draws", "summaries"]
+"""The source of the uncertainty of a leaderboard."""
 
-# Bowyer et al. (2025), arXiv:2503.01747: no normal intervals in LLM evaluation with fewer than a few hundred items.
 FEW_ITEMS = 300
-# Cameron and Miller (2015), Section VI: with few clusters, the intervals are too narrow. They give no exact limit:
-# few means fewer than 20 to 50 clusters, and 30 lies in this range.
+"""
+The number of items below which the intervals get a warning.
+
+Bowyer et al. (2025), arXiv:2503.01747: no normal intervals in LLM evaluation with fewer than a few hundred items.
+"""
+
 FEW_CLUSTERS = 30
-# Efron and Tibshirani (1993, p. 52): a standard error very seldom needs more than 200 draws.
+"""
+The number of clusters below which the intervals get a warning.
+
+Cameron and Miller (2015), Section VI: with few clusters, the intervals are too narrow. They give no exact limit:
+few means fewer than 20 to 50 clusters, and 30 lies in this range.
+"""
+
 FEW_DRAWS = 200
+"""
+The number of draws below which the ranks get a warning.
+
+Efron and Tibshirani (1993, p. 52): a standard error very seldom needs more than 200 draws.
+"""
+
 CHUNK = 1 << 22
-# A standard error this small, relative to the score, is a rounding error.
+"""The numbers held in memory at once when the draws are processed in blocks."""
+
 ROUNDING = 1e-12
+"""A standard error this small, relative to the score, is a rounding error."""
 
 
 @dataclass(frozen=True)
@@ -354,6 +374,7 @@ def _check_index(index: pd.Index, labels: pd.Index) -> None:
 
 
 def check_positive(name: str, value: object) -> None:
+    """Raise an error that names the argument unless it is a positive integer."""
     if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
         msg = f"{name} must be a positive integer"
         raise ValueError(msg)
@@ -603,7 +624,7 @@ def _judge_weight(
     f_labelled: npt.NDArray[np.float64],
     f_unlabelled: npt.NDArray[np.float64],
 ) -> float:
-    """The PPI++ weight of the judge in [0, 1] that minimises the variance; 0 ignores the judge."""
+    """Return the PPI++ weight of the judge in [0, 1] that minimises the variance; 0 ignores the judge."""
     variance = float(np.concatenate([f_labelled, f_unlabelled]).var(ddof=1))
 
     if len(f_unlabelled) == 0 or variance == 0:
@@ -814,7 +835,7 @@ def _pair_stderr(
     cols: npt.NDArray[np.intp],
 ) -> npt.NDArray[np.float64]:
     """
-    Standard deviation of every pairwise difference over the draws where both elements are present.
+    Return the standard deviation of every pairwise difference over the draws with both elements.
 
     The sums are exactly rounded (Shewchuk, 1997), as in the Rust core, so that both decide alike;
     a difference that never varies has the standard deviation 0 exactly, whatever the rounding of its mean.
@@ -875,7 +896,7 @@ def _critical_value(
     se: npt.NDArray[np.float64],
     confidence_level: float,
 ) -> float:
-    """The quantile of the largest standardised deviation of the ordered differences across the draws."""
+    """Return the quantile of the largest standardised deviation of the ordered differences across the draws."""
     maxima = []
 
     for block in _differences(deviations, rows, cols):
@@ -979,6 +1000,7 @@ def _warn_if_few(per_model: npt.NDArray[np.intp], models: pd.Index, *, clustered
 
 
 def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> None:
+    """Warn that the intervals can be too narrow with fewer than `FEW_CLUSTERS` clusters."""
     n_clusters = len(np.unique(groups))
 
     if clustered and 0 < n_clusters < FEW_CLUSTERS:

@@ -14,6 +14,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+"""The web app of Evalica."""
+
 from __future__ import annotations
 
 __author__ = "Dmitry Ustalov"
@@ -48,6 +50,7 @@ if TYPE_CHECKING:
 
 
 def visualize(df_pairwise: pd.DataFrame) -> Figure:
+    """Draw the pairwise win rates as a heat map."""
     fig = px.imshow(df_pairwise, color_continuous_scale="RdBu", text_auto=".2f")
     fig.update_layout(xaxis_title="Loser", yaxis_title="Winner", xaxis_side="top")
     fig.update_traces(hovertemplate="Winner: %{y}<br>Loser: %{x}<br>Fraction of Wins: %{z}<extra></extra>")
@@ -55,12 +58,16 @@ def visualize(df_pairwise: pd.DataFrame) -> Figure:
 
 
 class CallableAlgorithm(Protocol):
+    """A ranking method with its default options."""
+
     def __call__(
         self,
         xs: pd.Series[str],
         ys: pd.Series[str],
         winners: Collection[Winner],
-    ) -> Result: ...
+    ) -> Result:
+        """Rank the elements."""
+        ...
 
 
 ALGORITHMS: dict[str, CallableAlgorithm] = {
@@ -72,12 +79,14 @@ ALGORITHMS: dict[str, CallableAlgorithm] = {
     "PageRank": evalica.pagerank,
     "Newman": evalica.newman,
 }
+"""The ranking methods by their names in the app."""
 
 WINNERS = {
     "left": Winner.X,
     "right": Winner.Y,
     "tie": Winner.Draw,
 }
+"""The names of the outcomes in the input."""
 
 
 def invoke(
@@ -86,6 +95,7 @@ def invoke(
     ys: pd.Series[str],
     winners: Collection[Winner],
 ) -> pd.Series[float]:
+    """Rank the elements with the method of this name."""
     return ALGORITHMS[algorithm](xs=xs, ys=ys, winners=winners).scores
 
 
@@ -94,6 +104,7 @@ def handler(
     algorithm: str,
     truncate: bool,  # noqa: FBT001
 ) -> tuple[pd.DataFrame, Figure]:
+    """Rank the items of the uploaded comparisons and draw their win rates."""
     if file is None:
         raise gr.Error("File must be uploaded")  # noqa: EM101, TRY003
 
@@ -154,6 +165,7 @@ def alpha_handler(
     n_resamples: int,
     confidence_level: float,
 ) -> tuple[pd.DataFrame, Figure]:
+    """Compute alpha of the uploaded ratings with its interval and draw its distribution."""
     if file is None:
         raise gr.Error("File must be uploaded")  # noqa: EM101, TRY003
 
@@ -206,6 +218,7 @@ def alpha_handler(
 
 
 def pairwise_interface() -> gr.Interface:
+    """Build the tab of the pairwise ranking."""
     return gr.Interface(
         fn=handler,
         inputs=[
@@ -241,6 +254,7 @@ def pairwise_interface() -> gr.Interface:
 
 
 def alpha_interface() -> gr.Interface:
+    """Build the tab of Krippendorff's alpha."""
     return gr.Interface(
         fn=alpha_handler,
         inputs=[
@@ -286,6 +300,7 @@ def alpha_interface() -> gr.Interface:
 
 
 def interface() -> gr.TabbedInterface:
+    """Build the app."""
     return gr.TabbedInterface(
         [pairwise_interface(), alpha_interface()],
         ["Pairwise Ranking", "Krippendorff's Alpha"],
@@ -295,6 +310,7 @@ def interface() -> gr.TabbedInterface:
 
 
 def main() -> None:
+    """Run the app."""
     parser = argparse.ArgumentParser(description="Evalica v" + evalica.__version__)
     parser.add_argument(
         "--version",

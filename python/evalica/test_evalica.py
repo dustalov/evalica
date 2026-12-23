@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import os
 import pickle
 import subprocess
@@ -7,12 +8,18 @@ import sys
 import unittest.mock
 import warnings
 from functools import partial
+from itertools import zip_longest
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
 import pytest
 
 import evalica
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 
 def test_rust_extension_warning() -> None:
@@ -73,6 +80,48 @@ def test_solver_errors_all_functions(algorithm: str) -> None:
 def test_brzo_has_version() -> None:
     assert hasattr(evalica._brzo, "__version__")  # noqa: SLF001
     assert isinstance(evalica._brzo.__version__, str)  # noqa: SLF001
+
+
+def _undocumented(body: list[ast.stmt], attributes: str, prefix: str) -> Iterator[str]:
+    for node, following in zip_longest(body, body[1:]):
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            names, documented = [node.name], ast.get_docstring(node) is not None
+
+            if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
+                yield from _undocumented(node.body, ast.get_docstring(node) or "", f"{prefix}{node.name}.")
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names = [target.id for target in targets if isinstance(target, ast.Name)]
+            documented = (
+                isinstance(following, ast.Expr)
+                and isinstance(following.value, ast.Constant)
+                and isinstance(following.value.value, str)
+            ) or all(f"\n    {name}: " in attributes for name in names)
+        else:
+            continue
+
+        if not documented:
+            yield from (f"{prefix}{name}" for name in names if not name.startswith("_"))
+
+
+@pytest.mark.parametrize(
+    "path",
+    [path for path in Path(evalica.__file__).parent.rglob("*.py") if not path.name.startswith("test_")],
+    ids=lambda path: path.stem,
+)
+def test_public_names_have_docstrings(path: Path) -> None:
+    module = ast.parse(path.read_text(encoding="UTF-8"))
+
+    assert ast.get_docstring(module)
+    assert list(_undocumented(module.body, "", "")) == []
+
+
+@pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
+def test_brzo_has_docstrings() -> None:
+    from evalica import _brzo  # noqa: PLC0415
+
+    assert _brzo.__doc__
+    assert [name for name in _brzo.__all__ if not getattr(_brzo, name).__doc__] == []
 
 
 def test_exports() -> None:

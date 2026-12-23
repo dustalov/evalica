@@ -1,3 +1,5 @@
+"""The test of whether a judge can replace the human annotators."""
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,6 +11,7 @@ import pandas as pd
 from scipy.special import stdtr
 
 MIN_ITEMS = 30
+"""The items that an annotator needs to be tested, by default."""
 
 
 @dataclass(frozen=True)
@@ -46,7 +49,7 @@ def judge_check(
     min_items: int = MIN_ITEMS,
 ) -> JudgeCheck:
     """
-    Can the judge replace the human annotators?
+    Check whether the judge can replace the human annotators.
 
     This is the alternative annotator test of Calderon et al. (ACL 2025). Each annotator is left out in turn.
     On every item, the judge and the left-out annotator are scored by how well they match the remaining humans.

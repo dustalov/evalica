@@ -82,6 +82,27 @@ c -0.697 -0.983 -0.412         3          3             False      0.0
 
 ```
 
+The outcomes are `Winner.X`, `Winner.Y` and `Winner.Draw`. Data that names the winner needs a mapping first:
+
+```pycon
+>>> votes = pd.DataFrame(
+...     {
+...         "model_a": ["a", "a", "b", "c"],
+...         "model_b": ["b", "c", "c", "a"],
+...         "winner": ["model_a", "tie", "model_b", "model_b"],
+...     }
+... )
+>>> outcomes = {"model_a": evalica.Winner.X, "model_b": evalica.Winner.Y, "tie": evalica.Winner.Draw}
+>>> evalica.counting(votes["model_a"], votes["model_b"], votes["winner"].map(outcomes)).scores
+a    2.5
+c    1.5
+b    0.0
+Name: counting, dtype: float64
+
+```
+
+A name that the mapping lacks becomes NaN, which raises `UnknownWinnerError`, so no vote is lost unnoticed.
+
 When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties. For any other method, use `bootstrap(..., clusters=...)`, whose result goes into `rank_intervals` [the same way](methods.md#getting-intervals-for-any-method). The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
 
 ## 5. Combine Benchmarks

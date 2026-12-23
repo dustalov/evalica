@@ -213,6 +213,9 @@ jobs:
         retention-days: 5
     - name: Run tests (naïve)
       run: make naive
+    - if: matrix.smoke
+      name: Run tests (oldest dependencies)
+      run: make oldest
   docs:
     runs-on: ubuntu-latest
     timeout-minutes: 60

@@ -1,3 +1,5 @@
+"""The Python reference of the pairwise methods."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -9,12 +11,14 @@ from scipy.special import expit
 from . import LengthMismatchError, ScoreRangeError, WeightError, Winner
 
 SCORES_OUT_OF_RANGE = "the scores do not fit in floating-point numbers; use bradley_terry with smoothing > 0"
+"""The message of the error raised when the scores overflow or vanish."""
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Sized
 
 
 def pairwise_scores(scores: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]:
+    """Return the probability that the row element beats the column element, for every pair of scores."""
     if not scores.size:
         return np.zeros((0, 0))
 
@@ -45,6 +49,7 @@ def matrices(
     weights: Collection[float],
     total: int,
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Return the matrices of wins and of ties; the row element won against the column element."""
     _check_lengths(xs, ys, winners, weights)
 
     xs_array = np.asarray(xs, dtype=np.intp)
@@ -80,6 +85,7 @@ def compared(
     win_weight: float,
     tie_weight: float,
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    """Return the weighted wins and ties of the elements that were compared, and which elements those are."""
     win_matrix, tie_matrix = matrices(xs, ys, winners, weights, total)
 
     np.fill_diagonal(win_matrix, val=0.0)
@@ -105,6 +111,7 @@ def compared(
 
 
 def separation(matrix: npt.NDArray[np.floating]) -> list[list[int]]:
+    """Return the groups of elements that never lose to the groups after them; the scores exist with one group."""
     n = len(matrix)
     # Warshall (1962), A Theorem on Boolean Matrices: reach[i, j] when j can be reached from i.
     reach = np.eye(n, dtype=np.bool_) | (matrix > 0)
@@ -120,11 +127,13 @@ def separation(matrix: npt.NDArray[np.floating]) -> list[list[int]]:
 
 
 def counting(matrix: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]:
+    """Return the sum of the wins of every element."""
     scores: npt.NDArray[np.float64] = matrix.sum(axis=1).astype(np.float64, copy=False)
     return scores
 
 
 def average_win_rate(matrix: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]:
+    """Return the mean win rate of every element over its opponents."""
     # LMSYS Chatbot Arena notebook: the mean of the win fractions against every opponent met.
     totals = matrix + matrix.T
     played = totals > 0
@@ -143,6 +152,7 @@ def bradley_terry(
     tolerance: float,
     limit: int,
 ) -> tuple[npt.NDArray[np.float64], int, bool]:
+    """Return the Bradley-Terry scores, the number of iterations, and whether they converged."""
     scores = np.ones(matrix.shape[0])
 
     converged, iterations = False, 0
@@ -187,6 +197,7 @@ def newman(
     tolerance: float,
     limit: int,
 ) -> tuple[npt.NDArray[np.float64], float, int, bool]:
+    """Return Newman's scores, the tie parameter, the number of iterations, and whether they converged."""
     win_tie_half = win_matrix + tie_matrix / 2
 
     scores = np.ones(win_matrix.shape[0])
@@ -295,6 +306,7 @@ def elo(
     win_weight: float,
     tie_weight: float,
 ) -> npt.NDArray[np.float64]:
+    """Return the Elo ratings after all the comparisons in their order."""
     _check_lengths(xs, ys, winners, weights)
     weights = np.asarray(weights, dtype=np.float64)
     _check_elo(weights, initial, base, scale, k, win_weight, tie_weight)
@@ -335,6 +347,7 @@ def power_method(
     *,
     shift: bool,
 ) -> tuple[npt.NDArray[np.float64], int, bool]:
+    """Return the leading eigenvector, the number of iterations, and whether it converged; `shift` adds I."""
     if not matrix.size:
         return np.zeros(0), 0, True
 
@@ -366,6 +379,7 @@ def eigen(
     tolerance: float,
     limit: int,
 ) -> tuple[npt.NDArray[np.float64], int, bool]:
+    """Return the eigenvector scores, the number of iterations, and whether they converged."""
     # Bonacich (1987): the scores are the leading eigenvector of the matrix of wins.
     # Meyer (2000), Section 8.3: A + I is primitive when A is irreducible, so the power method converges.
     return power_method(matrix, tolerance, limit, shift=True)
@@ -375,6 +389,7 @@ def pagerank_matrix(
     matrix: npt.NDArray[np.floating],
     damping: float,
 ) -> npt.NDArray[np.float64]:
+    """Return the Google matrix of the wins, whose columns sum to 1."""
     if not matrix.size:
         return np.zeros(0)
 
@@ -395,6 +410,7 @@ def pagerank(
     tolerance: float,
     limit: int,
 ) -> tuple[npt.NDArray[np.float64], int, bool]:
+    """Return the PageRank scores, the number of iterations, and whether they converged."""
     _matrix = pagerank_matrix(matrix, damping)
 
     # Langville and Meyer (2006), Section 4.5: the Google matrix is primitive when damping < 1.
@@ -415,6 +431,7 @@ def covariance(
     v: float,
     smoothing: float,
 ) -> npt.NDArray[np.float64]:
+    """Return the clustered sandwich covariance of the log-scores; `v` is the tie parameter, or 0 without ties."""
     n = len(scores)
     codes, group = np.unique(groups, return_inverse=True)
     n_clusters = len(codes)

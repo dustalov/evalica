@@ -7,11 +7,13 @@ Evalica is a mixed Rust and Python project built with [PyO3](https://pyo3.rs/) a
 Install [uv](https://docs.astral.sh/uv/) and [Rust](https://rustup.rs/), then:
 
 ```console
+$ git clone https://github.com/dustalov/evalica.git
+$ cd evalica
 $ uv sync --all-extras
-$ uv run pytest
+$ make test
 ```
 
-`uv run` rebuilds the Rust extension whenever `src/` changes, so run every command through it.
+The first `uv sync` compiles the Rust core, which takes a minute or two. After that, `uv run` rebuilds it whenever `src/` changes, so run every Python command through it, such as `uv run pytest -k elo`. If a package of the documentation does not install on your machine, `uv sync --extra dev --extra gradio` is enough for all but `make docs` and `make types`.
 
 Without uv:
 
@@ -20,7 +22,10 @@ $ python3 -m venv venv
 $ source venv/bin/activate
 $ pip install maturin
 $ maturin develop --extras dev,docs,gradio
+$ make test RUN=
 ```
+
+`maturin develop` rebuilds the core, so run it again after a change in `src/`.
 
 ## Where Things Are
 
@@ -32,7 +37,7 @@ $ maturin develop --extras dev,docs,gradio
 | `data/` | Small datasets for the tests and the command line, with the expected outputs in `*-golden.csv` |
 | `js/` | The manifest and the README of the npm package |
 | `examples/wasm/` | A web page that runs the WebAssembly build in a browser |
-| `scripts/` | `stubs.sh` regenerates the type stubs of the Rust extension, `version.py` checks that all versions match |
+| `scripts/` | `stubs.sh` regenerates the type stubs of the Rust extension, `javascript.mjs` runs the JavaScript examples, `version.py` checks that all versions match |
 | `coling2025/` | The code of the experiments in the COLING 2025 paper |
 
 ## Checking a Change
@@ -41,15 +46,35 @@ $ maturin develop --extras dev,docs,gradio
 $ make check
 ```
 
-This runs every check of the CI, which calls the same targets of the `Makefile`: formatting, Clippy and the Rust tests, the oldest supported Rust, the WebAssembly build and its tests, the linters and type checkers, the tests of both implementations, the command line, the documentation and the metadata. To run some of them, name them: `make rust coverage`; `make -k check` goes on past a failure. The Python tools run through `uv run`.
+This runs every check of the CI, which calls the same targets of the `Makefile`; `make help` lists them. While you work, a few are enough:
+
+| Change | Targets |
+|---|---|
+| Python | `make lint types coverage naive` |
+| Rust | `make rust stubs coverage` |
+| JavaScript | `make wasm js` |
+| Documentation | `make lint js docs` |
+
+`make -k check` goes on past a failure.
 
 The `wasm` and `js` targets need Node.js, the WebAssembly target, `rustup target add wasm32-unknown-unknown`, and `wasm-bindgen-cli`; if it is missing, `make wasm` prints the command that installs the right version.
 
-The `docs` target runs the case studies, which download their data, and `meta` downloads its tools; both need the network.
+The `docs` target runs the case studies, which download their data, and needs [pandoc](https://pandoc.org/). `oldest` and `meta` download their tools.
+
+## How the Code Fits Together
+
+Every method is written twice: a pure-Python reference that is easy to check against its source, and the Rust core, which Python and JavaScript both call. Follow `newman` as an example:
+
+1. `newman` in `python/evalica/__init__.py` is the public function. It checks the options and the input, and calls one of the two implementations by `solver`.
+2. `newman` in `python/evalica/_pairwise.py` is the reference.
+3. `newman` in `src/bradley_terry.rs` is the core. `src/python.rs` exposes it to Python, and `src/method.rs` puts it behind `Method`, which the bootstrap, the covariance and `src/wasm.rs` use.
+4. `python/evalica/test_contracts.py` runs every implementation on the same generated input and compares the results and the errors.
+
+`leaderboard`, `judge_check` and the other statistics around the methods are only in Python, some with their slow parts in the core.
 
 ## Changing Evalica
 
-Every method has a pure-Python reference in `python/evalica/` and a Rust core in `src/`, which Python and JavaScript both call. A change touches all of them:
+A change of a method touches all of these places:
 
 - A check of the input goes into the Python reference and the Rust core, into the `ERRORS` table of `python/evalica/test_contracts.py`, which runs it against every implementation, and into the `_checks` tests of `src/wasm.rs`.
 - A new error needs a variant in `src/error.rs`, a Python class in `python/evalica/__init__.py`, its mapping in `src/python.rs` and an entry in `docs/errors.md`.

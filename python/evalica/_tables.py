@@ -1,3 +1,5 @@
+"""The conversion of a table of models and benchmarks into pairwise comparisons."""
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, TypedDict

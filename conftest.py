@@ -1,3 +1,5 @@
+"""The fixtures and the Hypothesis strategies of the tests."""
+
 from __future__ import annotations
 
 import warnings
@@ -20,13 +22,23 @@ if TYPE_CHECKING:
     from hypothesis.strategies import DrawFn
 
 DATA = Path(__file__).resolve().parent / "data"
+"""The directory of the datasets."""
 
 settings.register_profile("evalica", settings(), deadline=None)
 settings.load_profile("evalica")
 
 
 class Comparison(NamedTuple):
-    """A tuple holding comparison data."""
+    """
+    The comparisons of a dataset.
+
+    Attributes:
+        xs: The left-hand side elements.
+        ys: The right-hand side elements.
+        winners: The winner of each comparison.
+        weights: The weight of each comparison; 1 by default.
+
+    """
 
     xs: list[str]
     ys: list[str]
@@ -35,6 +47,7 @@ class Comparison(NamedTuple):
 
 
 def enumerate_sizes(n: int) -> list[tuple[int, ...]]:
+    """Return the ways to leave some, but not all, of `n` lists empty."""
     return [xs for xs in product([0, 1], repeat=n) if 0 < sum(xs) < n]
 
 
@@ -55,6 +68,7 @@ MAPPING = {
     "right": Winner.Y,
     "tie": Winner.Draw,
 }
+"""The names of the outcomes in the datasets."""
 
 
 @composite
@@ -62,6 +76,7 @@ def comparisons(
     draw: DrawFn,
     shape: Literal["good", "bad"] = "good",
 ) -> Comparison:
+    """Draw comparisons whose lists have the same length, or different ones when the shape is bad."""
     length = draw(st.integers(0, 5))
 
     if shape == "good":
@@ -94,6 +109,7 @@ def comparisons(
 
 @pytest.fixture
 def simple() -> Comparison:
+    """Return the comparisons of the simple dataset."""
     df_simple = pd.read_csv(DATA / "simple.csv", dtype=str)
 
     xs = df_simple["left"].tolist()
@@ -105,6 +121,7 @@ def simple() -> Comparison:
 
 @pytest.fixture
 def simple_golden() -> pd.DataFrame:
+    """Return the expected scores of the simple dataset."""
     df_golden = pd.read_csv(DATA / "simple-golden.csv", dtype=str)
 
     df_golden["score"] = df_golden["score"].astype(float)
@@ -114,6 +131,7 @@ def simple_golden() -> pd.DataFrame:
 
 @pytest.fixture
 def food() -> Comparison:
+    """Return the comparisons of the food dataset."""
     df_food = pd.read_csv(DATA / "food.csv", dtype=str)
 
     xs = df_food["left"].tolist()
@@ -125,6 +143,7 @@ def food() -> Comparison:
 
 @pytest.fixture
 def food_golden() -> pd.DataFrame:
+    """Return the expected scores of the food dataset."""
     df_golden = pd.read_csv(DATA / "food-golden.csv", dtype=str)
 
     df_golden["score"] = df_golden["score"].astype(float)
@@ -134,6 +153,7 @@ def food_golden() -> pd.DataFrame:
 
 @pytest.fixture
 def llmfao() -> Comparison:
+    """Return the comparisons of the LLMFAO dataset."""
     df_llmfao = pd.read_csv(DATA / "llmfao.csv", dtype=str)
 
     xs = df_llmfao["left"].tolist()
@@ -145,6 +165,7 @@ def llmfao() -> Comparison:
 
 @pytest.fixture
 def llmfao_golden() -> pd.DataFrame:
+    """Return the expected scores of the LLMFAO dataset."""
     df_golden = pd.read_csv(DATA / "llmfao-golden.csv", dtype=str)
 
     df_golden["score"] = df_golden["score"].astype(float)
@@ -154,12 +175,17 @@ def llmfao_golden() -> pd.DataFrame:
 
 @pytest.fixture
 def codings() -> pd.DataFrame:
-    """https://www.asc.upenn.edu/sites/default/files/2021-03/Computing%20Krippendorff%27s%20Alpha-Reliability.pdf"""
+    """
+    Return the ratings of the example of Krippendorff (2011), "Computing Krippendorff's Alpha-Reliability".
+
+    https://www.asc.upenn.edu/sites/default/files/2021-03/Computing%20Krippendorff%27s%20Alpha-Reliability.pdf
+    """
     return pd.read_csv(DATA / "codings.csv", header=None)
 
 
 @pytest.fixture
 def gcl() -> pd.DataFrame:
+    """Return the text ratings of the GCL dataset."""
     return pd.read_csv(DATA / "gcl.csv", header=None, dtype=str)
 
 
@@ -171,6 +197,7 @@ def rating_dataframes(
     min_units: int = 2,
     max_units: int = 8,
 ) -> pd.DataFrame:
+    """Draw ratings that vary, by observer (rows) and unit (columns)."""
     n_observers = draw(st.integers(min_observers, max_observers))
     n_units = draw(st.integers(min_units, max_units))
 
@@ -190,10 +217,12 @@ def rating_dataframes(
 
 
 DATASETS = frozenset(("simple", "food", "llmfao"))
+"""The datasets with expected outputs."""
 
 
 @pytest.fixture
 def comparison(request: TopRequest, dataset: str) -> Comparison:
+    """Return the comparisons of the named dataset."""
     assert dataset in DATASETS, f"unknown dataset: {dataset}"
 
     return cast("Comparison", request.getfixturevalue(dataset))
@@ -201,6 +230,7 @@ def comparison(request: TopRequest, dataset: str) -> Comparison:
 
 @pytest.fixture
 def comparison_golden(request: TopRequest, dataset: str, algorithm: str) -> pd.Series[float]:
+    """Return the expected scores of the algorithm on the named dataset."""
     assert dataset in DATASETS, f"unknown dataset: {dataset}"
 
     df_golden = cast("pd.DataFrame", request.getfixturevalue(f"{dataset}_golden"))

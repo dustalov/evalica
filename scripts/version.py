@@ -30,7 +30,7 @@ def extract_version(path: Path, pattern: str) -> str:
 
 
 def main() -> int:
-    """Main entry point."""
+    """Compare the version numbers and return the exit code."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", help="release tag to check against, e.g., v0.5.0")
     args = parser.parse_args()
