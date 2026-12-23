@@ -1,5 +1,7 @@
-// Run the JavaScript examples of the documentation against a Node.js build of the package
-// and compare what each prints with the comments at its end: make js
+/**
+ * Run the JavaScript examples of the documentation against a Node.js build of the package
+ * and compare what each prints with the comments at its end: make js
+ */
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

@@ -26,6 +26,24 @@
 
 ```
 
+Ratings listed one per row, with their rater and unit, become such a matrix with `pivot`:
+
+```pycon
+>>> ratings = pd.DataFrame(
+...     [
+...         ("ann", "q1", "yes"),
+...         ("ann", "q2", "no"),
+...         ("bob", "q1", "yes"),
+...         ("bob", "q2", "yes"),
+...         ("cat", "q2", "no"),
+...     ],
+...     columns=["rater", "unit", "label"],
+... )
+>>> round(alpha(ratings.pivot(index="rater", columns="unit", values="label")).alpha, 3)
+0.333
+
+```
+
 The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose it by what the labels are: `nominal` for categories, `ordinal` for ranks, `interval` for scores with equal steps, and `ratio` for amounts with a true zero, such as counts or durations. A function must return a finite, non-negative distance. Ratings and distances whose sums do not fit in floating-point numbers are rejected; rescale them, which does not change alpha. These data are the example of [Krippendorff (2011)](https://repository.upenn.edu/asc_papers/43), which gives alpha with all four distances:
 
 ```pycon

@@ -1,3 +1,5 @@
+"""The Python reference of Krippendorff's alpha."""
+
 from __future__ import annotations
 
 import contextlib
@@ -22,11 +24,13 @@ if TYPE_CHECKING:
     from . import DistanceFunc
 
 MIN_RATERS = 2
+"""The ratings that a unit needs to count."""
 
 EQUAL_INFLUENCE = 1e-12
 """A standard error this small, relative to 1 - alpha, is a rounding error."""
 
 DistanceMatrix: TypeAlias = "npt.NDArray[np.float64]"
+"""The distance between every two values."""
 
 
 def _as_unit_matrix(data: pd.DataFrame) -> npt.NDArray[np.object_]:

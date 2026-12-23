@@ -280,12 +280,13 @@ class AlphaConfidenceIntervalResult(AlphaResult):
 
 
 T_distance_contra = TypeVar("T_distance_contra", bound=float, contravariant=True)
-
+"""The ratings that a distance function takes."""
 
 DistanceName = Literal["interval", "nominal", "ordinal", "ratio"]
-
+"""The built-in distances of alpha."""
 
 SolverName = Literal["naive", "pyo3"]
+"""The Python reference or the Rust core."""
 
 
 class DistanceFunc(Protocol[T_distance_contra]):
@@ -368,7 +369,10 @@ WINNERS = list(Winner)
 """Known values of Winner."""
 
 T = TypeVar("T", bound=Hashable)
+"""The compared elements."""
+
 T_contra = TypeVar("T_contra", bound=Hashable, contravariant=True)
+"""The compared elements that a method takes."""
 
 
 def _check_non_negative(**values: float) -> None:

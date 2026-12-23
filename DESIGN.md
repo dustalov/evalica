@@ -26,7 +26,7 @@ Evalica is used for high-stakes decision making, so correctness comes first: we 
 
 10. **The same API and errors in every language.** Every binding offers the same functions and options with the same defaults, and treats edge cases the same way. Each error has one name, used in every language and mapped onto that language's own conventions. Until a method reaches the Rust core, only Python has it.
 
-11. **Reproducible.** With the same solver, the same input and an explicit seed give the same output on every run; across languages and platforms, the same up to rounding.
+11. **Reproducible.** With the same solver, the same input and an explicit seed give the same output on every run; across languages and platforms, the same up to rounding. Random draws are the exception across languages: each language has its own generator, so resampled results agree in distribution, not draw for draw.
 
 ## How it is built
 
@@ -42,10 +42,12 @@ Evalica is used for high-stakes decision making, so correctness comes first: we 
 
 ## How it is documented
 
-17. **Real work on real data.** Every feature is shown solving a real task on a public dataset that anyone can download, pinned to a version, with its source and licence. Toy data is only for showing what a function takes and returns.
+17. **Every public name has a docstring.** Functions, classes, fields, constants and modules, in every language and in the internal modules too. What explains a name goes in its docstring, not in a comment next to it.
 
-18. **Reproduce first, then add.** A case study first reproduces a published number, then shows what Evalica adds to it. When the numbers differ, the docs say by how much and why.
+18. **Real work on real data.** Every feature is shown solving a real task on a public dataset that anyone can download, pinned to a version, with its source and licence. Toy data is only for showing what a function takes and returns.
 
-19. **Honest and short.** Say what a method assumes, where it breaks and what Evalica does not do. Every claim is either cited or computed when the docs are built. Plain words, short sentences, runnable code; no marketing.
+19. **Reproduce first, then add.** A case study first reproduces a published number, then shows what Evalica adds to it. When the numbers differ, the docs say by how much and why.
 
-20. **Every language tells the same story.** An example appears in every language that has the feature, side by side, with the same data and the same answer. Where a language lacks a feature, the docs say so plainly instead of leaving it out silently.
+20. **Honest and short.** Say what a method assumes, where it breaks and what Evalica does not do. Every claim is either cited or computed when the docs are built. Plain words, short sentences, runnable code; no marketing.
+
+21. **Every language tells the same story.** An example appears in every language that has the feature, side by side, with the same data and the same answer. Where a language lacks a feature, the docs say so plainly instead of leaving it out silently.

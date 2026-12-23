@@ -1,3 +1,5 @@
+"""The configuration of the documentation."""
+
 import os
 import tempfile
 from pathlib import Path
@@ -80,8 +82,13 @@ nbsphinx_execute = "always"
 nbsphinx_timeout = 600
 
 
-# nbsphinx gives the kernel manager no configuration; use IPC as in the Jupyter step of the Tests workflow
 class ExecutePreprocessor(nbconvert.preprocessors.ExecutePreprocessor):
+    """
+    Run the notebooks over IPC, as in the Jupyter step of the Tests workflow.
+
+    nbsphinx gives the kernel manager no configuration.
+    """
+
     @default("config")
     def _config_default(self) -> Config:
         return Config(KernelManager={"transport": "ipc", "ip": str(Path(tempfile.mkdtemp()) / "kernel")})
@@ -99,6 +106,7 @@ pio.renderers.default = os.environ["PLOTLY_RENDERER"]
 
 
 ALIASES = {"np.": "numpy.", "npt.": "numpy.typing.", "pd.": "pandas."}
+"""The module aliases in the annotations."""
 
 
 def resolve_aliases(app: Sphinx, env: BuildEnvironment, node: pending_xref, contnode: TextElement) -> reference | None:
@@ -115,4 +123,5 @@ def resolve_aliases(app: Sphinx, env: BuildEnvironment, node: pending_xref, cont
 
 
 def setup(app: Sphinx) -> None:
+    """Register the resolver of the module aliases."""
     app.connect("missing-reference", resolve_aliases)

@@ -43,6 +43,7 @@ fn indices<'py>(indices: &Bound<'py, PyAny>) -> PyResult<PyReadonlyArray1<'py, u
         .map_err(|error| index_error(indices.py(), error))
 }
 
+/// Converts the indices to an array and checks that they are below `total`.
 #[pyfunction(name = "indices")]
 fn indices_pyo3<'py>(
     indices: &Bound<'py, PyAny>,
@@ -92,6 +93,7 @@ fn winners_view<'a>(winners: &'a PyArrayLike1<'_, u8>) -> PyResult<ArrayView1<'a
     Ok(Winner::view_from(&winners.as_array())?)
 }
 
+/// Returns the matrices of wins and of ties.
 #[pyfunction(name = "matrices")]
 fn matrices_pyo3<'py>(
     py: Python<'py>,
@@ -122,6 +124,7 @@ fn matrices_pyo3<'py>(
     }
 }
 
+/// Returns the weighted wins and ties of the elements that were compared, and which elements those are.
 #[pyfunction(name = "compared")]
 #[allow(clippy::too_many_arguments)]
 fn compared_pyo3<'py>(
@@ -157,6 +160,7 @@ fn compared_pyo3<'py>(
     ))
 }
 
+/// Returns the groups of elements that never lose to the groups after them; the scores exist with one group.
 #[pyfunction(name = "separation")]
 fn separation_pyo3<'py>(matrix: &Bound<'py, PyAny>) -> PyResult<Vec<Vec<usize>>> {
     let matrix: PyArrayLike2<'py, f64> = matrix.extract()?;
@@ -164,6 +168,7 @@ fn separation_pyo3<'py>(matrix: &Bound<'py, PyAny>) -> PyResult<Vec<Vec<usize>>>
     Ok(separation(&matrix.as_array()))
 }
 
+/// Returns the probability that the row element beats the column element, for every pair of scores.
 #[pyfunction(name = "pairwise_scores")]
 fn pairwise_scores_pyo3<'py>(
     py: Python<'py>,
@@ -175,6 +180,7 @@ fn pairwise_scores_pyo3<'py>(
     Ok(pairwise.into_pyarray(py).unbind())
 }
 
+/// Returns the sum of the wins of every element.
 #[pyfunction(name = "counting")]
 fn counting_pyo3<'py>(py: Python<'py>, matrix: &Bound<'py, PyAny>) -> PyResult<Py<PyArray1<f64>>> {
     let matrix: PyArrayLike2<'py, f64> = matrix.extract()?;
@@ -185,6 +191,7 @@ fn counting_pyo3<'py>(py: Python<'py>, matrix: &Bound<'py, PyAny>) -> PyResult<P
     }
 }
 
+/// Returns the mean win rate of every element over its opponents.
 #[pyfunction(name = "average_win_rate")]
 fn average_win_rate_pyo3<'py>(
     py: Python<'py>,
@@ -198,6 +205,7 @@ fn average_win_rate_pyo3<'py>(
     }
 }
 
+/// Returns the Bradley-Terry scores, the number of iterations, and whether they converged.
 #[pyfunction(name = "bradley_terry")]
 fn bradley_terry_pyo3<'py>(
     py: Python<'py>,
@@ -218,6 +226,7 @@ fn bradley_terry_pyo3<'py>(
     }
 }
 
+/// Returns Newman's scores, the tie parameter, the number of iterations, and whether they converged.
 #[pyfunction(name = "newman")]
 fn newman_pyo3<'py>(
     py: Python<'py>,
@@ -247,6 +256,7 @@ fn newman_pyo3<'py>(
     }
 }
 
+/// Returns the Elo ratings after all the comparisons in their order.
 #[pyfunction(name = "elo")]
 fn elo_pyo3<'py>(
     py: Python<'py>,
@@ -287,6 +297,7 @@ fn elo_pyo3<'py>(
     )
 }
 
+/// Returns the eigenvector scores, the number of iterations, and whether they converged.
 #[pyfunction(name = "eigen")]
 fn eigen_pyo3<'py>(
     py: Python<'py>,
@@ -306,6 +317,7 @@ fn eigen_pyo3<'py>(
     }
 }
 
+/// Returns the `PageRank` scores, the number of iterations, and whether they converged.
 #[pyfunction(name = "pagerank")]
 fn pagerank_pyo3<'py>(
     py: Python<'py>,
@@ -370,6 +382,7 @@ fn alpha_distance_from_py<'py>(
     Ok(alpha::Distance::parse(&distance_str)?)
 }
 
+/// Returns Krippendorff's alpha with its observed and expected disagreement.
 #[pyfunction(name = "alpha")]
 fn alpha_pyo3<'py>(
     py: Python<'py>,
@@ -394,6 +407,7 @@ fn alpha_pyo3<'py>(
     )?)
 }
 
+/// Returns alpha, its observed and expected disagreement, its standard error, and its lower and upper bound.
 #[pyfunction(name = "alpha_confidence_interval")]
 fn alpha_confidence_interval_pyo3<'py>(
     py: Python<'py>,
@@ -428,6 +442,7 @@ fn alpha_confidence_interval_pyo3<'py>(
     ))
 }
 
+/// Returns alpha, its observed and expected disagreement, and the alpha of every resample.
 #[pyfunction(name = "alpha_bootstrap")]
 fn alpha_bootstrap_pyo3<'py>(
     py: Python<'py>,
@@ -466,6 +481,7 @@ fn alpha_bootstrap_pyo3<'py>(
     }
 }
 
+/// Which elements are clearly better than which, and how many are better and worse than each.
 type RanksPy = (Py<PyArray2<bool>>, Py<PyArray1<usize>>, Py<PyArray1<usize>>);
 
 fn ranks_py(py: Python<'_>, ranks: Ranks) -> RanksPy {
@@ -476,6 +492,7 @@ fn ranks_py(py: Python<'_>, ranks: Ranks) -> RanksPy {
     )
 }
 
+/// Returns which elements are clearly better than which, and how many are better and worse than each.
 #[pyfunction(name = "clearly_better")]
 #[pyo3(signature = (scores, deviations, pair_variance, confidence_level, simultaneous))]
 fn clearly_better_pyo3<'py>(
@@ -503,6 +520,7 @@ fn clearly_better_pyo3<'py>(
     Ok(ranks_py(py, ranks))
 }
 
+/// Returns the ranks as `clearly_better` does, the lower and upper bounds, and the share of missing draws.
 #[pyfunction(name = "rank_draws")]
 fn rank_draws_pyo3<'py>(
     py: Python<'py>,
@@ -533,6 +551,7 @@ fn rank_draws_pyo3<'py>(
     ))
 }
 
+/// Returns the pairs of elements to compare next.
 #[pyfunction(name = "next_pairs")]
 fn next_pairs_pyo3<'py>(
     py: Python<'py>,
@@ -605,6 +624,7 @@ fn method_from(
     })
 }
 
+/// Returns the scores of every resample, and the iterations of the first fit that did not converge.
 #[pyfunction(name = "bootstrap")]
 #[pyo3(signature = (
     method, xs, ys, winners, weights, total, win_weight, tie_weight, groups, counts, *,
@@ -665,6 +685,7 @@ fn bootstrap_pyo3<'py>(
     ))
 }
 
+/// Returns the clustered sandwich covariance of the log-scores.
 #[pyfunction(name = "covariance")]
 #[pyo3(signature = (
     method, xs, ys, winners, weights, total, win_weight, tie_weight, groups, *,
@@ -709,6 +730,7 @@ fn covariance_pyo3<'py>(
     Ok(result.cov.into_pyarray(py).unbind())
 }
 
+/// The Rust core of Evalica.
 #[pymodule]
 #[pyo3(name = "_brzo")]
 mod brzo {
@@ -723,7 +745,7 @@ mod brzo {
         pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3, separation_pyo3,
     };
 
-    /// The version of Evalica Brzo module.
+    /// The version of the Rust core.
     #[pymodule_export]
     #[allow(non_upper_case_globals)]
     const __version__: &str = env!("CARGO_PKG_VERSION");

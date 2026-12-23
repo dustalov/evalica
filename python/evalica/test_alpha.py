@@ -1001,12 +1001,9 @@ def test_alpha_confidence_interval_solvers_match(
         return
 
     pyo3 = interval(solver="pyo3")
-    np.testing.assert_allclose(
-        [pyo3.alpha, pyo3.stderr, pyo3.low, pyo3.high],
-        [naive.alpha, naive.stderr, naive.low, naive.high],
-        rtol=1e-9,
-        atol=1e-9,
-    )
+    np.testing.assert_allclose([pyo3.alpha, pyo3.stderr], [naive.alpha, naive.stderr], rtol=1e-9, atol=1e-9)
+    # SciPy before 1.17 computes `stdtrit` with a relative error of up to 1e-8.
+    np.testing.assert_allclose([pyo3.low, pyo3.high], [naive.low, naive.high], rtol=1e-7, atol=1e-7)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])

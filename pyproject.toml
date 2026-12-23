@@ -20,7 +20,7 @@ keywords = [
     "statistics",
 ]
 requires-python = ">=3.10,<4.0"
-dependencies = ["numpy>=1.16.0", "pandas", "scipy"]
+dependencies = ["numpy>=1.23.5", "pandas>=2.1", "scipy>=1.11"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -121,9 +121,11 @@ ignore_missing_imports = true
 strict = true
 exclude = [
     "coling2025",
+    "^target/",
 ]
 
 [tool.pytest.ini_options]
+testpaths = ["python/evalica"]
 filterwarnings = [
     "error::RuntimeWarning",
     "ignore:The Rust extension could not be imported",
@@ -165,6 +167,7 @@ ignore = [
 ]
 "python/evalica/_brzo.pyi" = [
     "ANN401",  # any-type: rust-numpy gives the arrays no type hints
+    "D",       # pydocstyle: the docstrings are written in Rust
     "E501",    # line-too-long: the formatter keeps the generated signature on one line
 ]
 "docs/conf.py" = [
@@ -177,9 +180,6 @@ ignore = [
     "T201",    # print
     "TRY003",  # raise-vanilla-args
 ]
-"!__init__.py" = [
-    "D",  # pydocstyle
-]
 "*.ipynb" = [
     "B018",    # useless-expression
     "PLR2004", # magic-value-comparison
@@ -187,5 +187,6 @@ ignore = [
     "T201",    # print
 ]
 "test_*.py" = [
+    "D",        # pydocstyle
     "PLR2004",  # magic-value-comparison
 ]
