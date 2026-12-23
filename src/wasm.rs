@@ -1,14 +1,17 @@
+// The code that wasm_bindgen generates for an enum compares numbers exactly.
+#![allow(clippy::float_cmp)]
+
 use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::checks::{FEW_CLUSTERS, check_confidence_level, few_draws};
 use crate::covariance::covariance;
 use crate::error::Error;
-use crate::leaderboard::{next_pairs, rank_covariance, rank_draws};
+use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
 use crate::method::{
-    BASE, Comparisons, DAMPING, Fit, INITIAL, K, LIMIT, Method, NEWMAN_TIE_WEIGHT, SCALE,
-    SMOOTHING, TIE_WEIGHT, TOLERANCE, V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap, interval,
-    resample_counts,
+    BASE, Comparisons, DAMPING, Fit, INITIAL, K, LIMIT, Method, SCALE, SMOOTHING, TOLERANCE,
+    V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap, interval, resample_counts,
 };
+use js_sys::{Array, BigInt, Float64Array, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -27,6 +30,122 @@ extern "C" {
     fn warn(message: &str);
 }
 
+#[wasm_bindgen(typescript_custom_section)]
+const OPTIONS: &str = r#"/// <reference lib="esnext.disposable" />
+
+/** The options of every function that takes comparisons. */
+export interface ComparisonOptions {
+    /** One weight per comparison; 1 by default. */
+    weights?: ArrayLike<number>;
+    /** The weight of a win; 1 by default. */
+    winWeight?: number;
+    /** The weight of a tie; 0.5 by default, and 1 in Newman's method. */
+    tieWeight?: number;
+}
+
+/** The options of the iterative methods. */
+export interface IterationOptions {
+    /** The convergence tolerance; 1e-6 by default. */
+    tolerance?: number;
+    /** The maximum number of iterations; 100 by default. */
+    limit?: number;
+}
+
+/** The options of the Bradley–Terry method. */
+export interface BradleyTerryOptions extends IterationOptions {
+    /** The pseudo-count of wins and comparisons added to every element; 0 by default. */
+    smoothing?: number;
+}
+
+/** The options of Newman's method. */
+export interface NewmanOptions extends IterationOptions {
+    /** The initial tie parameter; 0.5 by default. */
+    vInit?: number;
+}
+
+/** The options of PageRank. */
+export interface PageRankOptions extends IterationOptions {
+    /** The damping factor; 0.85 by default. */
+    damping?: number;
+}
+
+/** The options of Elo. */
+export interface EloOptions {
+    /** The initial rating; 1000 by default. */
+    initial?: number;
+    /** The base of the logarithm; 10 by default. */
+    base?: number;
+    /** The scale factor; 400 by default. */
+    scale?: number;
+    /** The K-factor; 4 by default. */
+    k?: number;
+}
+
+/** The options of `covariance`. */
+export interface CovarianceOptions extends ComparisonOptions {
+    /** The group of each comparison, such as its prompt or user; by default, each comparison is its own. */
+    clusters?: ArrayLike<number>;
+}
+
+/** The options of `bootstrap`. */
+export interface BootstrapOptions extends CovarianceOptions {
+    /** The number of resamples; 1000 by default. */
+    nResamples?: number;
+    /** The confidence level; 0.95 by default. */
+    confidenceLevel?: number;
+    /** The kind of the interval; "percentile" by default. */
+    bootstrapMethod?: "percentile" | "basic";
+    /** The seed, which makes the result reproducible. */
+    randomState?: number | bigint;
+}
+
+/** The options of the rank intervals. */
+export interface RankIntervalsOptions {
+    /** The confidence level; 0.95 by default. */
+    confidenceLevel?: number;
+    /** Whether the level holds for all the ranks at once; true by default. */
+    simultaneous?: boolean;
+}
+
+/** The options of the rank intervals from a covariance. */
+export interface SimulationOptions extends RankIntervalsOptions {
+    /** The number of simulated normal deviations; 10000 by default. */
+    nSimulations?: number;
+    /** The seed, which makes the result reproducible. */
+    randomState?: number | bigint;
+}
+
+/** The options of `nextPairs`. */
+export interface NextPairsOptions {
+    /** The number of pairs; 1 by default. */
+    size?: number;
+    /** The seed, which makes the result reproducible. */
+    randomState?: number | bigint;
+}
+
+/** The options of `alpha`. */
+export interface AlphaOptions {
+    /** The distance between two ratings; "nominal" by default. */
+    distance?: "nominal" | "ordinal" | "interval" | "ratio";
+}
+
+/** The options of `alphaConfidenceInterval`. */
+export interface AlphaConfidenceIntervalOptions extends AlphaOptions {
+    /** The group of each unit, such as its document; by default, each unit is its own. */
+    clusters?: ArrayLike<number>;
+    /** The confidence level; 0.95 by default. */
+    confidenceLevel?: number;
+}
+
+/** The options of `alphaBootstrap`. */
+export interface AlphaBootstrapOptions extends AlphaConfidenceIntervalOptions {
+    /** The number of resamples; 5000 by default. */
+    nResamples?: number;
+    /** The seed, which makes the result reproducible. */
+    randomState?: number | bigint;
+}
+"#;
+
 /// Every error reaches JavaScript as an `Error` whose `name` is the name of the Python exception;
 /// `SeparationError` has the `groups`.
 impl From<Error> for JsValue {
@@ -35,13 +154,13 @@ impl From<Error> for JsValue {
         thrown.set_name(error.name());
 
         if let Error::Separated { groups, .. } = &error {
-            let groups: js_sys::Array = groups
+            let groups: Array = groups
                 .iter()
                 .map(|group| {
                     group
                         .iter()
                         .map(|&index| Self::from(index))
-                        .collect::<js_sys::Array>()
+                        .collect::<Array>()
                 })
                 .collect();
 
@@ -162,6 +281,25 @@ pub struct RankIntervals {
     pub better: Vec<u8>,
 }
 
+impl RankIntervals {
+    fn from_ranks(ranks: &Ranks, low: Vec<f64>, high: Vec<f64>, missing: Vec<f64>) -> Self {
+        let n = ranks.better.nrows();
+
+        Self {
+            rank_low: ranks.n_better.iter().map(|better| 1 + better).collect(),
+            rank_high: ranks.n_worse.iter().map(|worse| n - worse).collect(),
+            low,
+            high,
+            missing,
+            better: ranks
+                .better
+                .iter()
+                .map(|&better| u8::from(better))
+                .collect(),
+        }
+    }
+}
+
 /// The log-scores of a pairwise method with their covariance.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Debug, PartialEq)]
@@ -191,19 +329,9 @@ impl Covariance {
     #[wasm_bindgen(js_name = "rankIntervals")]
     pub fn rank_intervals(
         &self,
-        confidence_level: Option<f64>,
-        simultaneous: Option<bool>,
-        n_simulations: Option<usize>,
-        random_state: Option<u64>,
+        #[wasm_bindgen(unchecked_optional_param_type = "SimulationOptions")] options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        rank_intervals_from_covariance_wasm(
-            &self.scores,
-            &self.cov,
-            confidence_level,
-            simultaneous,
-            n_simulations,
-            random_state,
-        )
+        rank_intervals_from_covariance_wasm(&self.scores, &self.cov, options)
     }
 }
 
@@ -242,79 +370,284 @@ impl Bootstrap {
     #[wasm_bindgen(js_name = "rankIntervals")]
     pub fn rank_intervals(
         &self,
-        confidence_level: Option<f64>,
-        simultaneous: Option<bool>,
+        #[wasm_bindgen(unchecked_optional_param_type = "RankIntervalsOptions")] options: &JsValue,
     ) -> Result<RankIntervals, Error> {
         if !self.compares_ratios {
-            return rank_intervals_wasm(
-                &self.scores,
-                &self.distribution,
-                confidence_level,
-                simultaneous,
-            );
+            return rank_intervals_wasm(&self.scores, &self.distribution, options);
         }
 
         let logarithms = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
         rank_intervals_wasm(
             &logarithms(&self.scores),
             &logarithms(&self.distribution),
-            confidence_level,
-            simultaneous,
+            options,
         )
     }
 }
 
-fn winners_view(winners: &[u8]) -> Result<ArrayView1<'_, Winner>, Error> {
-    Winner::view_from(&ArrayView1::from(winners))
+/// The outcome of the pairwise comparison.
+#[wasm_bindgen(js_name = "Winner")]
+#[derive(Clone, Copy, Debug)]
+pub enum WinnerJs {
+    /// There is a tie.
+    Draw = 0,
+    /// The first element won.
+    X = 1,
+    /// The second element won.
+    Y = 2,
 }
 
-/// `ArrayView2::from_shape` accepts slices longer than the shape, so check the exact length.
-fn codes_view(
-    codes: &[i64],
-    n_units: usize,
-    n_raters: usize,
-) -> Result<ArrayView2<'_, i64>, Error> {
+/// Rejects what JavaScript would round or replace by 0 without an error, such as `undefined`, which arrives as `NaN`.
+#[allow(clippy::cast_possible_truncation)]
+fn integer(name: &str, value: f64) -> Result<i64, Error> {
+    if value.fract() == 0.0 && value.abs() <= js_sys::Number::MAX_SAFE_INTEGER {
+        Ok(value as i64)
+    } else {
+        Err(Error::Value(format!(
+            "{name} must be whole numbers, not {value}"
+        )))
+    }
+}
+
+fn index(name: &str, value: f64) -> Result<usize, Error> {
+    usize::try_from(integer(name, value)?)
+        .map_err(|_| Error::Value(format!("{name} must be indices from 0, not {value}")))
+}
+
+fn indices(name: &str, values: &[f64]) -> Result<Vec<usize>, Error> {
+    values.iter().map(|&value| index(name, value)).collect()
+}
+
+fn winners_of(codes: &[f64]) -> Result<Vec<Winner>, Error> {
+    codes
+        .iter()
+        .map(|&code| {
+            integer("winners", code)
+                .ok()
+                .and_then(|code| u8::try_from(code).ok())
+                .and_then(|code| Winner::try_from(code).ok())
+                .ok_or_else(|| Error::UnknownWinner(code.to_string()))
+        })
+        .collect()
+}
+
+/// The options of one call. Reading an option removes it, so that whatever is left at the end is unknown.
+struct Options(Vec<(String, JsValue)>);
+
+impl Options {
+    fn new(options: &JsValue) -> Result<Self, Error> {
+        if options.is_undefined() || options.is_null() {
+            return Ok(Self(Vec::new()));
+        }
+
+        let object: &Object = options
+            .dyn_ref()
+            .ok_or_else(|| Error::Value("options must be an object".to_owned()))?;
+
+        Ok(Self(
+            Object::entries(object)
+                .iter()
+                .map(|entry| {
+                    let entry = Array::from(&entry);
+                    (entry.get(0).as_string().unwrap_or_default(), entry.get(1))
+                })
+                .collect(),
+        ))
+    }
+
+    fn take<T>(
+        &mut self,
+        name: &str,
+        expected: &str,
+        convert: impl FnOnce(&JsValue) -> Option<T>,
+    ) -> Result<Option<T>, Error> {
+        let Some(position) = self.0.iter().position(|(key, _)| key == name) else {
+            return Ok(None);
+        };
+        let (_, value) = self.0.swap_remove(position);
+
+        if value.is_undefined() || value.is_null() {
+            return Ok(None);
+        }
+
+        convert(&value)
+            .map(Some)
+            .ok_or_else(|| Error::Value(format!("{name} must be {expected}")))
+    }
+
+    fn number(&mut self, name: &str) -> Result<Option<f64>, Error> {
+        self.take(name, "a number", JsValue::as_f64)
+    }
+
+    fn numbers(&mut self, name: &str) -> Result<Option<Vec<f64>>, Error> {
+        self.take(name, "an array of numbers", |value| {
+            value.is_object().then(|| Float64Array::new(value).to_vec())
+        })
+    }
+
+    fn indices(&mut self, name: &str) -> Result<Option<Vec<usize>>, Error> {
+        self.numbers(name)?
+            .map(|values| indices(name, &values))
+            .transpose()
+    }
+
+    fn count(&mut self, name: &str) -> Result<Option<usize>, Error> {
+        self.take(name, "a whole number from 0", |value| {
+            index(name, value.as_f64()?).ok()
+        })
+    }
+
+    fn flag(&mut self, name: &str) -> Result<Option<bool>, Error> {
+        self.take(name, "true or false", JsValue::as_bool)
+    }
+
+    fn text(&mut self, name: &str) -> Result<Option<String>, Error> {
+        self.take(name, "a string", JsValue::as_string)
+    }
+
+    fn seed(&mut self) -> Result<Option<u64>, Error> {
+        self.take("randomState", "a whole number from 0", |value| {
+            value.dyn_ref::<BigInt>().map_or_else(
+                || u64::try_from(integer("randomState", value.as_f64()?).ok()?).ok(),
+                |value| u64::try_from(value.clone()).ok(),
+            )
+        })
+    }
+
+    fn finish(self) -> Result<(), Error> {
+        self.0.first().map_or(Ok(()), |(name, _)| {
+            Err(Error::Value(format!("unknown option {name:?}")))
+        })
+    }
+}
+
+/// The comparisons of one call with their weights.
+struct Input {
+    xs: Vec<usize>,
+    ys: Vec<usize>,
+    winners: Vec<Winner>,
+    total: usize,
+    weights: Vec<f64>,
+    win_weight: f64,
+    tie_weight: f64,
+}
+
+impl Input {
+    /// Reads the comparisons with the options that every method shares, checking the options first as Python does.
+    fn read(
+        method: &Method,
+        xs: &[f64],
+        ys: &[f64],
+        winners: &[f64],
+        total: usize,
+        mut options: Options,
+    ) -> Result<Self, Error> {
+        let weights = options.numbers("weights")?;
+        let win_weight = options.number("winWeight")?.unwrap_or(WIN_WEIGHT);
+        let tie_weight = options
+            .number("tieWeight")?
+            .unwrap_or_else(|| method.tie_weight());
+        options.finish()?;
+        method.check(win_weight, tie_weight)?;
+
+        Ok(Self {
+            xs: indices("xs", xs)?,
+            ys: indices("ys", ys)?,
+            winners: winners_of(winners)?,
+            total,
+            weights: weights.unwrap_or_else(|| vec![1.0; xs.len()]),
+            win_weight,
+            tie_weight,
+        })
+    }
+
+    fn comparisons(&self) -> Comparisons<'_> {
+        Comparisons {
+            xs: ArrayView1::from(&self.xs),
+            ys: ArrayView1::from(&self.ys),
+            winners: ArrayView1::from(&self.winners),
+            total: self.total,
+            win_weight: self.win_weight,
+            tie_weight: self.tie_weight,
+        }
+    }
+
+    fn weights(&self) -> ArrayView1<'_, f64> {
+        ArrayView1::from(&self.weights)
+    }
+}
+
+/// Ranks the comparisons with the method whose options `read` takes.
+fn rank(
+    read: impl FnOnce(&mut Options) -> Result<Method, Error>,
+    xs: &[f64],
+    ys: &[f64],
+    winners: &[f64],
+    total: usize,
+    options: &JsValue,
+) -> Result<Ranking, Error> {
+    let mut options = Options::new(options)?;
+    let method = read(&mut options)?;
+    let input = Input::read(&method, xs, ys, winners, total, options)?;
+    let fit = method.fit(&input.comparisons(), &input.weights())?;
+    Ok(Ranking::from_fit(&method, &fit))
+}
+
+/// The ratings, unit by unit, as the index of each value, or -1 when it is missing.
+fn codes_of(codes: &[f64], n_units: usize, n_raters: usize) -> Result<Array2<i64>, Error> {
     if n_units.checked_mul(n_raters) != Some(codes.len()) {
         return Err(Error::LengthMismatch);
     }
 
-    Ok(ArrayView2::from_shape((n_units, n_raters), codes)?)
+    let codes: Vec<i64> = codes
+        .iter()
+        .map(|&code| integer("codes", code))
+        .collect::<Result<_, _>>()?;
+
+    Ok(Array2::from_shape_vec((n_units, n_raters), codes)?)
 }
 
-/// Ranks the comparisons with the method, checking the options before the input as Python does.
-#[allow(clippy::too_many_arguments)]
-fn rank(
-    method: Method,
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
-    total: usize,
-    weights: Option<Vec<f64>>,
-    win_weight: f64,
-    tie_weight: f64,
-) -> Result<Ranking, Error> {
-    method.check(win_weight, tie_weight)?;
-    let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
-    let comparisons = comparisons(xs, ys, winners, total, win_weight, tie_weight)?;
-    let fit = method.fit(&comparisons, &ArrayView1::from(&weights))?;
-    Ok(Ranking::from_fit(&method, &fit))
+fn distance_of(options: &mut Options) -> Result<Distance, Error> {
+    Distance::parse(options.text("distance")?.as_deref().unwrap_or(DISTANCE))
 }
 
-fn comparisons<'a>(
-    xs: &'a [usize],
-    ys: &'a [usize],
-    winners: &'a [u8],
-    total: usize,
-    win_weight: f64,
-    tie_weight: f64,
-) -> Result<Comparisons<'a>, Error> {
-    Ok(Comparisons {
-        xs: ArrayView1::from(xs),
-        ys: ArrayView1::from(ys),
-        winners: winners_view(winners)?,
-        total,
-        win_weight,
-        tie_weight,
+fn read_bradley_terry(options: &mut Options) -> Result<Method, Error> {
+    Ok(Method::BradleyTerry {
+        tolerance: options.number("tolerance")?.unwrap_or(TOLERANCE),
+        limit: options.count("limit")?.unwrap_or(LIMIT),
+        smoothing: options.number("smoothing")?.unwrap_or(SMOOTHING),
+    })
+}
+
+fn read_newman(options: &mut Options) -> Result<Method, Error> {
+    Ok(Method::Newman {
+        v_init: options.number("vInit")?.unwrap_or(V_INIT),
+        tolerance: options.number("tolerance")?.unwrap_or(TOLERANCE),
+        limit: options.count("limit")?.unwrap_or(LIMIT),
+    })
+}
+
+fn read_eigen(options: &mut Options) -> Result<Method, Error> {
+    Ok(Method::Eigen {
+        tolerance: options.number("tolerance")?.unwrap_or(TOLERANCE),
+        limit: options.count("limit")?.unwrap_or(LIMIT),
+    })
+}
+
+fn read_pagerank(options: &mut Options) -> Result<Method, Error> {
+    Ok(Method::PageRank {
+        damping: options.number("damping")?.unwrap_or(DAMPING),
+        tolerance: options.number("tolerance")?.unwrap_or(TOLERANCE),
+        limit: options.count("limit")?.unwrap_or(LIMIT),
+    })
+}
+
+fn read_elo(options: &mut Options) -> Result<Method, Error> {
+    Ok(Method::Elo {
+        initial: options.number("initial")?.unwrap_or(INITIAL),
+        base: options.number("base")?.unwrap_or(BASE),
+        scale: options.number("scale")?.unwrap_or(SCALE),
+        k: options.number("k")?.unwrap_or(K),
     })
 }
 
@@ -325,24 +658,13 @@ fn comparisons<'a>(
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid.
 pub fn counting_wasm(
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
     total: usize,
-    weights: Option<Vec<f64>>,
-    win_weight: Option<f64>,
-    tie_weight: Option<f64>,
+    #[wasm_bindgen(unchecked_optional_param_type = "ComparisonOptions")] options: &JsValue,
 ) -> Result<Ranking, Error> {
-    rank(
-        Method::Counting,
-        xs,
-        ys,
-        winners,
-        total,
-        weights,
-        win_weight.unwrap_or(WIN_WEIGHT),
-        tie_weight.unwrap_or(TIE_WEIGHT),
-    )
+    rank(|_| Ok(Method::Counting), xs, ys, winners, total, options)
 }
 
 #[wasm_bindgen(js_name = "averageWinRate")]
@@ -352,23 +674,19 @@ pub fn counting_wasm(
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid.
 pub fn average_win_rate_wasm(
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
     total: usize,
-    weights: Option<Vec<f64>>,
-    win_weight: Option<f64>,
-    tie_weight: Option<f64>,
+    #[wasm_bindgen(unchecked_optional_param_type = "ComparisonOptions")] options: &JsValue,
 ) -> Result<Ranking, Error> {
     rank(
-        Method::AverageWinRate,
+        |_| Ok(Method::AverageWinRate),
         xs,
         ys,
         winners,
         total,
-        weights,
-        win_weight.unwrap_or(WIN_WEIGHT),
-        tie_weight.unwrap_or(TIE_WEIGHT),
+        options,
     )
 }
 
@@ -378,29 +696,15 @@ pub fn average_win_rate_wasm(
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid or the scores do not exist.
-#[allow(clippy::too_many_arguments)]
 pub fn bradley_terry_wasm(
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
     total: usize,
-    weights: Option<Vec<f64>>,
-    win_weight: Option<f64>,
-    tie_weight: Option<f64>,
-    tolerance: Option<f64>,
-    limit: Option<usize>,
-    smoothing: Option<f64>,
+    #[wasm_bindgen(unchecked_optional_param_type = "ComparisonOptions & BradleyTerryOptions")]
+    options: &JsValue,
 ) -> Result<Ranking, Error> {
-    rank(
-        MethodJs::bradley_terry(tolerance, limit, smoothing).0,
-        xs,
-        ys,
-        winners,
-        total,
-        weights,
-        win_weight.unwrap_or(WIN_WEIGHT),
-        tie_weight.unwrap_or(TIE_WEIGHT),
-    )
+    rank(read_bradley_terry, xs, ys, winners, total, options)
 }
 
 #[wasm_bindgen(js_name = "newman")]
@@ -409,29 +713,15 @@ pub fn bradley_terry_wasm(
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid or the scores do not exist.
-#[allow(clippy::too_many_arguments)]
 pub fn newman_wasm(
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
     total: usize,
-    v_init: Option<f64>,
-    weights: Option<Vec<f64>>,
-    win_weight: Option<f64>,
-    tie_weight: Option<f64>,
-    tolerance: Option<f64>,
-    limit: Option<usize>,
+    #[wasm_bindgen(unchecked_optional_param_type = "ComparisonOptions & NewmanOptions")]
+    options: &JsValue,
 ) -> Result<Ranking, Error> {
-    rank(
-        MethodJs::newman(v_init, tolerance, limit).0,
-        xs,
-        ys,
-        winners,
-        total,
-        weights,
-        win_weight.unwrap_or(WIN_WEIGHT),
-        tie_weight.unwrap_or(NEWMAN_TIE_WEIGHT),
-    )
+    rank(read_newman, xs, ys, winners, total, options)
 }
 
 #[wasm_bindgen(js_name = "eigen")]
@@ -440,28 +730,14 @@ pub fn newman_wasm(
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid or the scores do not exist.
-#[allow(clippy::too_many_arguments)]
 pub fn eigen_wasm(
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
     total: usize,
-    weights: Option<Vec<f64>>,
-    win_weight: Option<f64>,
-    tie_weight: Option<f64>,
-    tolerance: Option<f64>,
-    limit: Option<usize>,
+    #[wasm_bindgen(unchecked_optional_param_type = "ComparisonOptions & IterationOptions")] options: &JsValue,
 ) -> Result<Ranking, Error> {
-    rank(
-        MethodJs::eigen(tolerance, limit).0,
-        xs,
-        ys,
-        winners,
-        total,
-        weights,
-        win_weight.unwrap_or(WIN_WEIGHT),
-        tie_weight.unwrap_or(TIE_WEIGHT),
-    )
+    rank(read_eigen, xs, ys, winners, total, options)
 }
 
 #[wasm_bindgen(js_name = "pagerank")]
@@ -470,29 +746,14 @@ pub fn eigen_wasm(
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid.
-#[allow(clippy::too_many_arguments)]
 pub fn pagerank_wasm(
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
     total: usize,
-    damping: Option<f64>,
-    weights: Option<Vec<f64>>,
-    win_weight: Option<f64>,
-    tie_weight: Option<f64>,
-    tolerance: Option<f64>,
-    limit: Option<usize>,
+    #[wasm_bindgen(unchecked_optional_param_type = "ComparisonOptions & PageRankOptions")] options: &JsValue,
 ) -> Result<Ranking, Error> {
-    rank(
-        MethodJs::pagerank(damping, tolerance, limit).0,
-        xs,
-        ys,
-        winners,
-        total,
-        weights,
-        win_weight.unwrap_or(WIN_WEIGHT),
-        tie_weight.unwrap_or(TIE_WEIGHT),
-    )
+    rank(read_pagerank, xs, ys, winners, total, options)
 }
 
 #[wasm_bindgen(js_name = "elo")]
@@ -501,36 +762,33 @@ pub fn pagerank_wasm(
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid or the ratings could overflow.
-#[allow(clippy::too_many_arguments)]
 pub fn elo_wasm(
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
     total: usize,
-    initial: Option<f64>,
-    base: Option<f64>,
-    scale: Option<f64>,
-    k: Option<f64>,
-    weights: Option<Vec<f64>>,
-    win_weight: Option<f64>,
-    tie_weight: Option<f64>,
+    #[wasm_bindgen(unchecked_optional_param_type = "ComparisonOptions & EloOptions")]
+    options: &JsValue,
 ) -> Result<Ranking, Error> {
-    rank(
-        MethodJs::elo(initial, base, scale, k).0,
-        xs,
-        ys,
-        winners,
-        total,
-        weights,
-        win_weight.unwrap_or(WIN_WEIGHT),
-        tie_weight.unwrap_or(TIE_WEIGHT),
-    )
+    rank(read_elo, xs, ys, winners, total, options)
 }
 
-/// A ranking method with its options, for `bootstrap`.
+/// A ranking method with its options, for `bootstrap` and `covariance`.
 #[wasm_bindgen(js_name = "Method")]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MethodJs(Method);
+
+impl MethodJs {
+    fn new(
+        read: impl FnOnce(&mut Options) -> Result<Method, Error>,
+        options: &JsValue,
+    ) -> Result<Self, Error> {
+        let mut options = Options::new(options)?;
+        let method = read(&mut options)?;
+        options.finish()?;
+        Ok(Self(method))
+    }
+}
 
 #[wasm_bindgen(js_class = "Method")]
 impl MethodJs {
@@ -551,89 +809,90 @@ impl MethodJs {
     }
 
     /// The Bradley–Terry scores, as `evalica.bradley_terry`.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `ValueError` when an option is unknown or of another type.
     #[wasm_bindgen(js_name = "bradleyTerry")]
-    #[must_use]
     pub fn bradley_terry(
-        tolerance: Option<f64>,
-        limit: Option<usize>,
-        smoothing: Option<f64>,
-    ) -> Self {
-        Self(Method::BradleyTerry {
-            tolerance: tolerance.unwrap_or(TOLERANCE),
-            limit: limit.unwrap_or(LIMIT),
-            smoothing: smoothing.unwrap_or(SMOOTHING),
-        })
+        #[wasm_bindgen(unchecked_optional_param_type = "BradleyTerryOptions")] options: &JsValue,
+    ) -> Result<Self, Error> {
+        Self::new(read_bradley_terry, options)
     }
 
     /// Newman's scores, as `evalica.newman`.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `ValueError` when an option is unknown or of another type.
     #[wasm_bindgen]
-    #[must_use]
-    pub fn newman(v_init: Option<f64>, tolerance: Option<f64>, limit: Option<usize>) -> Self {
-        Self(Method::Newman {
-            v_init: v_init.unwrap_or(V_INIT),
-            tolerance: tolerance.unwrap_or(TOLERANCE),
-            limit: limit.unwrap_or(LIMIT),
-        })
+    pub fn newman(
+        #[wasm_bindgen(unchecked_optional_param_type = "NewmanOptions")] options: &JsValue,
+    ) -> Result<Self, Error> {
+        Self::new(read_newman, options)
     }
 
     /// The eigenvector scores, as `evalica.eigen`.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `ValueError` when an option is unknown or of another type.
     #[wasm_bindgen]
-    #[must_use]
-    pub fn eigen(tolerance: Option<f64>, limit: Option<usize>) -> Self {
-        Self(Method::Eigen {
-            tolerance: tolerance.unwrap_or(TOLERANCE),
-            limit: limit.unwrap_or(LIMIT),
-        })
+    pub fn eigen(
+        #[wasm_bindgen(unchecked_optional_param_type = "IterationOptions")] options: &JsValue,
+    ) -> Result<Self, Error> {
+        Self::new(read_eigen, options)
     }
 
     /// The `PageRank` scores, as `evalica.pagerank`.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `ValueError` when an option is unknown or of another type.
     #[wasm_bindgen]
-    #[must_use]
-    pub fn pagerank(damping: Option<f64>, tolerance: Option<f64>, limit: Option<usize>) -> Self {
-        Self(Method::PageRank {
-            damping: damping.unwrap_or(DAMPING),
-            tolerance: tolerance.unwrap_or(TOLERANCE),
-            limit: limit.unwrap_or(LIMIT),
-        })
+    pub fn pagerank(
+        #[wasm_bindgen(unchecked_optional_param_type = "PageRankOptions")] options: &JsValue,
+    ) -> Result<Self, Error> {
+        Self::new(read_pagerank, options)
     }
 
     /// The Elo ratings, as `evalica.elo`.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `ValueError` when an option is unknown or of another type.
     #[wasm_bindgen]
-    #[must_use]
     pub fn elo(
-        initial: Option<f64>,
-        base: Option<f64>,
-        scale: Option<f64>,
-        k: Option<f64>,
-    ) -> Self {
-        Self(Method::Elo {
-            initial: initial.unwrap_or(INITIAL),
-            base: base.unwrap_or(BASE),
-            scale: scale.unwrap_or(SCALE),
-            k: k.unwrap_or(K),
-        })
+        #[wasm_bindgen(unchecked_optional_param_type = "EloOptions")] options: &JsValue,
+    ) -> Result<Self, Error> {
+        Self::new(read_elo, options)
     }
 }
 
 #[wasm_bindgen(js_name = "alpha")]
-#[allow(clippy::needless_pass_by_value)]
 /// Computes Krippendorff's alpha of factorized ratings, as `evalica.alpha` in Python.
+///
+/// The `codes` are the ratings unit by unit, each as the index of its value or -1 when it is missing.
 ///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
 /// or the ratings do not vary.
 pub fn alpha_wasm(
-    codes: &[i64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] codes: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "values")]
     unique_values: &[f64],
-    n_units: usize,
-    n_raters: usize,
-    distance: Option<String>,
+    #[wasm_bindgen(js_name = "units")] n_units: usize,
+    #[wasm_bindgen(js_name = "raters")] n_raters: usize,
+    #[wasm_bindgen(unchecked_optional_param_type = "AlphaOptions")] options: &JsValue,
 ) -> Result<Alpha, Error> {
-    let distance = Distance::parse(distance.as_deref().unwrap_or(DISTANCE))?;
-    let codes = codes_view(codes, n_units, n_raters)?;
+    let mut options = Options::new(options)?;
+    let distance = distance_of(&mut options)?;
+    options.finish()?;
+
+    let codes = codes_of(codes, n_units, n_raters)?;
     let (alpha, observed, expected) =
-        alpha::alpha_from_factorized(&codes, unique_values, distance)?;
+        alpha::alpha_from_factorized(&codes.view(), unique_values, distance)?;
 
     Ok(Alpha {
         alpha,
@@ -650,23 +909,30 @@ pub fn alpha_wasm(
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
 /// the ratings do not vary, or fewer than two units or clusters have two or more ratings.
-#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn alpha_confidence_interval_wasm(
-    codes: &[i64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] codes: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "values")]
     unique_values: &[f64],
-    n_units: usize,
-    n_raters: usize,
-    distance: Option<String>,
-    clusters: Option<Vec<usize>>,
-    confidence_level: Option<f64>,
+    #[wasm_bindgen(js_name = "units")] n_units: usize,
+    #[wasm_bindgen(js_name = "raters")] n_raters: usize,
+    #[wasm_bindgen(unchecked_optional_param_type = "AlphaConfidenceIntervalOptions")]
+    options: &JsValue,
 ) -> Result<AlphaConfidenceInterval, Error> {
+    let mut options = Options::new(options)?;
+    let distance = distance_of(&mut options)?;
+    let clusters = options.indices("clusters")?;
+    let confidence_level = options
+        .number("confidenceLevel")?
+        .unwrap_or(CONFIDENCE_LEVEL);
+    options.finish()?;
+
     let clustered = clusters.is_some();
     let result = alpha::alpha_confidence_interval_from_factorized(
-        &codes_view(codes, n_units, n_raters)?,
+        &codes_of(codes, n_units, n_raters)?.view(),
         unique_values,
-        Distance::parse(distance.as_deref().unwrap_or(DISTANCE))?,
+        distance,
         &clusters.unwrap_or_else(|| (0..n_units).collect()),
-        confidence_level.unwrap_or(CONFIDENCE_LEVEL),
+        confidence_level,
     )?;
 
     warn_if_no_width(result.alpha, result.stderr);
@@ -697,32 +963,34 @@ pub fn alpha_confidence_interval_wasm(
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
 /// the ratings do not vary, or fewer than two units or clusters have two or more ratings.
-#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn alpha_bootstrap_wasm(
-    codes: &[i64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] codes: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "values")]
     unique_values: &[f64],
-    n_units: usize,
-    n_raters: usize,
-    distance: Option<String>,
-    clusters: Option<Vec<usize>>,
-    n_resamples: Option<usize>,
-    confidence_level: Option<f64>,
-    random_state: Option<u64>,
+    #[wasm_bindgen(js_name = "units")] n_units: usize,
+    #[wasm_bindgen(js_name = "raters")] n_raters: usize,
+    #[wasm_bindgen(unchecked_optional_param_type = "AlphaBootstrapOptions")] options: &JsValue,
 ) -> Result<AlphaBootstrap, Error> {
-    let confidence_level = confidence_level.unwrap_or(CONFIDENCE_LEVEL);
+    let mut options = Options::new(options)?;
+    let distance = distance_of(&mut options)?;
+    let clusters = options.indices("clusters")?;
+    let n_resamples = options.count("nResamples")?.unwrap_or(N_RESAMPLES);
+    let confidence_level = options
+        .number("confidenceLevel")?
+        .unwrap_or(CONFIDENCE_LEVEL);
+    let random_state = options.seed()?;
+    options.finish()?;
     check_confidence_level(confidence_level)?;
 
-    let distance = Distance::parse(distance.as_deref().unwrap_or(DISTANCE))?;
-    let codes = codes_view(codes, n_units, n_raters)?;
+    let codes = codes_of(codes, n_units, n_raters)?;
     let clustered = clusters.is_some();
     let clusters = groups(clusters, n_units)?;
-    let units = alpha::pairable_units(&codes);
+    let units = alpha::pairable_units(&codes.view());
     let groups = groups(
         Some(units.iter().map(|&unit| clusters[unit]).collect()),
         units.len(),
     )?;
     let n_groups = groups.iter().max().map_or(0, |&group| group + 1);
-    let n_resamples = n_resamples.unwrap_or(N_RESAMPLES);
     let result = alpha::alpha_bootstrap_from_factorized(
         &codes.select(ndarray::Axis(0), &units).view(),
         unique_values,
@@ -771,13 +1039,18 @@ pub fn alpha_bootstrap_wasm(
 ///
 /// Throws a `ValueError` when the scores are not finite, the draws do not fit the scores,
 /// an element has fewer than two draws, or the confidence level is outside (0, 1).
-#[allow(clippy::needless_pass_by_value)]
 pub fn rank_intervals_wasm(
-    scores: &[f64],
-    draws: &[f64],
-    confidence_level: Option<f64>,
-    simultaneous: Option<bool>,
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] scores: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] draws: &[f64],
+    #[wasm_bindgen(unchecked_optional_param_type = "RankIntervalsOptions")] options: &JsValue,
 ) -> Result<RankIntervals, Error> {
+    let mut options = Options::new(options)?;
+    let confidence_level = options
+        .number("confidenceLevel")?
+        .unwrap_or(CONFIDENCE_LEVEL);
+    let simultaneous = options.flag("simultaneous")?.unwrap_or(true);
+    options.finish()?;
+
     let n = scores.len();
 
     if n > 0 && draws.len() % n != 0 {
@@ -788,12 +1061,11 @@ pub fn rank_intervals_wasm(
     }
 
     let draws = ArrayView2::from_shape((draws.len().checked_div(n).unwrap_or(0), n), draws)?;
-    let confidence_level = confidence_level.unwrap_or(CONFIDENCE_LEVEL);
     let result = rank_draws(
         &ArrayView1::from(scores),
         &draws,
         confidence_level,
-        simultaneous.unwrap_or(true),
+        simultaneous,
     )?;
     let threshold = few_draws(confidence_level);
     let present: Vec<usize> = draws
@@ -809,24 +1081,12 @@ pub fn rank_intervals_wasm(
         ));
     }
 
-    Ok(RankIntervals {
-        rank_low: result
-            .ranks
-            .n_better
-            .iter()
-            .map(|better| 1 + better)
-            .collect(),
-        rank_high: result.ranks.n_worse.iter().map(|worse| n - worse).collect(),
-        low: result.low.to_vec(),
-        high: result.high.to_vec(),
-        missing: result.missing.to_vec(),
-        better: result
-            .ranks
-            .better
-            .iter()
-            .map(|&better| u8::from(better))
-            .collect(),
-    })
+    Ok(RankIntervals::from_ranks(
+        &result.ranks,
+        result.low.to_vec(),
+        result.high.to_vec(),
+        result.missing.to_vec(),
+    ))
 }
 
 #[wasm_bindgen(js_name = "rankIntervalsFromCovariance")]
@@ -839,15 +1099,20 @@ pub fn rank_intervals_wasm(
 ///
 /// Throws a `ValueError` when the scores are not finite, the covariance is not a symmetric positive
 /// semi-definite matrix of their size, the confidence level is outside (0, 1), or `nSimulations` is zero.
-#[allow(clippy::needless_pass_by_value)]
 pub fn rank_intervals_from_covariance_wasm(
-    scores: &[f64],
-    cov: &[f64],
-    confidence_level: Option<f64>,
-    simultaneous: Option<bool>,
-    n_simulations: Option<usize>,
-    random_state: Option<u64>,
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] scores: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] cov: &[f64],
+    #[wasm_bindgen(unchecked_optional_param_type = "SimulationOptions")] options: &JsValue,
 ) -> Result<RankIntervals, Error> {
+    let mut options = Options::new(options)?;
+    let confidence_level = options
+        .number("confidenceLevel")?
+        .unwrap_or(CONFIDENCE_LEVEL);
+    let simultaneous = options.flag("simultaneous")?.unwrap_or(true);
+    let n_simulations = options.count("nSimulations")?.unwrap_or(N_SIMULATIONS);
+    let random_state = options.seed()?;
+    options.finish()?;
+
     let n = scores.len();
 
     if cov.len() != n * n {
@@ -860,30 +1125,18 @@ pub fn rank_intervals_from_covariance_wasm(
     let result = rank_covariance(
         &ArrayView1::from(scores),
         &ArrayView2::from_shape((n, n), cov)?,
-        confidence_level.unwrap_or(CONFIDENCE_LEVEL),
-        simultaneous.unwrap_or(true),
-        n_simulations.unwrap_or(N_SIMULATIONS),
+        confidence_level,
+        simultaneous,
+        n_simulations,
         random_state,
     )?;
 
-    Ok(RankIntervals {
-        rank_low: result
-            .ranks
-            .n_better
-            .iter()
-            .map(|better| 1 + better)
-            .collect(),
-        rank_high: result.ranks.n_worse.iter().map(|worse| n - worse).collect(),
-        low: result.low.to_vec(),
-        high: result.high.to_vec(),
-        missing: vec![0.0; n],
-        better: result
-            .ranks
-            .better
-            .iter()
-            .map(|&better| u8::from(better))
-            .collect(),
-    })
+    Ok(RankIntervals::from_ranks(
+        &result.ranks,
+        result.low.to_vec(),
+        result.high.to_vec(),
+        vec![0.0; n],
+    ))
 }
 
 /// The pairs to compare next, as element indices.
@@ -907,17 +1160,20 @@ pub struct Pairs {
 /// Throws a `ValueError` when there are fewer than two elements, `top` or `size` is zero, an element repeats,
 /// or the ranks do not satisfy `1 <= rankLow <= rankHigh <= elements.length`; a `LengthMismatchError` when
 /// `elements` and the ranks differ in length, and an `IndexError` when an element is outside `total`.
-#[allow(clippy::needless_pass_by_value)]
 pub fn next_pairs_wasm(
-    elements: &[usize],
-    rank_low: &[usize],
-    rank_high: &[usize],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] elements: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "rankLow")]
+    rank_low: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "rankHigh")]
+    rank_high: &[f64],
     total: usize,
     top: usize,
-    size: Option<usize>,
-    random_state: Option<u64>,
+    #[wasm_bindgen(unchecked_optional_param_type = "NextPairsOptions")] options: &JsValue,
 ) -> Result<Pairs, Error> {
-    let size = size.unwrap_or(1);
+    let mut options = Options::new(options)?;
+    let size = options.count("size")?.unwrap_or(1);
+    let random_state = options.seed()?;
+    options.finish()?;
 
     if size == 0 {
         return Err(Error::Value("size must be a positive integer".to_owned()));
@@ -928,9 +1184,9 @@ pub fn next_pairs_wasm(
     let uniforms = Array2::from_shape_simple_fn((size, 2), || rng.random::<f64>());
     let (xs, ys) = next_pairs(
         total,
-        &ArrayView1::from(elements),
-        &ArrayView1::from(rank_low),
-        &ArrayView1::from(rank_high),
+        &ArrayView1::from(&indices("elements", elements)?),
+        &ArrayView1::from(&indices("rankLow", rank_low)?),
+        &ArrayView1::from(&indices("rankHigh", rank_high)?),
         top,
         &uniforms.view(),
     )?;
@@ -994,33 +1250,29 @@ fn groups(clusters: Option<Vec<usize>>, n: usize) -> Result<Vec<usize>, Error> {
 ///
 /// Throws an `Error` named after the Python exception when the input or an option is invalid,
 /// the full fit has no scores, or an element has no score in any resample.
-#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn bootstrap_wasm(
     method: &MethodJs,
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
     total: usize,
-    weights: Option<Vec<f64>>,
-    win_weight: Option<f64>,
-    tie_weight: Option<f64>,
-    clusters: Option<Vec<usize>>,
-    n_resamples: Option<usize>,
-    confidence_level: Option<f64>,
-    bootstrap_method: Option<String>,
-    random_state: Option<u64>,
+    #[wasm_bindgen(unchecked_optional_param_type = "BootstrapOptions")] options: &JsValue,
 ) -> Result<Bootstrap, Error> {
-    let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
-
-    if weights.len() != xs.len() {
-        return Err(Error::LengthMismatch);
-    }
+    let mut options = Options::new(options)?;
+    let clusters = options.indices("clusters")?;
+    let n_resamples = options
+        .count("nResamples")?
+        .unwrap_or(BOOTSTRAP_N_RESAMPLES);
+    let confidence_level = options
+        .number("confidenceLevel")?
+        .unwrap_or(CONFIDENCE_LEVEL);
+    let bootstrap_method = options.text("bootstrapMethod")?;
+    let random_state = options.seed()?;
+    let input = Input::read(&method.0, xs, ys, winners, total, options)?;
 
     let clustered = clusters.is_some();
     let groups = groups(clusters, xs.len())?;
     let n_groups = groups.iter().max().map_or(0, |&group| group + 1);
-    let n_resamples = n_resamples.unwrap_or(BOOTSTRAP_N_RESAMPLES);
-    let confidence_level = confidence_level.unwrap_or(CONFIDENCE_LEVEL);
     check_bootstrap(n_groups, n_resamples, confidence_level)?;
 
     let basic = match bootstrap_method.as_deref().unwrap_or(BOOTSTRAP_METHOD) {
@@ -1038,16 +1290,11 @@ pub fn bootstrap_wasm(
         }
     };
 
-    let win_weight = win_weight.unwrap_or(WIN_WEIGHT);
-    let tie_weight = tie_weight.unwrap_or_else(|| method.0.tie_weight());
-    method.0.check(win_weight, tie_weight)?;
-
-    let comparisons = comparisons(xs, ys, winners, total, win_weight, tie_weight)?;
     let counts = resample_counts(n_groups, n_resamples, random_state);
     let result = bootstrap(
         &method.0,
-        &comparisons,
-        &ArrayView1::from(&weights),
+        &input.comparisons(),
+        &input.weights(),
         &ArrayView1::from(&groups),
         &counts.view(),
     )?;
@@ -1115,30 +1362,24 @@ pub fn bootstrap_wasm(
 ///
 /// Throws an `Error` named after the Python exception when the method is another one, the input or an option
 /// is invalid, the scores do not exist, or the comparisons come from fewer than two clusters.
-#[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn covariance_wasm(
     method: &MethodJs,
-    xs: &[usize],
-    ys: &[usize],
-    winners: &[u8],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
     total: usize,
-    weights: Option<Vec<f64>>,
-    win_weight: Option<f64>,
-    tie_weight: Option<f64>,
-    clusters: Option<Vec<usize>>,
+    #[wasm_bindgen(unchecked_optional_param_type = "CovarianceOptions")] options: &JsValue,
 ) -> Result<Covariance, Error> {
     let method = &method.0;
-    let win_weight = win_weight.unwrap_or(WIN_WEIGHT);
-    let tie_weight = tie_weight.unwrap_or_else(|| method.tie_weight());
-    method.check(win_weight, tie_weight)?;
-
-    let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
+    let mut options = Options::new(options)?;
+    let clusters = options.indices("clusters")?;
+    let input = Input::read(method, xs, ys, winners, total, options)?;
     let clustered = clusters.is_some();
     let groups = groups(clusters, xs.len())?;
     let result = covariance(
         method,
-        &comparisons(xs, ys, winners, total, win_weight, tie_weight)?,
-        &ArrayView1::from(&weights),
+        &input.comparisons(),
+        &input.weights(),
         &ArrayView1::from(&groups),
     )?;
     let ranking = Ranking::from_fit(method, &result.fit);
@@ -1163,68 +1404,122 @@ mod tests {
     use approx::assert_abs_diff_eq;
     use wasm_bindgen_test::*;
 
-    const XS: [usize; 3] = [0, 1, 2];
-    const YS: [usize; 3] = [1, 2, 0];
-    const CYCLE: [u8; 3] = [1, 1, 1];
+    const NONE: JsValue = JsValue::UNDEFINED;
+    const XS: [f64; 3] = [0.0, 1.0, 2.0];
+    const YS: [f64; 3] = [1.0, 2.0, 0.0];
+    const CYCLE: [f64; 3] = [1.0, 1.0, 1.0];
+
+    const CODES: [f64; 44] = [
+        0.0, 0.0, -1.0, 0.0, 1.0, 1.0, 2.0, 1.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0,
+        1.0, 1.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0, 3.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0,
+        -1.0, 4.0, 4.0, 4.0, -1.0, -1.0, 0.0, 0.0,
+    ];
+    const VALUES: [f64; 5] = [1.0, 2.0, 3.0, 4.0, 5.0];
+
+    macro_rules! options {
+        ($($name:ident: $value:expr),*) => {{
+            let options = Object::new();
+            $(js_sys::Reflect::set(&options, &stringify!($name).into(), &JsValue::from($value)).unwrap();)*
+            JsValue::from(options)
+        }};
+    }
+
+    fn value(message: &str) -> Error {
+        Error::Value(message.to_owned())
+    }
 
     #[wasm_bindgen_test]
     fn test_counting() {
-        let result = counting_wasm(&XS, &YS, &CYCLE, 3, None, None, None).unwrap();
+        let result = counting_wasm(&XS, &YS, &CYCLE, 3, &NONE).unwrap();
         assert_eq!(result.scores, vec![1.0, 1.0, 1.0]);
         assert_eq!(result.elements, vec![0, 1, 2]);
         assert_eq!(result.absent, Vec::<usize>::new());
     }
 
     #[wasm_bindgen_test]
-    fn test_bradley_terry() {
-        let result =
-            bradley_terry_wasm(&XS, &YS, &CYCLE, 3, None, None, None, None, None, None).unwrap();
-        assert_eq!(result.scores.len(), 3);
-        assert!(result.iterations.is_some());
+    fn test_options() {
+        let run = |options| bradley_terry_wasm(&XS, &YS, &CYCLE, 3, &options);
+        let default = run(NONE).unwrap();
+        assert_eq!(default.scores.len(), 3);
+        assert!(default.iterations.is_some());
+
+        for options in [
+            JsValue::NULL,
+            options! {},
+            options! { smoothing: JsValue::UNDEFINED, weights: JsValue::NULL },
+            options! {
+                weights: vec![1.0; 3], winWeight: 1.0, tieWeight: 0.5, tolerance: 1e-6, limit: 100, smoothing: 0.0
+            },
+            options! { weights: Array::of3(&1.into(), &1.into(), &1.into()) },
+        ] {
+            assert_eq!(run(options).unwrap(), default);
+        }
+
+        for (options, message) in [
+            (options! { smooting: 1.0 }, "unknown option \"smooting\""),
+            (JsValue::from(1.0), "options must be an object"),
+            (options! { smoothing: "1" }, "smoothing must be a number"),
+            (
+                options! { limit: 1.5 },
+                "limit must be a whole number from 0",
+            ),
+            (
+                options! { limit: -1 },
+                "limit must be a whole number from 0",
+            ),
+            (
+                options! { weights: 1.0 },
+                "weights must be an array of numbers",
+            ),
+        ] {
+            assert_eq!(run(options).unwrap_err(), value(message));
+        }
+
+        let unknown = MethodJs::bradley_terry(&options! { winWeight: 1.0 });
+        assert_eq!(unknown.unwrap_err(), value("unknown option \"winWeight\""));
+    }
+
+    #[wasm_bindgen_test]
+    fn test_random_state() {
+        let run = |options| next_pairs_wasm(&[], &[], &[], 9, 1, &options);
+        let seeded = run(options! { size: 20, randomState: 42 }).unwrap();
+        let big = options! { size: 20, randomState: 42_u64 };
+        assert_eq!(seeded, run(big).unwrap());
+        assert_ne!(
+            seeded,
+            run(options! { size: 20, randomState: u64::MAX }).unwrap()
+        );
+
+        for seed in [
+            JsValue::from(-1),
+            JsValue::from(0.5),
+            JsValue::from(-1_i64),
+            JsValue::from("42"),
+        ] {
+            assert_eq!(
+                run(options! { randomState: seed }).unwrap_err(),
+                value("randomState must be a whole number from 0")
+            );
+        }
     }
 
     #[wasm_bindgen_test]
     fn test_newman_weights() {
-        let ties = [0, 0, 0];
-        let both = [1, 0, 1];
-        let default = newman_wasm(&XS, &YS, &both, 3, None, None, None, None, None, None).unwrap();
-        let explicit = newman_wasm(
-            &XS,
-            &YS,
-            &both,
-            3,
-            Some(0.5),
-            Some(vec![1.0; 3]),
-            Some(1.0),
-            Some(1.0),
-            Some(1e-6),
-            Some(100),
-        )
-        .unwrap();
-        assert_eq!(default, explicit);
+        let both = [1.0, 0.0, 1.0];
+        let default = newman_wasm(&XS, &YS, &both, 3, &NONE).unwrap();
+        let options = options! {
+            vInit: 0.5, weights: vec![1.0; 3], winWeight: 1.0, tieWeight: 1.0, tolerance: 1e-6, limit: 100
+        };
+        assert_eq!(default, newman_wasm(&XS, &YS, &both, 3, &options).unwrap());
         assert!(default.v.is_some());
 
-        let unweighted =
-            newman_wasm(&XS, &YS, &ties, 3, None, None, None, Some(0.0), None, None).unwrap();
+        let unweighted = newman_wasm(&XS, &YS, &[0.0; 3], 3, &options! { tieWeight: 0.0 }).unwrap();
         assert_eq!(unweighted.absent, vec![0, 1, 2]);
     }
 
     #[wasm_bindgen_test]
     fn test_elo() {
-        let result = elo_wasm(
-            &[0, 2],
-            &[1, 2],
-            &[1, 1],
-            4,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        )
-        .unwrap();
+        let result = elo_wasm(&[0.0, 2.0], &[1.0, 2.0], &[1.0, 1.0], 4, &NONE).unwrap();
         assert_eq!(result.elements, vec![0, 1]);
         assert_eq!(result.absent, vec![2, 3]);
         assert!(result.scores[0] > result.scores[1]);
@@ -1232,7 +1527,7 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn test_absent() {
-        let result = counting_wasm(&[0, 2], &[1, 2], &[1, 1], 3, None, None, None).unwrap();
+        let result = counting_wasm(&[0.0, 2.0], &[1.0, 2.0], &[1.0, 1.0], 3, &NONE).unwrap();
         assert_eq!(result.scores, vec![1.0, 0.0]);
         assert_eq!(result.elements, vec![0, 1]);
         assert_eq!(result.absent, vec![2]);
@@ -1240,11 +1535,8 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn test_alpha() {
-        let codes = vec![0, 0, 1, 1, 2, 2];
-        let unique_values = vec![1.0, 2.0, 3.0];
-
-        let result = alpha_wasm(&codes, &unique_values, 3, 2, None).unwrap();
-
+        let codes = [0.0, 0.0, 1.0, 1.0, 2.0, 2.0];
+        let result = alpha_wasm(&codes, &VALUES[..3], 3, 2, &NONE).unwrap();
         assert_abs_diff_eq!(result.alpha, 1.0, epsilon = 1e-6);
         assert_abs_diff_eq!(result.observed, 0.0, epsilon = 1e-12);
     }
@@ -1265,7 +1557,8 @@ mod tests {
             2.0,
             -0.1,
         ];
-        let result = rank_intervals_wasm(&[3.0, 2.0, 0.0], &draws, None, None).unwrap();
+        let scores = [3.0, 2.0, 0.0];
+        let result = rank_intervals_wasm(&scores, &draws, &NONE).unwrap();
 
         assert_eq!(result.rank_low, vec![1, 2, 3]);
         assert_eq!(result.rank_high, vec![1, 2, 3]);
@@ -1273,7 +1566,8 @@ mod tests {
         assert_eq!(result.better, vec![0, 1, 1, 0, 0, 1, 0, 0, 0]);
         assert!(result.low[0] <= 3.0 && 3.0 <= result.high[0]);
 
-        let alone = rank_intervals_wasm(&[3.0, 2.0, 0.0], &draws, Some(0.9), Some(false)).unwrap();
+        let options = options! { confidenceLevel: 0.9, simultaneous: false };
+        let alone = rank_intervals_wasm(&scores, &draws, &options).unwrap();
         assert_eq!(alone.rank_low, vec![1, 2, 3]);
     }
 
@@ -1284,118 +1578,71 @@ mod tests {
             0.0, 0.0, 0.04, 0.02, 0.0, 0.0, 0.0, 0.02, 0.04,
         ];
         let scores = [3.0, 2.9, 1.0, 0.0, -0.2];
-        let result =
-            rank_intervals_from_covariance_wasm(&scores, &cov, None, None, None, Some(0)).unwrap();
+        let run = |options| rank_intervals_from_covariance_wasm(&scores, &cov, &options).unwrap();
 
+        let result = run(options! { randomState: 0 });
         assert_eq!(result.rank_low, vec![1, 1, 3, 4, 4]);
         assert_eq!(result.rank_high, vec![2, 2, 3, 5, 5]);
         assert_eq!(result.missing, vec![0.0; 5]);
         assert_abs_diff_eq!(result.low[0], 2.608_007_203_091_989, epsilon = 1e-12);
 
-        let alone = rank_intervals_from_covariance_wasm(
-            &scores,
-            &cov,
-            Some(0.9),
-            Some(false),
-            Some(500),
-            None,
-        )
-        .unwrap();
+        let alone = run(options! { confidenceLevel: 0.9, simultaneous: false, nSimulations: 500 });
         assert_eq!(alone.rank_low[2], 3);
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn bootstrap_of(
-        method: &MethodJs,
-        xs: &[usize],
-        ys: &[usize],
-        winners: &[u8],
-        total: usize,
-        clusters: Option<Vec<usize>>,
-        n_resamples: Option<usize>,
-        confidence_level: Option<f64>,
-        bootstrap_method: Option<&str>,
-    ) -> Result<Bootstrap, Error> {
-        bootstrap_wasm(
-            method,
-            xs,
-            ys,
-            winners,
-            total,
-            None,
-            None,
-            None,
-            clusters,
-            n_resamples,
-            confidence_level,
-            bootstrap_method.map(str::to_owned),
-            Some(0),
-        )
     }
 
     #[wasm_bindgen_test]
     fn test_rank_intervals_of_results() {
-        let xs = [0, 1, 0, 1, 2, 0, 2, 1].repeat(10);
-        let ys = [1, 2, 2, 0, 0, 1, 1, 0].repeat(10);
-        let winners = [1, 2, 0, 1, 2, 1, 1, 2].repeat(10);
+        let xs = [0.0, 1.0, 0.0, 1.0, 2.0, 0.0, 2.0, 1.0].repeat(10);
+        let ys = [1.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0.0].repeat(10);
+        let winners = [1.0, 2.0, 0.0, 1.0, 2.0, 1.0, 1.0, 2.0].repeat(10);
+        let seed = options! { randomState: 0 };
         let logarithms = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
-        let bootstrap = |method: &MethodJs| {
-            bootstrap_of(method, &xs, &ys, &winners, 3, None, None, None, None).unwrap()
-        };
+        let bootstrap =
+            |method: &MethodJs| bootstrap_wasm(method, &xs, &ys, &winners, 3, &seed).unwrap();
 
         for method in [
-            MethodJs::bradley_terry(None, None, None),
-            MethodJs::newman(None, None, None),
+            MethodJs::bradley_terry(&NONE).unwrap(),
+            MethodJs::newman(&NONE).unwrap(),
         ] {
             let result = bootstrap(&method);
             assert_eq!(
-                result.rank_intervals(None, None).unwrap(),
+                result.rank_intervals(&NONE).unwrap(),
                 rank_intervals_wasm(
                     &logarithms(&result.scores),
                     &logarithms(&result.distribution),
-                    None,
-                    None
+                    &NONE
                 )
                 .unwrap()
             );
 
-            let fit =
-                covariance_wasm(&method, &xs, &ys, &winners, 3, None, None, None, None).unwrap();
+            let fit = covariance_wasm(&method, &xs, &ys, &winners, 3, &NONE).unwrap();
             assert_eq!(
-                fit.rank_intervals(None, None, None, Some(0)).unwrap(),
-                rank_intervals_from_covariance_wasm(
-                    &fit.scores,
-                    &fit.cov,
-                    None,
-                    None,
-                    None,
-                    Some(0)
-                )
-                .unwrap()
+                fit.rank_intervals(&seed).unwrap(),
+                rank_intervals_from_covariance_wasm(&fit.scores, &fit.cov, &seed).unwrap()
             );
         }
 
         let result = bootstrap(&MethodJs::counting());
+        let options = options! { confidenceLevel: 0.9, simultaneous: false };
         assert_eq!(
-            result.rank_intervals(Some(0.9), Some(false)).unwrap(),
-            rank_intervals_wasm(&result.scores, &result.distribution, Some(0.9), Some(false))
-                .unwrap()
+            result.rank_intervals(&options).unwrap(),
+            rank_intervals_wasm(&result.scores, &result.distribution, &options).unwrap()
         );
     }
 
     #[wasm_bindgen_test]
     fn test_covariance() {
-        let xs = [0, 1, 2, 0, 1, 2];
-        let ys = [1, 2, 0, 1, 2, 0];
-        let winners = [1, 1, 1, 2, 0, 1];
-        let covariance = |method: &MethodJs| {
-            let clusters = Some(vec![0, 0, 1, 1, 2, 2]);
-            covariance_wasm(method, &xs, &ys, &winners, 4, None, None, None, clusters).unwrap()
+        let xs = [0.0, 1.0, 2.0, 0.0, 1.0, 2.0];
+        let ys = [1.0, 2.0, 0.0, 1.0, 2.0, 0.0];
+        let winners = [1.0, 1.0, 1.0, 2.0, 0.0, 1.0];
+        let covariance = |method: Result<MethodJs, Error>| {
+            let options = options! { clusters: vec![0.0, 0.0, 1.0, 1.0, 2.0, 2.0] };
+            covariance_wasm(&method.unwrap(), &xs, &ys, &winners, 4, &options).unwrap()
         };
-        let of =
-            |smoothing| covariance(&MethodJs::bradley_terry(Some(1e-12), Some(1000), smoothing));
 
-        let result = of(None);
+        let result = covariance(MethodJs::bradley_terry(
+            &options! { tolerance: 1e-12, limit: 1000 },
+        ));
         assert_eq!(result.elements, vec![0, 1, 2]);
         assert_eq!(result.absent, vec![3]);
 
@@ -1417,12 +1664,16 @@ mod tests {
         }
 
         // The same with smoothing=1.0
-        let smoothed = of(Some(1.0));
+        let smoothed = covariance(MethodJs::bradley_terry(
+            &options! { tolerance: 1e-12, limit: 1000, smoothing: 1.0 },
+        ));
         assert_abs_diff_eq!(smoothed.cov[0], 0.349_353_941_337_432_5, epsilon = 1e-9);
         assert_abs_diff_eq!(smoothed.cov[4], 0.053_415_899_066_113_624, epsilon = 1e-9);
 
         // evalica.covariance(evalica.newman, ..., clusters=[0, 0, 1, 1, 2, 2], tolerance=1e-12, limit=1000), naive
-        let newman = covariance(&MethodJs::newman(None, Some(1e-12), Some(1000)));
+        let newman = covariance(MethodJs::newman(
+            &options! { tolerance: 1e-12, limit: 1000 },
+        ));
         assert_abs_diff_eq!(newman.scores.iter().sum::<f64>(), 0.0, epsilon = 1e-9);
         assert_abs_diff_eq!(newman.v.unwrap(), 0.230_234_391_143_614_88, epsilon = 1e-9);
         assert_abs_diff_eq!(newman.cov[0], 2.089_613_983_135_093_3, epsilon = 1e-9);
@@ -1431,12 +1682,14 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn test_bootstrap() {
-        let xs = [0, 1, 2, 0, 1, 2];
-        let ys = [1, 2, 0, 1, 2, 3];
-        let winners = [1, 1, 1, 1, 2, 0];
-        let method = MethodJs::bradley_terry(None, None, Some(1.0));
-        let result =
-            bootstrap_of(&method, &xs, &ys, &winners, 5, None, Some(50), None, None).unwrap();
+        let xs = [0.0, 1.0, 2.0, 0.0, 1.0, 2.0];
+        let ys = [1.0, 2.0, 0.0, 1.0, 2.0, 3.0];
+        let winners = [1.0, 1.0, 1.0, 1.0, 2.0, 0.0];
+        let smoothed = MethodJs::bradley_terry(&options! { smoothing: 1.0 }).unwrap();
+        let run = |method: &MethodJs, options| {
+            bootstrap_wasm(method, &xs, &ys, &winners, 5, &options).unwrap()
+        };
+        let result = run(&smoothed, options! { nResamples: 50, randomState: 0 });
 
         assert_eq!(result.elements, vec![0, 1, 2, 3]);
         assert_eq!(result.absent, vec![4]);
@@ -1448,8 +1701,7 @@ mod tests {
             assert!(result.stderr[i] > 0.0);
         }
 
-        let again =
-            bootstrap_of(&method, &xs, &ys, &winners, 5, None, Some(50), None, None).unwrap();
+        let again = run(&smoothed, options! { nResamples: 50, randomState: 0 });
         assert_eq!(again.low, result.low);
         assert!(
             again
@@ -1459,93 +1711,64 @@ mod tests {
                 .all(|(a, b)| a.to_bits() == b.to_bits())
         );
 
-        let basic = bootstrap_of(
-            &method,
-            &xs,
-            &ys,
-            &winners,
-            5,
-            None,
-            Some(50),
-            None,
-            Some("basic"),
-        )
-        .unwrap();
+        let basic = run(
+            &smoothed,
+            options! { nResamples: 50, randomState: 0, bootstrapMethod: "basic" },
+        );
         assert_abs_diff_eq!(
             basic.low[0] + result.high[0],
             result.scores[0] + result.scores[0],
             epsilon = 1e-12
         );
 
-        let clustered = bootstrap_of(
+        let clustered = run(
             &MethodJs::counting(),
-            &xs,
-            &ys,
-            &winners,
-            5,
-            Some(vec![7, 7, 9, 9, 7, 9]),
-            Some(20),
-            None,
-            None,
-        )
-        .unwrap();
+            options! { nResamples: 20, randomState: 0, clusters: vec![7.0, 7.0, 9.0, 9.0, 7.0, 9.0] },
+        );
         let rows: Vec<&[f64]> = clustered.distribution.chunks(4).collect();
         assert!(rows.iter().all(|row| row[0] >= 1.0));
     }
 
     #[wasm_bindgen_test]
     fn test_bootstrap_newman_tie_weight() {
-        let (xs, ys, winners) = ([0, 1, 2, 0, 1, 2], [1, 2, 0, 2, 0, 1], [1, 1, 1, 0, 0, 2]);
-        let method = MethodJs::newman(None, None, None);
-        let result =
-            bootstrap_of(&method, &xs, &ys, &winners, 3, None, Some(2), None, None).unwrap();
-        let expected =
-            newman_wasm(&xs, &ys, &winners, 3, None, None, None, None, None, None).unwrap();
+        let xs = [0.0, 1.0, 2.0, 0.0, 1.0, 2.0];
+        let ys = [1.0, 2.0, 0.0, 2.0, 0.0, 1.0];
+        let winners = [1.0, 1.0, 1.0, 0.0, 0.0, 2.0];
+        let method = MethodJs::newman(&NONE).unwrap();
+        let result = bootstrap_wasm(
+            &method,
+            &xs,
+            &ys,
+            &winners,
+            3,
+            &options! { nResamples: 2, randomState: 0 },
+        )
+        .unwrap();
+        let expected = newman_wasm(&xs, &ys, &winners, 3, &NONE).unwrap();
         assert_eq!(result.scores, expected.scores);
     }
 
     #[wasm_bindgen_test]
     fn test_alpha_confidence_interval() {
-        let codes = [
-            0, 0, -1, 0, 1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 0, 1, 2, 3, 3, 3, 3, 3, 0,
-            0, 1, 0, 1, 1, 1, 1, -1, 4, 4, 4, -1, -1, 0, 0,
-        ];
-        let values = [1.0, 2.0, 3.0, 4.0, 5.0];
-        let run = |clusters| {
-            alpha_confidence_interval_wasm(&codes, &values, 11, 4, None, clusters, None).unwrap()
-        };
+        let run =
+            |options| alpha_confidence_interval_wasm(&CODES, &VALUES, 11, 4, &options).unwrap();
 
-        let result = run(None);
+        let result = run(NONE);
         assert_abs_diff_eq!(result.alpha, 0.7434211, epsilon = 1e-6);
         assert_abs_diff_eq!(result.stderr, 0.1419369, epsilon = 1e-6);
         assert_abs_diff_eq!(result.low, 0.2459452, epsilon = 1e-6);
         assert_abs_diff_eq!(result.high, 0.9308977, epsilon = 1e-6);
 
-        let clustered = run(Some((0..11).rev().collect()));
+        let reversed: Vec<f64> = (0..11).rev().map(f64::from).collect();
+        let clustered = run(options! { clusters: reversed });
         assert_abs_diff_eq!(clustered.stderr, result.stderr, epsilon = 1e-12);
         assert_abs_diff_eq!(clustered.low, result.low, epsilon = 1e-12);
     }
 
     #[wasm_bindgen_test]
     fn test_alpha_bootstrap() {
-        let codes = vec![
-            0, 0, -1, 0, 1, 1, 2, 1, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1, 0, 1, 2, 3, 3, 3, 3, 3, 0,
-            0, 1, 0, 1, 1, 1, 1, -1, 4, 4, 4, -1, -1, 0, 0,
-        ];
-        let unique_values = vec![1.0, 2.0, 3.0, 4.0, 5.0];
-
-        let result = alpha_bootstrap_wasm(
-            &codes,
-            &unique_values,
-            11,
-            4,
-            None,
-            None,
-            Some(1000),
-            None,
-            Some(12345),
-        )
-        .unwrap();
+        let run = |options| alpha_bootstrap_wasm(&CODES, &VALUES, 11, 4, &options);
+        let result = run(options! { nResamples: 1000, randomState: 12345 }).unwrap();
 
         assert_eq!(result.distribution.len(), 1000);
         assert_abs_diff_eq!(result.alpha, 0.7434211, epsilon = 1e-6);
@@ -1553,18 +1776,9 @@ mod tests {
         assert!(result.distribution.iter().all(|v| v.is_finite()));
         assert!(result.stderr > 0.0);
 
-        let of = |clusters: Vec<usize>| {
-            alpha_bootstrap_wasm(
-                &codes,
-                &unique_values,
-                11,
-                4,
-                None,
-                Some(clusters),
-                Some(1000),
-                None,
-                Some(12345),
-            )
+        let of = |clusters: Vec<i32>| {
+            let clusters: Vec<f64> = clusters.into_iter().map(f64::from).collect();
+            run(options! { clusters: clusters, nResamples: 1000, randomState: 12345 })
         };
         assert_eq!(of((0..11).rev().collect()).unwrap(), result);
         assert!(of(vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5]).unwrap().stderr > 0.0);
@@ -1576,22 +1790,33 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
-    #[allow(clippy::too_many_lines)]
-    fn test_checks() {
-        let value = |message: &str| Error::Value(message.to_owned());
-
-        let separated = bradley_terry_wasm(
-            &[0, 2],
-            &[1, 2],
-            &[1, 1],
-            3,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
+    fn test_comparison_checks() {
+        let missing = counting_wasm(&[0.0, f64::NAN], &[1.0, 1.0], &[1.0, 1.0], 2, &NONE);
+        assert_eq!(
+            missing.unwrap_err(),
+            value("xs must be whole numbers, not NaN")
         );
+
+        let negative = counting_wasm(&[0.0, 1.0], &[1.0, -1.0], &[1.0, 1.0], 2, &NONE);
+        assert_eq!(
+            negative.unwrap_err(),
+            value("ys must be indices from 0, not -1")
+        );
+
+        let outside = counting_wasm(&[0.0, 2.0], &[1.0, 1.0], &[1.0, 1.0], 2, &NONE);
+        assert_eq!(outside.unwrap_err(), Error::IndexOutOfRange);
+
+        let short = counting_wasm(&[0.0], &[1.0, 1.0], &[1.0, 1.0], 2, &NONE);
+        assert_eq!(short.unwrap_err(), Error::LengthMismatch);
+
+        for (code, shown) in [(3.0, "3"), (0.5, "0.5"), (257.0, "257"), (f64::NAN, "NaN")] {
+            assert_eq!(
+                counting_wasm(&[0.0], &[1.0], &[code], 2, &NONE).unwrap_err(),
+                Error::UnknownWinner(shown.to_owned())
+            );
+        }
+
+        let separated = bradley_terry_wasm(&[0.0, 2.0], &[1.0, 2.0], &[1.0, 1.0], 3, &NONE);
         assert_eq!(
             separated.unwrap_err(),
             Error::Separated {
@@ -1600,268 +1825,197 @@ mod tests {
             }
         );
 
-        let covariance_of = |method: &MethodJs, clusters| {
-            let (xs, ys, winners) = ([0, 1], [1, 2], [1, 1]);
-            covariance_wasm(method, &xs, &ys, &winners, 3, None, None, None, clusters).unwrap_err()
-        };
-        let smoothed = MethodJs::bradley_terry(None, None, Some(1.0));
+        let lopsided = options! { weights: vec![1e300, 1e-20] };
         assert_eq!(
-            covariance_of(&smoothed, Some(vec![7, 7])),
+            bradley_terry_wasm(&[0.0, 1.0], &[1.0, 0.0], &[1.0, 1.0], 2, &lopsided).unwrap_err(),
+            Error::ScoreRange
+        );
+
+        let negative = options! { weights: vec![-1.0] };
+        assert_eq!(
+            pagerank_wasm(&[0.0], &[1.0], &[1.0], 2, &negative).unwrap_err(),
+            Error::InvalidWeight
+        );
+
+        let (xs, ys, winners) = ([0.0, 1.0], [1.0, 0.0], [1.0, 2.0]);
+        let huge = options! { weights: vec![1e308, 1e308], winWeight: 2.0 };
+        assert_eq!(
+            counting_wasm(&xs, &ys, &winners, 2, &huge).unwrap_err(),
+            Error::WeightOverflow
+        );
+
+        let huge = options! { weights: vec![1e308, 1e308] };
+        assert_eq!(
+            elo_wasm(&xs, &ys, &winners, 2, &huge).unwrap_err(),
+            Error::WeightOverflow
+        );
+
+        let tied = newman_wasm(&[0.0, 1.0], &[1.0, 2.0], &[0.0, 0.0], 3, &NONE);
+        assert_eq!(tied.unwrap_err(), Error::TiesWithoutWins);
+    }
+
+    #[wasm_bindgen_test]
+    fn test_option_checks() {
+        type Function = fn(&[f64], &[f64], &[f64], usize, &JsValue) -> Result<Ranking, Error>;
+        let cases: [(Function, JsValue, &str); 7] = [
+            (
+                bradley_terry_wasm,
+                options! { tolerance: f64::NAN },
+                "tolerance must be finite and positive",
+            ),
+            (
+                bradley_terry_wasm,
+                options! { smoothing: -1.0 },
+                "smoothing must be finite and non-negative",
+            ),
+            (
+                newman_wasm,
+                options! { vInit: f64::INFINITY },
+                "v_init must be finite and non-negative",
+            ),
+            (
+                pagerank_wasm,
+                options! { damping: 1.5 },
+                "damping must be between 0 and 1",
+            ),
+            (
+                eigen_wasm,
+                options! { winWeight: -1.0 },
+                "win_weight must be finite and non-negative",
+            ),
+            (
+                elo_wasm,
+                options! { base: 0.0 },
+                "base must be finite and positive",
+            ),
+            (
+                average_win_rate_wasm,
+                options! { tieWeight: -1.0 },
+                "tie_weight must be finite and non-negative",
+            ),
+        ];
+
+        for (function, options, message) in cases {
+            assert_eq!(
+                function(&XS, &YS, &CYCLE, 3, &options).unwrap_err(),
+                value(message)
+            );
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn test_uncertainty_checks() {
+        let covariance_of = |method: &MethodJs, options| {
+            covariance_wasm(method, &[0.0, 1.0], &[1.0, 2.0], &[1.0, 1.0], 3, &options).unwrap_err()
+        };
+        let smoothed = MethodJs::bradley_terry(&options! { smoothing: 1.0 }).unwrap();
+        assert_eq!(
+            covariance_of(&smoothed, options! { clusters: vec![7.0, 7.0] }),
             value("the comparisons must come from at least two clusters")
         );
         assert_eq!(
-            covariance_of(&smoothed, Some(vec![7])),
+            covariance_of(&smoothed, options! { clusters: vec![7.0] }),
             Error::LengthMismatch
         );
         assert_eq!(
-            covariance_of(&MethodJs(Method::Counting), None),
+            covariance_of(&MethodJs::counting(), NONE),
             value("covariance needs bradley_terry or newman, not counting; use bootstrap")
         );
 
-        let short_cov = rank_intervals_from_covariance_wasm(
-            &[1.0, 0.0],
-            &[1.0, 0.0, 1.0],
-            None,
-            None,
-            None,
-            None,
-        );
+        let cov_error = |cov: &[f64], options| {
+            rank_intervals_from_covariance_wasm(&[1.0, 0.0], cov, &options).unwrap_err()
+        };
         assert_eq!(
-            short_cov.unwrap_err(),
+            cov_error(&[1.0, 0.0, 1.0], NONE),
             value("cov must be 2 x 2, not 3 values")
         );
-
-        let asymmetric = rank_intervals_from_covariance_wasm(
-            &[1.0, 0.0],
-            &[1.0, 0.5, 0.0, 1.0],
-            None,
-            None,
-            None,
-            None,
-        );
-        assert_eq!(asymmetric.unwrap_err(), value("cov must be symmetric"));
-
-        let indefinite = rank_intervals_from_covariance_wasm(
-            &[1.0, 0.0],
-            &[1.0, 2.0, 2.0, 1.0],
-            None,
-            None,
-            None,
-            None,
+        assert_eq!(
+            cov_error(&[1.0, 0.5, 0.0, 1.0], NONE),
+            value("cov must be symmetric")
         );
         assert_eq!(
-            indefinite.unwrap_err(),
+            cov_error(&[1.0, 2.0, 2.0, 1.0], NONE),
             value("cov must be positive semi-definite")
         );
-
-        let no_simulations = rank_intervals_from_covariance_wasm(
-            &[1.0, 0.0],
-            &[1.0, 0.0, 0.0, 1.0],
-            None,
-            None,
-            Some(0),
-            None,
-        );
         assert_eq!(
-            no_simulations.unwrap_err(),
+            cov_error(&[1.0, 0.0, 0.0, 1.0], options! { nSimulations: 0 }),
             value("n_simulations must be a positive integer")
         );
 
-        let lopsided = bradley_terry_wasm(
-            &[0, 1],
-            &[1, 0],
-            &[1, 1],
-            2,
-            Some(vec![1e300, 1e-20]),
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
-        assert_eq!(lopsided.unwrap_err(), Error::ScoreRange);
-
-        let negative = pagerank_wasm(
-            &[0],
-            &[1],
-            &[1],
-            2,
-            None,
-            Some(vec![-1.0]),
-            None,
-            None,
-            None,
-            None,
-        );
-        assert_eq!(negative.unwrap_err(), Error::InvalidWeight);
-
-        let (xs, ys, winners) = ([0, 1], [1, 0], [1, 2]);
-        let counting = MethodJs::counting();
-        let bootstrap_error = |clusters, n_resamples, confidence_level, method| {
-            bootstrap_of(
-                &counting,
-                &xs,
-                &ys,
-                &winners,
-                2,
-                clusters,
-                n_resamples,
-                confidence_level,
-                method,
-            )
-            .unwrap_err()
+        let bootstrap_error = |options| {
+            let (xs, ys, winners) = ([0.0, 1.0], [1.0, 0.0], [1.0, 2.0]);
+            bootstrap_wasm(&MethodJs::counting(), &xs, &ys, &winners, 2, &options).unwrap_err()
         };
         assert_eq!(
-            bootstrap_error(Some(vec![0, 0]), None, None, None),
+            bootstrap_error(options! { clusters: vec![0.0, 0.0] }),
             value("bootstrap needs at least two comparisons, or two clusters")
         );
         assert_eq!(
-            bootstrap_error(Some(vec![0]), None, None, None),
+            bootstrap_error(options! { clusters: vec![0.0] }),
             Error::LengthMismatch
         );
         assert_eq!(
-            bootstrap_error(None, Some(0), None, None),
+            bootstrap_error(options! { nResamples: 0 }),
             value("n_resamples must be a positive integer")
         );
         assert_eq!(
-            bootstrap_error(None, None, Some(1.0), None),
+            bootstrap_error(options! { confidenceLevel: 1.0 }),
             value("confidence_level must be between 0 and 1")
         );
         assert_eq!(
-            bootstrap_error(None, None, None, Some("BCa")),
+            bootstrap_error(options! { bootstrapMethod: "BCa" }),
             value("BCa is available only in Python; use percentile or basic")
         );
         assert_eq!(
-            bootstrap_error(None, None, None, Some("normal")),
+            bootstrap_error(options! { bootstrapMethod: "normal" }),
             value("bootstrap_method must be percentile, basic, or BCa, not \"normal\"")
         );
 
-        let overflow = counting_wasm(
-            &[0, 1],
-            &[1, 0],
-            &[1, 2],
-            2,
-            Some(vec![1e308, 1e308]),
-            Some(2.0),
-            None,
-        );
-        assert_eq!(overflow.unwrap_err(), Error::WeightOverflow);
-
-        let ratings = elo_wasm(
-            &[0, 1],
-            &[1, 0],
-            &[1, 2],
-            2,
-            None,
-            None,
-            None,
-            None,
-            Some(vec![1e308, 1e308]),
-            None,
-            None,
-        );
-        assert_eq!(ratings.unwrap_err(), Error::WeightOverflow);
-
-        let tied = newman_wasm(
-            &[0, 1],
-            &[1, 2],
-            &[0, 0],
-            3,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
-        assert_eq!(tied.unwrap_err(), Error::TiesWithoutWins);
-
-        let tolerance = bradley_terry_wasm(
-            &XS,
-            &YS,
-            &CYCLE,
-            3,
-            None,
-            None,
-            None,
-            Some(f64::NAN),
-            None,
-            None,
+        let draws_error = |scores: &[f64], draws: &[f64], options| {
+            rank_intervals_wasm(scores, draws, &options).unwrap_err()
+        };
+        let scores = [1.0, 0.0];
+        assert_eq!(
+            draws_error(&scores, &[1.0, 0.0, 1.0], NONE),
+            value("draws must be resamples x 2 elements, not 3 values")
         );
         assert_eq!(
-            tolerance.unwrap_err(),
-            value("tolerance must be finite and positive")
-        );
-
-        let smoothing = bradley_terry_wasm(
-            &XS,
-            &YS,
-            &CYCLE,
-            3,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(-1.0),
+            draws_error(&scores, &[1.0, f64::NAN, 1.0, 0.0], NONE),
+            value("every element needs at least two draws: [1]")
         );
         assert_eq!(
-            smoothing.unwrap_err(),
-            value("smoothing must be finite and non-negative")
-        );
-
-        let v_init = newman_wasm(
-            &XS,
-            &YS,
-            &CYCLE,
-            3,
-            Some(f64::INFINITY),
-            None,
-            None,
-            None,
-            None,
-            None,
+            draws_error(&scores, &[1.0, f64::INFINITY, 1.0, 0.0], NONE),
+            value("draws must be finite or NaN for missing")
         );
         assert_eq!(
-            v_init.unwrap_err(),
-            value("v_init must be finite and non-negative")
+            draws_error(&[], &[], NONE),
+            value("scores must not be empty")
         );
-
-        let damping = pagerank_wasm(&XS, &YS, &CYCLE, 3, Some(1.5), None, None, None, None, None);
         assert_eq!(
-            damping.unwrap_err(),
-            value("damping must be between 0 and 1")
+            draws_error(
+                &scores,
+                &[1.0, 0.0, 1.0, 0.0],
+                options! { confidenceLevel: 0.0 }
+            ),
+            value("confidence_level must be between 0 and 1")
         );
-
-        let win_weight = eigen_wasm(&XS, &YS, &CYCLE, 3, None, Some(-1.0), None, None, None);
         assert_eq!(
-            win_weight.unwrap_err(),
-            value("win_weight must be finite and non-negative")
+            draws_error(&scores, &[1.0, 0.0, 1.0, 0.0], options! { simultaneous: 1 }),
+            value("simultaneous must be true or false")
         );
+    }
 
-        let base = elo_wasm(
-            &XS,
-            &YS,
-            &CYCLE,
-            3,
-            None,
-            Some(0.0),
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
-        assert_eq!(base.unwrap_err(), value("base must be finite and positive"));
-
-        let unknown = alpha_wasm(&[0, 0], &[1.0], 1, 2, Some("cosine".to_owned()));
+    #[wasm_bindgen_test]
+    fn test_alpha_checks() {
+        let unknown = alpha_wasm(&[0.0, 0.0], &[1.0], 1, 2, &options! { distance: "cosine" });
         assert_eq!(
             unknown.unwrap_err(),
             Error::UnknownDistance("cosine".to_owned())
         );
 
         for values in [[0.0, 1e200], [0.0, 1e-200]] {
-            let interval = alpha_wasm(&[0, 1, 1, 1], &values, 2, 2, Some("interval".to_owned()));
+            let codes = [0.0, 1.0, 1.0, 1.0];
+            let interval = alpha_wasm(&codes, &values, 2, 2, &options! { distance: "interval" });
             assert_eq!(
                 interval.unwrap_err(),
                 value(
@@ -1871,35 +2025,34 @@ mod tests {
             );
         }
 
-        let constant = alpha_wasm(&[0, 0, 0, 0], &[1.0], 2, 2, None);
+        let constant = alpha_wasm(&[0.0; 4], &[1.0], 2, 2, &NONE);
         assert_eq!(constant.unwrap_err(), Error::NoVariation);
 
-        let interval = |codes: &[i64], clusters| {
-            alpha_confidence_interval_wasm(codes, &[1.0, 2.0], 2, 2, None, clusters, None)
-                .unwrap_err()
+        let short = alpha_wasm(&[0.0; 3], &[1.0], 2, 2, &NONE);
+        assert_eq!(short.unwrap_err(), Error::LengthMismatch);
+
+        let missing = alpha_wasm(&[0.0, f64::NAN], &[1.0], 1, 2, &NONE);
+        assert_eq!(
+            missing.unwrap_err(),
+            value("codes must be whole numbers, not NaN")
+        );
+
+        let interval = |options| {
+            let codes = [0.0, 1.0, 1.0, 1.0];
+            alpha_confidence_interval_wasm(&codes, &[1.0, 2.0], 2, 2, &options).unwrap_err()
         };
         assert_eq!(
-            interval(&[0, 1, 1, 1], Some(vec![0, 0])),
+            interval(options! { clusters: vec![0.0, 0.0] }),
             value(
                 "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
             )
         );
         assert_eq!(
-            interval(&[0, 1, 1, 1], Some(vec![0])),
+            interval(options! { clusters: vec![0.0] }),
             Error::LengthMismatch
         );
 
-        let unit = alpha_bootstrap_wasm(
-            &[0, 1, 0, -1],
-            &[1.0, 2.0],
-            2,
-            2,
-            None,
-            None,
-            None,
-            None,
-            Some(0),
-        );
+        let unit = alpha_bootstrap_wasm(&[0.0, 1.0, 0.0, -1.0], &[1.0, 2.0], 2, 2, &NONE);
         assert_eq!(
             unit.unwrap_err(),
             value(
@@ -1907,77 +2060,22 @@ mod tests {
             )
         );
 
-        let confidence =
-            alpha_bootstrap_wasm(&[0, 0], &[1.0], 1, 2, None, None, None, Some(1.0), None);
+        let options = options! { confidenceLevel: 1.0 };
+        let confidence = alpha_bootstrap_wasm(&[0.0, 0.0], &[1.0], 1, 2, &options);
         assert_eq!(
             confidence.unwrap_err(),
             value("confidence_level must be between 0 and 1")
-        );
-
-        let ragged = rank_intervals_wasm(&[1.0, 0.0], &[1.0, 0.0, 1.0], None, None);
-        assert_eq!(
-            ragged.unwrap_err(),
-            value("draws must be resamples x 2 elements, not 3 values")
-        );
-
-        let few = rank_intervals_wasm(&[1.0, 0.0], &[1.0, f64::NAN, 1.0, 0.0], None, None);
-        assert_eq!(
-            few.unwrap_err(),
-            value("every element needs at least two draws: [1]")
-        );
-
-        let infinite =
-            rank_intervals_wasm(&[1.0, 0.0], &[1.0, f64::INFINITY, 1.0, 0.0], None, None);
-        assert_eq!(
-            infinite.unwrap_err(),
-            value("draws must be finite or NaN for missing")
-        );
-
-        let empty = rank_intervals_wasm(&[], &[], None, None);
-        assert_eq!(empty.unwrap_err(), value("scores must not be empty"));
-
-        let level = rank_intervals_wasm(&[1.0, 0.0], &[1.0, 0.0, 1.0, 0.0], Some(0.0), None);
-        assert_eq!(
-            level.unwrap_err(),
-            value("confidence_level must be between 0 and 1")
-        );
-
-        let pairs = |elements: &[usize], low: &[usize], high: &[usize], total, top, size| {
-            next_pairs_wasm(elements, low, high, total, top, size, Some(0)).unwrap_err()
-        };
-        assert_eq!(
-            pairs(&[0, 1], &[1, 1], &[2, 2], 2, 1, Some(0)),
-            value("size must be a positive integer")
-        );
-        assert_eq!(
-            pairs(&[0, 1], &[1, 1], &[2, 2], 2, 0, None),
-            value("top must be a positive integer")
-        );
-        assert_eq!(
-            pairs(&[0], &[1], &[1], 1, 1, None),
-            value("index must have at least two elements")
-        );
-        assert_eq!(
-            pairs(&[0, 0], &[1, 1], &[2, 2], 2, 1, None),
-            value("index must have unique labels")
-        );
-        assert_eq!(
-            pairs(&[0, 2], &[1, 1], &[2, 2], 2, 1, None),
-            Error::IndexOutOfRange
-        );
-        assert_eq!(
-            pairs(&[0], &[1, 1], &[2, 2], 2, 1, None),
-            Error::LengthMismatch
-        );
-        assert_eq!(
-            pairs(&[0, 1], &[2, 1], &[1, 2], 2, 1, None),
-            value("rank_low and rank_high must satisfy 1 <= rank_low <= rank_high <= 2")
         );
     }
 
     #[wasm_bindgen_test]
     fn test_next_pairs() {
-        let cold = next_pairs_wasm(&[], &[], &[], 3, 1, Some(20), Some(0)).unwrap();
+        let run = |elements: &[f64], low: &[f64], high: &[f64], total, top, size| {
+            let options = options! { size: size, randomState: 0 };
+            next_pairs_wasm(elements, low, high, total, top, &options)
+        };
+
+        let cold = run(&[], &[], &[], 3, 1, 20).unwrap();
         assert_eq!(cold.xs.len(), 20);
         assert!(
             cold.xs
@@ -1985,21 +2083,11 @@ mod tests {
                 .zip(&cold.ys)
                 .all(|(x, y)| x != y && *x < 3 && *y < 3)
         );
-        assert_eq!(
-            cold,
-            next_pairs_wasm(&[], &[], &[], 3, 1, Some(20), Some(0)).unwrap()
-        );
+        assert_eq!(cold, run(&[], &[], &[], 3, 1, 20).unwrap());
 
-        let border = next_pairs_wasm(
-            &[0, 1, 2, 3],
-            &[1, 1, 3, 3],
-            &[2, 2, 4, 4],
-            4,
-            1,
-            Some(20),
-            Some(0),
-        )
-        .unwrap();
+        let elements = [0.0, 1.0, 2.0, 3.0];
+        let (low, high) = ([1.0, 1.0, 3.0, 3.0], [2.0, 2.0, 4.0, 4.0]);
+        let border = run(&elements, &low, &high, 4, 1, 20).unwrap();
         assert!(
             border
                 .xs
@@ -2008,8 +2096,7 @@ mod tests {
                 .all(|&element| element < 2)
         );
 
-        let lone =
-            next_pairs_wasm(&[0, 1, 2], &[1, 1, 3], &[1, 2, 3], 3, 1, Some(20), Some(0)).unwrap();
+        let lone = run(&XS, &[1.0, 1.0, 3.0], &[1.0, 2.0, 3.0], 3, 1, 20).unwrap();
         assert!(
             lone.xs
                 .iter()
@@ -2017,22 +2104,43 @@ mod tests {
                 .all(|(&x, &y)| x.min(y) == 1 || x.max(y) == 1)
         );
 
-        let found = next_pairs_wasm(
-            &[0, 1, 2, 3],
-            &[1, 1, 3, 3],
-            &[2, 2, 4, 4],
-            4,
-            2,
-            Some(5),
-            Some(0),
-        )
-        .unwrap();
+        let found = run(&elements, &low, &high, 4, 2, 5).unwrap();
         assert_eq!(
             found,
             Pairs {
                 xs: vec![],
                 ys: vec![]
             }
+        );
+
+        let (both, low, high) = ([0.0, 1.0], [1.0, 1.0], [2.0, 2.0]);
+        assert_eq!(
+            run(&both, &low, &high, 2, 1, 0).unwrap_err(),
+            value("size must be a positive integer")
+        );
+        assert_eq!(
+            run(&both, &low, &high, 2, 0, 1).unwrap_err(),
+            value("top must be a positive integer")
+        );
+        assert_eq!(
+            run(&[0.0], &[1.0], &[1.0], 1, 1, 1).unwrap_err(),
+            value("index must have at least two elements")
+        );
+        assert_eq!(
+            run(&[0.0, 0.0], &low, &high, 2, 1, 1).unwrap_err(),
+            value("index must have unique labels")
+        );
+        assert_eq!(
+            run(&[0.0, 2.0], &low, &high, 2, 1, 1).unwrap_err(),
+            Error::IndexOutOfRange
+        );
+        assert_eq!(
+            run(&[0.0], &low, &high, 2, 1, 1).unwrap_err(),
+            Error::LengthMismatch
+        );
+        assert_eq!(
+            run(&both, &[2.0, 1.0], &[1.0, 2.0], 2, 1, 1).unwrap_err(),
+            value("rank_low and rank_high must satisfy 1 <= rank_low <= rank_high <= 2")
         );
     }
 }

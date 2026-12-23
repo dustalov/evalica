@@ -33,7 +33,8 @@
     <pre id="input-data">| **Item X** | **Item Y** | **Winner** |
 | `pizza`    | `burger`   | `x`        |
 | `burger`   | `sushi`    | `y`        |
-| `pizza`    | `sushi`    | `tie`      |</pre>
+| `pizza`    | `sushi`    | `tie`      |
+| `burger`   | `pizza`    | `x`        |</pre>
 
     <h2>Pairwise Method Selection</h2>
     <select id="method-select">
@@ -96,7 +97,8 @@ Unit 11: [None, None, 1, 1]</pre>
         eigen,
         pagerank,
         elo,
-        alphaBootstrap
+        alphaBootstrap,
+        Winner
     } from './pkg/evalica.js';
 
     async function run() {
@@ -104,14 +106,13 @@ Unit 11: [None, None, 1, 1]</pre>
             await init();
             document.getElementById('status').innerText = 'Wasm loaded. Ready.';
 
-            // Example data from README.md
             const items = ['pizza', 'burger', 'sushi'];
-            const xs = new Uint32Array([0, 1, 0]);
-            const ys = new Uint32Array([1, 2, 2]);
-            const winners = new Uint8Array([1, 2, 0]); // 1=X, 2=Y, 0=Draw
+            const xs = [0, 1, 0, 1];
+            const ys = [1, 2, 2, 0];
+            const winners = [Winner.X, Winner.Y, Winner.Draw, Winner.X];
             const total = items.length;
 
-            // Every option after total is optional and defaults to the one in Python.
+            // The options follow as an object, such as { winWeight: 1 }, and default to the ones in Python.
             const methods = {
                 counting: () => counting(xs, ys, winners, total),
                 average_win_rate: () => averageWinRate(xs, ys, winners, total),
@@ -126,6 +127,7 @@ Unit 11: [None, None, 1, 1]</pre>
                 const method = document.getElementById('method-select').value;
                 document.getElementById('status').innerText = `Running ${method}...`;
                 document.getElementById('method-title').innerText = `Results: ${method}`;
+                document.getElementById('output').innerText = '';
 
                 try {
                     const ranking = methods[method]();
@@ -157,37 +159,30 @@ Unit 11: [None, None, 1, 1]</pre>
                 const confidenceLevel = Number.parseFloat(document.getElementById('alpha-confidence-level').value);
                 document.getElementById('alpha-status').innerText = `Running Krippendorff's alpha + bootstrap CI with ${distance} distance...`;
                 document.getElementById('alpha-title').innerText = `Alpha Results: ${distance}`;
+                document.getElementById('alpha-output').innerText = '';
 
                 try {
-                    const codes = new BigInt64Array([
-                        0n, 0n, -1n, 0n,   // Unit 1
-                        1n, 1n, 2n, 1n,    // Unit 2
-                        2n, 2n, 2n, 2n,    // Unit 3
-                        2n, 2n, 2n, 2n,    // Unit 4
-                        1n, 1n, 1n, 1n,    // Unit 5
-                        0n, 1n, 2n, 3n,    // Unit 6
-                        3n, 3n, 3n, 3n,    // Unit 7
-                        0n, 0n, 1n, 0n,    // Unit 8
-                        1n, 1n, 1n, 1n,    // Unit 9
-                        -1n, 4n, 4n, 4n,   // Unit 10
-                        -1n, -1n, 0n, 0n   // Unit 11
-                    ]);
-                    const uniqueValues = new Float64Array([1.0, 2.0, 3.0, 4.0, 5.0]);
-                    const nUnits = 11;
-                    const nRaters = 4;
-                    const seed = 12345n;
+                    const codes = [
+                        0, 0, -1, 0,   // Unit 1
+                        1, 1, 2, 1,    // Unit 2
+                        2, 2, 2, 2,    // Unit 3
+                        2, 2, 2, 2,    // Unit 4
+                        1, 1, 1, 1,    // Unit 5
+                        0, 1, 2, 3,    // Unit 6
+                        3, 3, 3, 3,    // Unit 7
+                        0, 0, 1, 0,    // Unit 8
+                        1, 1, 1, 1,    // Unit 9
+                        -1, 4, 4, 4,   // Unit 10
+                        -1, -1, 0, 0   // Unit 11
+                    ];
+                    const values = [1, 2, 3, 4, 5];
 
-                    const result = alphaBootstrap(
-                        codes,
-                        uniqueValues,
-                        nUnits,
-                        nRaters,
+                    const result = alphaBootstrap(codes, values, 11, 4, {
                         distance,
-                        undefined,
                         nResamples,
                         confidenceLevel,
-                        seed
-                    );
+                        randomState: 12345,
+                    });
                     const {alpha: alphaValue, observed, expected, low, high, distribution} = result;
 
                     let outputText = `Krippendorff's alpha: ${alphaValue.toFixed(6)}\n`;

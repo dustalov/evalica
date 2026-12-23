@@ -76,6 +76,8 @@ jobs:
         cargo binstall -y --force "wasm-bindgen-cli@$WASM_BINDGEN_VERSION"
     - name: Check Wasm
       run: make wasm
+    - name: Check JavaScript examples
+      run: make js
     - name: Build Wasm package
       run: |
         cargo build --locked --target wasm32-unknown-unknown --features wasm --release

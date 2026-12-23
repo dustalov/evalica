@@ -104,7 +104,7 @@ const codes = [
 ];
 const values = [1, 2, 3, 4, 5];
 
-const result = alphaConfidenceInterval(BigInt64Array.from(codes.flat(), BigInt), values, codes.length, 4, "nominal");
+const result = alphaConfidenceInterval(codes.flat(), values, codes.length, 4, { distance: "nominal" });
 
 const [estimate, stderr, low, high] =
     [result.alpha, result.stderr, result.low, result.high].map((value) => value.toFixed(3));

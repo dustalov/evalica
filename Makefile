@@ -5,9 +5,9 @@ PYTEST := pytest -n logical --dist worksteal
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"$$/\1/p' Cargo.toml)
 WASM_BINDGEN := $(shell sed -n '/^name = "wasm-bindgen"$$/{n;s/^version = "\(.*\)"$$/\1/p;}' Cargo.lock)
 
-.PHONY: check rust msrv wasm lint stubs types test coverage naive cli docs meta
+.PHONY: check rust msrv wasm js lint stubs types test coverage naive cli docs meta
 
-check: rust msrv wasm lint stubs types coverage naive cli docs meta
+check: rust msrv wasm js lint stubs types coverage naive cli docs meta
 
 rust:
 	cargo fmt --check
@@ -25,6 +25,12 @@ wasm:
 	cargo check --locked --target wasm32-unknown-unknown --features wasm
 	CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
 		cargo test --locked --target wasm32-unknown-unknown --features wasm
+
+js:
+	cargo build --locked --release --target wasm32-unknown-unknown --features wasm
+	wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --target nodejs --out-dir target/js/node_modules/evalica/node
+	cp js/package.json target/js/node_modules/evalica
+	node scripts/javascript.mjs target/js
 
 lint:
 	$(RUN) ruff check
