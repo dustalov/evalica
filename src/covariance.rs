@@ -1,4 +1,4 @@
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2};
 
 use crate::Winner;
 use crate::error::Error;
@@ -39,23 +39,26 @@ fn expit(value: f64) -> f64 {
 fn counted(
     method: &Method,
     comparisons: &Comparisons,
-    weights: &ArrayView1<f64>,
-    groups: &ArrayView1<usize>,
+    groups: &[usize],
     present: &[bool],
 ) -> (Vec<Comparison>, usize) {
+    let weights = comparisons.weights();
+    let tie_weight = comparisons
+        .tie_weight
+        .unwrap_or_else(|| method.tie_weight());
     let mut position = vec![usize::MAX; comparisons.total];
 
     for (label, element) in (0..comparisons.total).filter(|&i| present[i]).enumerate() {
         position[element] = label;
     }
 
-    let halved = matches!(method, Method::BradleyTerry { .. });
+    let halved = matches!(method, Method::BradleyTerry(_));
     let mut kept = Vec::new();
 
     for i in 0..comparisons.xs.len() {
         let (x, y) = (comparisons.xs[i], comparisons.ys[i]);
         let won = weights[i] * comparisons.win_weight;
-        let tied = weights[i] * comparisons.tie_weight;
+        let tied = weights[i] * tie_weight;
         let (win, loss, tie) = match comparisons.winners[i] {
             Winner::Draw if halved => (tied, tied, 0.0),
             Winner::Draw => (0.0, 0.0, tied),
@@ -159,12 +162,11 @@ fn outer_products(
 pub fn covariance(
     method: &Method,
     comparisons: &Comparisons,
-    weights: &ArrayView1<f64>,
-    groups: &ArrayView1<usize>,
+    groups: &[usize],
 ) -> Result<Covariance, Error> {
     let smoothing = match *method {
-        Method::BradleyTerry { smoothing, .. } => smoothing,
-        Method::Newman { .. } => 0.0,
+        Method::BradleyTerry(options) => options.smoothing,
+        Method::Newman(_) => 0.0,
         _ => {
             return Err(Error::Value(format!(
                 "covariance needs bradley_terry or newman, not {}; use bootstrap",
@@ -177,11 +179,11 @@ pub fn covariance(
         return Err(Error::LengthMismatch);
     }
 
-    let fit = method.fit(comparisons, weights)?;
+    let fit = method.fit(comparisons)?;
     let scores = fit.scores.mapv(f64::ln);
     let n = scores.len();
     let v = fit.v.unwrap_or(0.0);
-    let (kept, n_clusters) = counted(method, comparisons, weights, groups, &fit.present);
+    let (kept, n_clusters) = counted(method, comparisons, groups, &fit.present);
 
     if n > 0 && n_clusters < 2 {
         return Err(Error::Value(
@@ -280,56 +282,41 @@ pub fn covariance(
 #[cfg(test)]
 mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
-    use ndarray::{Array1, ArrayView1, array};
 
     use super::{CLUSTERS_AT_ONCE, Covariance, covariance};
     use crate::Winner;
     use crate::error::Error;
-    use crate::method::{Comparisons, Method};
+    use crate::method::{BradleyTerry, Comparisons, Method, Newman};
 
-    const BRADLEY_TERRY: Method = Method::BradleyTerry {
+    const BRADLEY_TERRY: Method = Method::BradleyTerry(BradleyTerry {
         tolerance: 1e-12,
         limit: 1000,
         smoothing: 0.0,
-    };
-    const NEWMAN: Method = Method::Newman {
+    });
+    const NEWMAN: Method = Method::Newman(Newman {
         v_init: 0.5,
         tolerance: 1e-12,
         limit: 1000,
-    };
+    });
 
     fn covariance_of(
         method: &Method,
-        winners: &Array1<Winner>,
-        tie_weight: f64,
+        winners: &[Winner],
         groups: &[usize],
     ) -> Result<Covariance, Error> {
-        let (xs, ys) = (array![0, 1, 2, 0, 1, 2], array![1, 2, 0, 1, 2, 0]);
-        let comparisons = Comparisons {
-            xs: xs.view(),
-            ys: ys.view(),
-            winners: winners.view(),
-            total: 3,
-            win_weight: 1.0,
-            tie_weight,
-        };
-        covariance(
-            method,
-            &comparisons,
-            &Array1::ones(6).view(),
-            &groups.into(),
-        )
+        let comparisons = Comparisons::new(&[0, 1, 2, 0, 1, 2], &[1, 2, 0, 1, 2, 0], winners, 3);
+        covariance(method, &comparisons, groups)
     }
 
     #[test]
     fn test_covariance() {
         use Winner::{Draw, X, Y};
 
-        let winners = array![X, X, X, Y, Draw, X];
+        let winners = [X, X, X, Y, Draw, X];
         let groups = [0, 1, 2, 3, 4, 5];
 
-        for (method, tie_weight) in [(BRADLEY_TERRY, 0.5), (NEWMAN, 1.0)] {
-            let result = covariance_of(&method, &winners, tie_weight, &groups).unwrap();
+        for method in [BRADLEY_TERRY, NEWMAN] {
+            let result = covariance_of(&method, &winners, &groups).unwrap();
             assert_eq!(result.cov.dim(), (3, 3));
             assert_eq!(result.n_clusters, 6);
             assert_abs_diff_eq!(result.scores.sum(), 0.0, epsilon = 1e-9);
@@ -341,9 +328,9 @@ mod tests {
             assert!(result.cov.diag().iter().all(|&variance| variance > 0.0));
         }
 
-        let decided = array![X, X, X, Y, Y, X];
-        let without_ties = covariance_of(&NEWMAN, &decided, 1.0, &groups).unwrap();
-        let expected = covariance_of(&BRADLEY_TERRY, &decided, 0.5, &groups).unwrap();
+        let decided = [X, X, X, Y, Y, X];
+        let without_ties = covariance_of(&NEWMAN, &decided, &groups).unwrap();
+        let expected = covariance_of(&BRADLEY_TERRY, &decided, &groups).unwrap();
 
         for (actual, expected) in without_ties.cov.iter().zip(&expected.cov) {
             assert_abs_diff_eq!(actual, expected, epsilon = 1e-9);
@@ -358,31 +345,11 @@ mod tests {
         let copies = 2 * CLUSTERS_AT_ONCE / once.len() + 1;
         let (xs, ys) = ([0, 1, 2, 0, 1, 2, 0], [1, 2, 0, 2, 0, 1, 1]);
 
-        for (method, tie_weight) in [(BRADLEY_TERRY, 0.5), (NEWMAN, 1.0)] {
+        for method in [BRADLEY_TERRY, NEWMAN] {
             let [single, many] = [1, copies].map(|times| {
-                let comparisons = Comparisons {
-                    xs: ArrayView1::from(&xs),
-                    ys: ArrayView1::from(&ys),
-                    winners: ArrayView1::from(&once),
-                    total: 3,
-                    win_weight: 1.0,
-                    tie_weight,
-                };
-                let repeated = |values: &[usize]| values.repeat(times);
-                let (xs, ys, winners) = (repeated(&xs), repeated(&ys), once.repeat(times));
+                let (xs, ys, winners) = (xs.repeat(times), ys.repeat(times), once.repeat(times));
                 let groups: Vec<usize> = (0..xs.len()).rev().collect();
-                covariance(
-                    &method,
-                    &Comparisons {
-                        xs: ArrayView1::from(&xs),
-                        ys: ArrayView1::from(&ys),
-                        winners: ArrayView1::from(&winners),
-                        ..comparisons
-                    },
-                    &Array1::ones(xs.len()).view(),
-                    &ArrayView1::from(&groups),
-                )
-                .unwrap()
+                covariance(&method, &Comparisons::new(&xs, &ys, &winners, 3), &groups).unwrap()
             });
 
             let shrunk = |n: usize| (n - 1) as f64;
@@ -398,17 +365,17 @@ mod tests {
     fn test_covariance_errors() {
         use Winner::X;
 
-        let winners = Array1::from_elem(6, X);
+        let winners = [X; 6];
         assert_eq!(
-            covariance_of(&BRADLEY_TERRY, &winners, 0.5, &[0; 6]).unwrap_err(),
+            covariance_of(&BRADLEY_TERRY, &winners, &[0; 6]).unwrap_err(),
             Error::Value("the comparisons must come from at least two clusters".to_owned())
         );
         assert_eq!(
-            covariance_of(&BRADLEY_TERRY, &winners, 0.5, &[0, 1]).unwrap_err(),
+            covariance_of(&BRADLEY_TERRY, &winners, &[0, 1]).unwrap_err(),
             Error::LengthMismatch
         );
         assert_eq!(
-            covariance_of(&Method::Counting, &winners, 0.5, &[0; 6]).unwrap_err(),
+            covariance_of(&Method::Counting, &winners, &[0; 6]).unwrap_err(),
             Error::Value(
                 "covariance needs bradley_terry or newman, not counting; use bootstrap".to_owned()
             )

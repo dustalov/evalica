@@ -23,7 +23,7 @@ or `conda install conda-forge::evalica`. Wheels are built for Linux, macOS and W
 :sync: rust
 
 ```console
-$ cargo add evalica ndarray
+$ cargo add evalica
 ```
 
 The crate works on [ndarray](https://docs.rs/ndarray) arrays.
@@ -70,20 +70,15 @@ Name: elo, dtype: float64
 :sync: rust
 
 ```rust
-use evalica::{Winner, elo::elo};
-use ndarray::array;
+use evalica::{Comparisons, Elo, Method, Winner};
 
-fn main() -> Result<(), evalica::error::Error> {
+fn main() -> Result<(), evalica::Error> {
     // pizza = 0, burger = 1, sushi = 2
-    let xs = array![0, 1, 0];
-    let ys = array![1, 2, 2];
-    let winners = array![Winner::X, Winner::Y, Winner::Draw];
-    let weights = array![1.0, 1.0, 1.0];
+    let winners = [Winner::X, Winner::Y, Winner::Draw];
+    let comparisons = Comparisons::new(&[0, 1, 0], &[1, 2, 2], &winners, 3);
+    let fit = Method::from(Elo::default()).fit(&comparisons)?;
 
-    // initial, base, scale, k, win_weight, tie_weight
-    let scores = elo(&xs.view(), &ys.view(), &winners.view(), &weights.view(), 3, 1000.0, 10.0, 400.0, 4.0, 1.0, 0.5)?;
-
-    println!("{scores:.6}"); // [1001.999934, 996.011513, 1001.988553]
+    println!("{:.6}", fit.scores); // [1001.999934, 996.011513, 1001.988553]
 
     Ok(())
 }

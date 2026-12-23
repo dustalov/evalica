@@ -24,7 +24,7 @@ use crate::error::Error;
 use crate::method::Interval;
 use crate::utils::{quantile, standard_deviation, student_quantile};
 
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, CowArray};
+use ndarray::{Array1, Array2, ArrayBase, ArrayView1, ArrayView2, CowArray, Data, Ix1};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Function type for custom distance metrics.
@@ -37,11 +37,17 @@ const EQUAL_INFLUENCE: f64 = 1e-12;
 /// Distance metric type for Krippendorff's alpha.
 #[derive(Clone)]
 pub enum Distance {
+    /// The ratings are equal or not.
     Nominal,
+    /// The ratings have an order, and the distance counts the ratings between them.
     Ordinal,
+    /// The squared difference of the ratings.
     Interval,
+    /// The squared difference of the ratings relative to their sum.
     Ratio,
+    /// The function that gives the matrix of distances between the unique values.
     CustomFunc(DistanceFunc),
+    /// The distances between the unique values, by their indices.
     CustomMatrix(Array2<f64>),
 }
 
@@ -576,19 +582,19 @@ pub fn pairable_units(matrix_indices: &ArrayView2<i64>) -> Vec<usize> {
 /// * `unique_values` - Unique values corresponding to the codes
 /// * `distance` - Distance metric to use
 /// * `groups` - The group of every unit, coded from 0; without clusters, give every unit its own
-/// * `counts` - How many times every resample draws each group, as [`crate::method::resample_counts`] gives
+/// * `resamples` - How many times every resample draws each group, as [`crate::method::resamples`] gives
 ///
 /// # Errors
 ///
 /// Returns an error when there are no resamples, fewer than two units or groups have two ratings, the counts
 /// or the groups do not match, the ratings do not vary, or the input is invalid as in
 /// [`alpha_from_factorized`].
-pub fn alpha_bootstrap_from_factorized(
+pub fn alpha_bootstrap_from_factorized<S: Data<Elem = f64>>(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
     distance: Distance,
     groups: &[usize],
-    counts: &ArrayView2<f64>,
+    resamples: impl IntoIterator<Item = ArrayBase<S, Ix1>>,
 ) -> Result<AlphaBootstrap, Error> {
     check_codes(matrix_indices, unique_values.len())?;
 
@@ -611,30 +617,29 @@ pub fn alpha_bootstrap_from_factorized(
         ));
     }
 
-    if counts.nrows() == 0 {
+    let n_groups = groups.iter().max().map_or(0, |&group| group + 1);
+    let mut distribution = Vec::new();
+
+    for resample in resamples {
+        if resample.len() != n_groups {
+            return Err(Error::LengthMismatch);
+        }
+
+        let times: Array1<f64> = groups.iter().map(|&group| resample[group]).collect();
+        let (observed, expected) = units.disagreements(&times.view());
+
+        distribution.push(if expected > 0.0 {
+            1.0 - observed / expected
+        } else {
+            f64::NAN
+        });
+    }
+
+    if distribution.is_empty() {
         return Err(Error::Value(
             "n_resamples must be a positive integer".to_owned(),
         ));
     }
-
-    if groups.iter().max() != counts.ncols().checked_sub(1).as_ref() {
-        return Err(Error::LengthMismatch);
-    }
-
-    let distribution = counts
-        .rows()
-        .into_iter()
-        .map(|times| {
-            let times: Array1<f64> = groups.iter().map(|&group| times[group]).collect();
-            let (observed, expected) = units.disagreements(&times.view());
-
-            if expected > 0.0 {
-                1.0 - observed / expected
-            } else {
-                f64::NAN
-            }
-        })
-        .collect();
 
     Ok(AlphaBootstrap {
         alpha,
@@ -826,7 +831,7 @@ pub fn alpha(data: &ArrayView2<f64>, distance: Distance) -> Result<(f64, f64, f6
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::method::resample_counts;
+    use crate::method::resamples;
     use approx::assert_abs_diff_eq as assert_approx_eq;
     use ndarray::array;
 
@@ -915,7 +920,7 @@ mod tests {
             &unique_values,
             Distance::Nominal,
             &(0..codes.nrows()).collect::<Vec<_>>(),
-            &resample_counts(codes.nrows(), 5000, Some(12345)).view(),
+            resamples(codes.nrows(), 5000, Some(12345)),
         )
         .unwrap();
 
@@ -933,7 +938,7 @@ mod tests {
                 &values,
                 Distance::Nominal,
                 groups,
-                &counts.view(),
+                counts.rows(),
             )
         };
         let run = |counts: Array2<f64>| clustered(&[0, 1, 2], counts);
@@ -1055,7 +1060,7 @@ mod tests {
                 &[1.0, 2.0],
                 Distance::Nominal,
                 &[0, 1],
-                &array![[1.0, 1.0]].view(),
+                [array![1.0, 1.0]],
             ),
             Err(Error::Value(
                 "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"

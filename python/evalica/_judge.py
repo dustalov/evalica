@@ -200,7 +200,7 @@ def _benjamini_yekutieli(p_values: npt.NDArray[np.float64]) -> npt.NDArray[np.fl
     ranks = np.arange(1, len(p_values) + 1)
 
     # Benjamini and Yekutieli (2001), Theorem 1.3: the step-up procedure at the rate q / (1 + 1/2 + ... + 1/m).
-    scaled = p_values[order] * len(p_values) / ranks * np.sum(1 / ranks)
+    scaled: npt.NDArray[np.float64] = p_values[order] * len(p_values) / ranks * np.sum(1 / ranks)
     adjusted = np.empty_like(scaled)
     adjusted[order] = np.minimum(np.minimum.accumulate(scaled[::-1])[::-1], 1.0)
 

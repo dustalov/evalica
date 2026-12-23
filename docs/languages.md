@@ -31,33 +31,28 @@ The features only in Python are thin statistical layers over the Rust core, buil
 ## Rust
 
 ```console
-$ cargo add evalica ndarray
+$ cargo add evalica
 ```
 
-Elements are indices from 0 to `total - 1`. `elo` takes the comparisons directly; the other methods take a matrix of wins built by `utils::matrices`:
+Elements are indices from 0 to `total - 1`. `Method` ranks the comparisons with any method as Python does, dropping the elements that were never compared:
 
 ```rust
-use evalica::{Winner, bradley_terry::bradley_terry, utils::{matrices, weighted_matrix}};
-use ndarray::array;
+use evalica::{BradleyTerry, Comparisons, Method, Winner};
 
-fn main() -> Result<(), evalica::error::Error> {
-    let xs = array![0, 1, 0, 1];
-    let ys = array![1, 2, 2, 0];
-    let winners = array![Winner::X, Winner::Y, Winner::Draw, Winner::X];
-    let weights = array![1.0, 1.0, 1.0, 1.0];
+fn main() -> Result<(), evalica::Error> {
+    let winners = [Winner::X, Winner::Y, Winner::Draw, Winner::X];
+    let comparisons = Comparisons::new(&[0, 1, 0, 1], &[1, 2, 2, 0], &winners, 3);
+    let fit = Method::from(BradleyTerry::default()).fit(&comparisons)?;
 
-    let (wins, ties) = matrices(&xs.view(), &ys.view(), &winners.view(), &weights.view(), 3)?;
-    let matrix = weighted_matrix(&wins.view(), &ties.view(), 1.0, 0.5);
-    let (scores, convergence) = bradley_terry(&matrix.view(), 0.0, 1e-6, 100)?;
-
-    assert!(convergence.converged);
-    println!("{scores:.3}"); // [0.855, 0.558, 2.096]
+    println!("{:.3}", fit.scores); // [0.855, 0.558, 2.096]
 
     Ok(())
 }
 ```
 
-`method::Method` ranks the comparisons with any method as Python does, dropping the elements that were never compared, and `method::bootstrap` refits it on resamples. `covariance::covariance` gives the log-scores of Bradley–Terry or Newman with their covariance, and `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::error::Error>`. The crate runs the same examples as doctests. The full API is on [docs.rs](https://docs.rs/evalica).
+The options have the defaults of Python; set the others by name, as in `BradleyTerry { smoothing: 1.0, ..Default::default() }`. The weights of the comparisons, wins and ties are fields of `Comparisons`.
+
+`method::bootstrap` refits a method on resamples, and `covariance::covariance` gives the log-scores of Bradley–Terry or Newman with their covariance. `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::Error>`. The full API, with more examples, is on [docs.rs](https://docs.rs/evalica).
 
 `alpha::alpha_confidence_interval_from_factorized` gives Krippendorff's alpha with its interval; [Alpha](alpha.md#confidence-interval) shows it in every language.
 

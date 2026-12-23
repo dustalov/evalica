@@ -3,48 +3,63 @@
 //! Elements are indices from `0` to `total - 1`. Three experts compared pizza, burger and sushi:
 //!
 //! ```
-//! use evalica::{Winner, elo::elo};
-//! use ndarray::array;
+//! use evalica::{Comparisons, Elo, Method, Winner};
 //!
 //! // pizza = 0, burger = 1, sushi = 2
-//! let xs = array![0, 1, 0];
-//! let ys = array![1, 2, 2];
-//! let winners = array![Winner::X, Winner::Y, Winner::Draw];
-//! let weights = array![1.0, 1.0, 1.0];
+//! let winners = [Winner::X, Winner::Y, Winner::Draw];
+//! let comparisons = Comparisons::new(&[0, 1, 0], &[1, 2, 2], &winners, 3);
+//! let fit = Method::from(Elo::default()).fit(&comparisons)?;
 //!
-//! // initial, base, scale, k, win_weight, tie_weight
-//! let scores = elo(&xs.view(), &ys.view(), &winners.view(), &weights.view(), 3, 1000.0, 10.0, 400.0, 4.0, 1.0, 0.5)?;
-//!
-//! assert_eq!(format!("{scores:.6}"), "[1001.999934, 996.011513, 1001.988553]");
-//! # Ok::<(), evalica::error::Error>(())
+//! assert_eq!(format!("{:.6}", fit.scores), "[1001.999934, 996.011513, 1001.988553]");
+//! # Ok::<(), evalica::Error>(())
 //! ```
 //!
-//! The other methods take a matrix of wins, where `wins[[i, j]]` is how often element `i` beat element `j`.
-//! [`utils::matrices`] builds it from the comparisons.
+//! The options of every [`Method`] have the defaults of Python; set the others by name. The weights of the
+//! comparisons, wins and ties are fields of [`Comparisons`]:
 //!
 //! ```
-//! use evalica::{Winner, bradley_terry::bradley_terry, utils::{matrices, weighted_matrix}};
-//! use ndarray::array;
+//! use evalica::{BradleyTerry, Comparisons, Method, Winner};
 //!
-//! let xs = array![0, 1, 0, 1];
-//! let ys = array![1, 2, 2, 0];
-//! let winners = array![Winner::X, Winner::Y, Winner::Draw, Winner::X];
-//! let weights = array![1.0, 1.0, 1.0, 1.0];
+//! let winners = [Winner::X, Winner::Y, Winner::Draw, Winner::X];
+//! let comparisons = Comparisons {
+//!     weights: Some((&[1.0, 1.0, 2.0, 1.0]).into()),
+//!     ..Comparisons::new(&[0, 1, 0, 1], &[1, 2, 2, 0], &winners, 3)
+//! };
+//! let method = Method::from(BradleyTerry { smoothing: 1.0, ..Default::default() });
+//! let fit = method.fit(&comparisons)?;
 //!
-//! let (wins, ties) = matrices(&xs.view(), &ys.view(), &winners.view(), &weights.view(), 3)?;
-//! let matrix = weighted_matrix(&wins.view(), &ties.view(), 1.0, 0.5);
-//! let (scores, convergence) = bradley_terry(&matrix.view(), 0.0, 1e-6, 100)?;
-//!
-//! assert!(convergence.converged);
-//! assert!(scores[2] > scores[1]);
-//! # Ok::<(), evalica::error::Error>(())
+//! assert_eq!(format!("{:.3}", fit.scores), "[1.009, 0.773, 1.283]");
+//! # Ok::<(), evalica::Error>(())
 //! ```
+//!
+//! The [`covariance`](covariance::covariance) of the scores tells which ranks are settled:
+//!
+//! ```
+//! use evalica::{BradleyTerry, Comparisons, Method, Winner, covariance::covariance, leaderboard::rank_covariance};
+//!
+//! let xs = [0, 1, 0].repeat(50);
+//! let ys = [1, 2, 2].repeat(50);
+//! let winners = [Winner::X, Winner::Y, Winner::Draw].repeat(50);
+//! let comparisons = Comparisons::new(&xs, &ys, &winners, 3);
+//! let method = Method::from(BradleyTerry { smoothing: 1.0, ..Default::default() });
+//!
+//! let clusters: Vec<usize> = (0..xs.len()).collect(); // every comparison is its own cluster
+//! let result = covariance(&method, &comparisons, &clusters)?;
+//!
+//! // confidence_level, simultaneous, n_simulations, seed
+//! let ranks = rank_covariance(&result.scores.view(), &result.cov.view(), 0.95, true, 10_000, Some(0))?.ranks;
+//!
+//! assert_eq!(ranks.n_better.to_vec(), [0, 2, 0]); // two elements are clearly better than burger
+//! # Ok::<(), evalica::Error>(())
+//! ```
+//!
+//! [`method::bootstrap`] refits any method on resampled comparisons. The modules of the methods, such as [`elo`]
+//! and [`bradley_terry`], have the functions underneath, which work on matrices of wins from [`utils::matrices`].
 //!
 //! [`alpha`] measures the agreement of annotators beyond chance, with a closed-form confidence interval:
 //!
 //! ```
-//! use evalica::alpha::{Distance, alpha_confidence_interval_from_factorized};
-//! use ndarray::array;
+//! use evalica::{alpha::{Distance, alpha_confidence_interval_from_factorized}, ndarray::array};
 //!
 //! // one row per unit, one column per rater: the index of the rating in `values`, or -1 if missing
 //! let codes = array![
@@ -69,10 +84,10 @@
 //!     format!("{:.3} ± {:.3}, 95% CI [{:.3}, {:.3}]", result.alpha, result.stderr, result.low, result.high),
 //!     "0.743 ± 0.142, 95% CI [0.246, 0.931]"
 //! );
-//! # Ok::<(), evalica::error::Error>(())
+//! # Ok::<(), evalica::Error>(())
 //! ```
 //!
-//! Every check runs before the computation and returns a named [`error::Error`].
+//! Every check runs before the computation and returns a named [`Error`].
 //! The Python package, its documentation and the walkthroughs on public data are at <https://evalica.readthedocs.io/>.
 
 use ndarray::ArrayView1;
@@ -101,8 +116,14 @@ pub mod method;
 mod python;
 /// Contains utility functions and macros.
 pub mod utils;
+/// Binds the core to JavaScript.
 #[cfg(feature = "wasm")]
 pub mod wasm;
+
+pub use error::Error;
+pub use method::{BradleyTerry, Comparisons, Eigen, Elo, Fit, Method, Newman, PageRank};
+/// The version of `ndarray` whose arrays the functions take.
+pub use ndarray;
 
 /// How an iterative solver stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

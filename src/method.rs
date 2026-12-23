@@ -1,4 +1,4 @@
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayBase, ArrayView1, CowArray, Data, Ix1};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -37,6 +37,15 @@ pub const SCALE: f64 = 400.0;
 pub const K: f64 = 4.0;
 
 /// A ranking method with its options.
+///
+/// The options have the defaults of Python:
+///
+/// ```
+/// use evalica::{BradleyTerry, Elo, Method};
+///
+/// let elo = Method::from(Elo::default());
+/// let smoothed = Method::from(BradleyTerry { smoothing: 1.0, ..Default::default() });
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Method {
     /// The number of wins, as `evalica.counting`.
@@ -44,53 +53,153 @@ pub enum Method {
     /// The average pairwise win rate, as `evalica.average_win_rate`.
     AverageWinRate,
     /// The Bradley–Terry scores, as `evalica.bradley_terry`.
-    BradleyTerry {
-        /// The convergence tolerance.
-        tolerance: f64,
-        /// The maximum number of iterations.
-        limit: usize,
-        /// The pseudo-count of wins and comparisons added to every element.
-        smoothing: f64,
-    },
+    BradleyTerry(BradleyTerry),
     /// Newman's scores and tie parameter, as `evalica.newman`.
-    Newman {
-        /// The initial tie parameter.
-        v_init: f64,
-        /// The convergence tolerance.
-        tolerance: f64,
-        /// The maximum number of iterations.
-        limit: usize,
-    },
+    Newman(Newman),
     /// The eigenvector scores, as `evalica.eigen`.
-    Eigen {
-        /// The convergence tolerance.
-        tolerance: f64,
-        /// The maximum number of iterations.
-        limit: usize,
-    },
+    Eigen(Eigen),
     /// The `PageRank` scores, as `evalica.pagerank`.
-    PageRank {
-        /// The damping factor.
-        damping: f64,
-        /// The convergence tolerance.
-        tolerance: f64,
-        /// The maximum number of iterations.
-        limit: usize,
-    },
+    PageRank(PageRank),
     /// The Elo ratings, as `evalica.elo`.
-    Elo {
-        /// The initial rating.
-        initial: f64,
-        /// The base of the logarithm.
-        base: f64,
-        /// The scale factor.
-        scale: f64,
-        /// The K-factor.
-        k: f64,
-    },
+    Elo(Elo),
 }
 
-/// The comparisons that a method ranks; the weights are separate, as the bootstrap changes them.
+/// The options of the Bradley–Terry method.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BradleyTerry {
+    /// The convergence tolerance.
+    pub tolerance: f64,
+    /// The maximum number of iterations.
+    pub limit: usize,
+    /// The pseudo-count of wins and comparisons added to every element.
+    pub smoothing: f64,
+}
+
+impl Default for BradleyTerry {
+    fn default() -> Self {
+        Self {
+            tolerance: TOLERANCE,
+            limit: LIMIT,
+            smoothing: SMOOTHING,
+        }
+    }
+}
+
+impl From<BradleyTerry> for Method {
+    fn from(options: BradleyTerry) -> Self {
+        Self::BradleyTerry(options)
+    }
+}
+
+/// The options of Newman's method.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Newman {
+    /// The initial tie parameter.
+    pub v_init: f64,
+    /// The convergence tolerance.
+    pub tolerance: f64,
+    /// The maximum number of iterations.
+    pub limit: usize,
+}
+
+impl Default for Newman {
+    fn default() -> Self {
+        Self {
+            v_init: V_INIT,
+            tolerance: TOLERANCE,
+            limit: LIMIT,
+        }
+    }
+}
+
+impl From<Newman> for Method {
+    fn from(options: Newman) -> Self {
+        Self::Newman(options)
+    }
+}
+
+/// The options of the eigenvector method.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Eigen {
+    /// The convergence tolerance.
+    pub tolerance: f64,
+    /// The maximum number of iterations.
+    pub limit: usize,
+}
+
+impl Default for Eigen {
+    fn default() -> Self {
+        Self {
+            tolerance: TOLERANCE,
+            limit: LIMIT,
+        }
+    }
+}
+
+impl From<Eigen> for Method {
+    fn from(options: Eigen) -> Self {
+        Self::Eigen(options)
+    }
+}
+
+/// The options of `PageRank`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageRank {
+    /// The damping factor.
+    pub damping: f64,
+    /// The convergence tolerance.
+    pub tolerance: f64,
+    /// The maximum number of iterations.
+    pub limit: usize,
+}
+
+impl Default for PageRank {
+    fn default() -> Self {
+        Self {
+            damping: DAMPING,
+            tolerance: TOLERANCE,
+            limit: LIMIT,
+        }
+    }
+}
+
+impl From<PageRank> for Method {
+    fn from(options: PageRank) -> Self {
+        Self::PageRank(options)
+    }
+}
+
+/// The options of Elo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Elo {
+    /// The initial rating.
+    pub initial: f64,
+    /// The base of the logarithm.
+    pub base: f64,
+    /// The scale factor.
+    pub scale: f64,
+    /// The K-factor.
+    pub k: f64,
+}
+
+impl Default for Elo {
+    fn default() -> Self {
+        Self {
+            initial: INITIAL,
+            base: BASE,
+            scale: SCALE,
+            k: K,
+        }
+    }
+}
+
+impl From<Elo> for Method {
+    fn from(options: Elo) -> Self {
+        Self::Elo(options)
+    }
+}
+
+/// The comparisons that a method ranks.
 #[derive(Clone, Copy, Debug)]
 pub struct Comparisons<'a> {
     /// The left-hand side elements.
@@ -101,10 +210,39 @@ pub struct Comparisons<'a> {
     pub winners: ArrayView1<'a, Winner>,
     /// The number of elements.
     pub total: usize,
+    /// The weights of the comparisons, all equal to one by default.
+    pub weights: Option<ArrayView1<'a, f64>>,
     /// The weight of a win.
     pub win_weight: f64,
-    /// The weight of a tie.
-    pub tie_weight: f64,
+    /// The weight of a tie, by default that of the method.
+    pub tie_weight: Option<f64>,
+}
+
+impl<'a> Comparisons<'a> {
+    /// The comparisons of elements from `0` to `total - 1` with the default weights.
+    pub fn new(
+        xs: impl Into<ArrayView1<'a, usize>>,
+        ys: impl Into<ArrayView1<'a, usize>>,
+        winners: impl Into<ArrayView1<'a, Winner>>,
+        total: usize,
+    ) -> Self {
+        Self {
+            xs: xs.into(),
+            ys: ys.into(),
+            winners: winners.into(),
+            total,
+            weights: None,
+            win_weight: WIN_WEIGHT,
+            tie_weight: None,
+        }
+    }
+
+    pub(crate) fn weights(&self) -> CowArray<'a, f64, Ix1> {
+        self.weights.map_or_else(
+            || CowArray::from(Array1::ones(self.xs.len())),
+            CowArray::from,
+        )
+    }
 }
 
 /// The scores of the elements compared with at least one other element.
@@ -160,18 +298,18 @@ impl Method {
         match self {
             Self::Counting => "counting",
             Self::AverageWinRate => "average_win_rate",
-            Self::BradleyTerry { .. } => "bradley_terry",
-            Self::Newman { .. } => "newman",
-            Self::Eigen { .. } => "eigen",
-            Self::PageRank { .. } => "pagerank",
-            Self::Elo { .. } => "elo",
+            Self::BradleyTerry(_) => "bradley_terry",
+            Self::Newman(_) => "newman",
+            Self::Eigen(_) => "eigen",
+            Self::PageRank(_) => "pagerank",
+            Self::Elo(_) => "elo",
         }
     }
 
     /// The default weight of a tie, as in Python.
     #[must_use]
     pub const fn tie_weight(&self) -> f64 {
-        if matches!(self, Self::Newman { .. }) {
+        if matches!(self, Self::Newman(_)) {
             NEWMAN_TIE_WEIGHT
         } else {
             TIE_WEIGHT
@@ -182,16 +320,16 @@ impl Method {
     /// of the scores are to be subtracted (Bradley and Terry, 1952; Davidson, 1970).
     #[must_use]
     pub const fn compares_ratios(&self) -> bool {
-        matches!(self, Self::BradleyTerry { .. } | Self::Newman { .. })
+        matches!(self, Self::BradleyTerry(_) | Self::Newman(_))
     }
 
     /// The norm that fixes the scale of the scores, for the methods whose scores are defined up to a scale.
     fn norm(&self) -> Option<fn(&[f64]) -> f64> {
         match self {
-            Self::BradleyTerry { .. } | Self::Newman { .. } => Some(geometric_mean),
-            Self::Eigen { .. } => Some(l2_norm),
-            Self::PageRank { .. } => Some(sum),
-            Self::Counting | Self::AverageWinRate | Self::Elo { .. } => None,
+            Self::BradleyTerry(_) | Self::Newman(_) => Some(geometric_mean),
+            Self::Eigen(_) => Some(l2_norm),
+            Self::PageRank(_) => Some(sum),
+            Self::Counting | Self::AverageWinRate | Self::Elo(_) => None,
         }
     }
 
@@ -199,11 +337,11 @@ impl Method {
     #[allow(clippy::float_cmp)]
     fn hint(&self) -> Option<&'static str> {
         match self {
-            Self::BradleyTerry { smoothing, .. } => {
-                (*smoothing == 0.0).then_some("set smoothing > 0")
+            Self::BradleyTerry(options) => {
+                (options.smoothing == 0.0).then_some("set smoothing > 0")
             }
-            Self::Newman { .. } => Some("use bradley_terry with smoothing > 0"),
-            Self::Eigen { .. } => Some("use pagerank, or bradley_terry with smoothing > 0"),
+            Self::Newman(_) => Some("use bradley_terry with smoothing > 0"),
+            Self::Eigen(_) => Some("use pagerank, or bradley_terry with smoothing > 0"),
             _ => None,
         }
     }
@@ -214,7 +352,7 @@ impl Method {
     ///
     /// Returns an error if an option is invalid.
     pub fn check(&self, win_weight: f64, tie_weight: f64) -> Result<(), Error> {
-        if matches!(self, Self::Elo { .. }) {
+        if matches!(self, Self::Elo(_)) {
             return Ok(());
         }
 
@@ -222,24 +360,24 @@ impl Method {
         check_non_negative("tie_weight", tie_weight)?;
 
         match *self {
-            Self::BradleyTerry {
+            Self::BradleyTerry(BradleyTerry {
                 tolerance,
                 smoothing,
                 ..
-            } => {
+            }) => {
                 check_tolerance(tolerance)?;
                 check_non_negative("smoothing", smoothing)
             }
-            Self::Newman {
+            Self::Newman(Newman {
                 v_init, tolerance, ..
-            } => {
+            }) => {
                 check_tolerance(tolerance)?;
                 check_non_negative("v_init", v_init)
             }
-            Self::Eigen { tolerance, .. } => check_tolerance(tolerance),
-            Self::PageRank {
+            Self::Eigen(Eigen { tolerance, .. }) => check_tolerance(tolerance),
+            Self::PageRank(PageRank {
                 damping, tolerance, ..
-            } => {
+            }) => {
                 check_tolerance(tolerance)?;
                 check_damping(damping)
             }
@@ -251,6 +389,7 @@ impl Method {
         &self,
         comparisons: &Comparisons,
         weights: &ArrayView1<f64>,
+        tie_weight: f64,
     ) -> Result<Compared, Error> {
         let result = compared(
             &comparisons.xs,
@@ -259,7 +398,7 @@ impl Method {
             weights,
             comparisons.total,
             comparisons.win_weight,
-            comparisons.tie_weight,
+            tie_weight,
         )?;
 
         if let Some(hint) = self.hint() {
@@ -280,14 +419,18 @@ impl Method {
         Ok(result)
     }
 
-    /// Ranks the comparisons with the given weights, as the method of the same name in Python.
+    /// Ranks the comparisons, as the method of the same name in Python.
     ///
     /// # Errors
     ///
     /// Returns an error if an option or the input is invalid, or the scores do not exist.
     #[allow(clippy::too_many_lines)]
-    pub fn fit(&self, comparisons: &Comparisons, weights: &ArrayView1<f64>) -> Result<Fit, Error> {
-        self.check(comparisons.win_weight, comparisons.tie_weight)?;
+    pub fn fit(&self, comparisons: &Comparisons) -> Result<Fit, Error> {
+        let tie_weight = comparisons.tie_weight.unwrap_or_else(|| self.tie_weight());
+        self.check(comparisons.win_weight, tie_weight)?;
+
+        let weights = comparisons.weights();
+        let weights = &weights.view();
 
         let fit = |scores, present, convergence, v| Fit {
             scores,
@@ -302,7 +445,7 @@ impl Method {
                     wins,
                     ties,
                     present,
-                } = self.compared(comparisons, weights)?;
+                } = self.compared(comparisons, weights, tie_weight)?;
                 let matrix = &wins + &ties;
                 let scores = if matches!(self, Self::Counting) {
                     counting(&matrix.view())?
@@ -311,16 +454,16 @@ impl Method {
                 };
                 Ok(fit(scores, present, None, None))
             }
-            Self::BradleyTerry {
+            Self::BradleyTerry(BradleyTerry {
                 tolerance,
                 limit,
                 smoothing,
-            } => {
+            }) => {
                 let Compared {
                     wins,
                     ties,
                     present,
-                } = self.compared(comparisons, weights)?;
+                } = self.compared(comparisons, weights, tie_weight)?;
                 let matrix = &wins + &ties;
                 let scale = scale(&matrix);
                 let (scores, convergence) = bradley_terry(
@@ -331,16 +474,16 @@ impl Method {
                 )?;
                 Ok(fit(scores, present, Some(convergence), None))
             }
-            Self::Newman {
+            Self::Newman(Newman {
                 v_init,
                 tolerance,
                 limit,
-            } => {
+            }) => {
                 let Compared {
                     wins,
                     ties,
                     present,
-                } = self.compared(comparisons, weights)?;
+                } = self.compared(comparisons, weights, tie_weight)?;
 
                 if ties.iter().any(|&t| t > 0.0) && !wins.iter().any(|&w| w > 0.0) {
                     return Err(Error::TiesWithoutWins);
@@ -356,37 +499,37 @@ impl Method {
                 )?;
                 Ok(fit(scores, present, Some(convergence), Some(v)))
             }
-            Self::Eigen { tolerance, limit } => {
+            Self::Eigen(Eigen { tolerance, limit }) => {
                 let Compared {
                     wins,
                     ties,
                     present,
-                } = self.compared(comparisons, weights)?;
+                } = self.compared(comparisons, weights, tie_weight)?;
                 let matrix = &wins + &ties;
                 let scale = scale(&matrix);
                 let (scores, convergence) = eigen(&(matrix / scale).view(), tolerance, limit)?;
                 Ok(fit(scores, present, Some(convergence), None))
             }
-            Self::PageRank {
+            Self::PageRank(PageRank {
                 damping,
                 tolerance,
                 limit,
-            } => {
+            }) => {
                 let Compared {
                     wins,
                     ties,
                     present,
-                } = self.compared(comparisons, weights)?;
+                } = self.compared(comparisons, weights, tie_weight)?;
                 let (scores, convergence) =
                     pagerank(&(&wins + &ties).view(), damping, tolerance, limit)?;
                 Ok(fit(scores, present, Some(convergence), None))
             }
-            Self::Elo {
+            Self::Elo(Elo {
                 initial,
                 base,
                 scale,
                 k,
-            } => {
+            }) => {
                 let scores = elo(
                     &comparisons.xs,
                     &comparisons.ys,
@@ -398,7 +541,7 @@ impl Method {
                     scale,
                     k,
                     comparisons.win_weight,
-                    comparisons.tie_weight,
+                    tie_weight,
                 )?;
 
                 let mut present = vec![false; comparisons.total];
@@ -433,8 +576,8 @@ pub struct Draws {
 
 /// Refits the method on resampled comparisons, as `evalica.bootstrap` in Python.
 ///
-/// Row `r` of `counts` is how many times resample `r` draws each group, and `groups` maps every
-/// comparison to its group, so resample `r` weighs comparison `i` by `weights[i] * counts[[r, groups[i]]]`.
+/// Every resample is how many times it draws each group, as [`resamples`] gives, and `groups` maps every
+/// comparison to its group, so a resample weighs comparison `i` by `weights[i] * resample[groups[i]]`.
 /// A resample whose scores do not exist gives a row of NaN, as does an element without comparisons.
 /// Scores defined up to a scale are rescaled to the norm of the full fit on the elements they share.
 ///
@@ -442,35 +585,48 @@ pub struct Draws {
 ///
 /// Returns an error if the input is invalid, the full fit has no scores, or a resample fails for a reason
 /// other than its scores not existing.
-pub fn bootstrap(
+pub fn bootstrap<S: Data<Elem = f64>>(
     method: &Method,
     comparisons: &Comparisons,
-    weights: &ArrayView1<f64>,
-    groups: &ArrayView1<usize>,
-    counts: &ArrayView2<f64>,
+    groups: &[usize],
+    resamples: impl IntoIterator<Item = ArrayBase<S, Ix1>>,
 ) -> Result<Draws, Error> {
+    let weights = comparisons.weights();
     let n_groups = groups.iter().max().map_or(0, |&group| group + 1);
 
-    if groups.len() != weights.len() || counts.ncols() != n_groups {
+    if groups.len() != weights.len() {
         return Err(Error::LengthMismatch);
     }
 
-    let fit = method.fit(comparisons, weights)?;
+    let fit = method.fit(comparisons)?;
     let point = fit.expanded();
     let norm = method.norm();
-    let mut draws = Array2::from_elem((counts.nrows(), comparisons.total), f64::NAN);
+    let mut draws = Vec::new();
+    let mut n_resamples = 0;
     let mut unconverged = None;
 
-    for (resample, mut row) in counts.rows().into_iter().zip(draws.rows_mut()) {
-        let resampled: Array1<f64> = weights
+    for resample in resamples {
+        if resample.len() != n_groups {
+            return Err(Error::LengthMismatch);
+        }
+
+        n_resamples += 1;
+
+        let times: Array1<f64> = weights
             .iter()
             .zip(groups)
             .map(|(&weight, &group)| weight * resample[group])
             .collect();
 
-        let refit = match method.fit(comparisons, &resampled.view()) {
+        let refit = match method.fit(&Comparisons {
+            weights: Some(times.view()),
+            ..*comparisons
+        }) {
             Ok(refit) => refit,
-            Err(Error::Separated { .. } | Error::ScoreRange | Error::TiesWithoutWins) => continue,
+            Err(Error::Separated { .. } | Error::ScoreRange | Error::TiesWithoutWins) => {
+                draws.resize(draws.len() + comparisons.total, f64::NAN);
+                continue;
+            }
             Err(error) => return Err(error),
         };
 
@@ -494,30 +650,34 @@ pub fn bootstrap(
             }
         }
 
-        row.assign(&scores);
+        draws.extend(scores);
     }
 
     Ok(Draws {
         fit,
-        draws,
+        draws: Array2::from_shape_vec((n_resamples, comparisons.total), draws)?,
         unconverged,
     })
 }
 
 /// How many times every resample draws each of `n_groups` groups, drawn uniformly with replacement.
-#[must_use]
-pub fn resample_counts(n_groups: usize, n_resamples: usize, seed: Option<u64>) -> Array2<f64> {
+pub fn resamples(
+    n_groups: usize,
+    n_resamples: usize,
+    seed: Option<u64>,
+) -> impl Iterator<Item = Array1<f64>> {
     let mut rng: StdRng =
         seed.map_or_else(|| StdRng::from_rng(&mut rand::rng()), StdRng::seed_from_u64);
-    let mut counts = Array2::zeros((n_resamples, n_groups));
 
-    for mut row in counts.rows_mut() {
+    (0..n_resamples).map(move |_| {
+        let mut counts = Array1::zeros(n_groups);
+
         for _ in 0..n_groups {
-            row[rng.random_range(0..n_groups)] += 1.0;
+            counts[rng.random_range(0..n_groups)] += 1.0;
         }
-    }
 
-    counts
+        counts
+    })
 }
 
 /// Rejects the bootstrap settings that cannot give an interval, as `evalica.bootstrap` in Python.
@@ -607,27 +767,14 @@ mod tests {
     use approx::assert_relative_eq;
     use ndarray::array;
 
-    const BT: Method = Method::BradleyTerry {
-        tolerance: TOLERANCE,
-        limit: LIMIT,
-        smoothing: SMOOTHING,
-    };
-
-    fn comparisons<'a>(xs: &'a [usize], ys: &'a [usize], winners: &'a [u8]) -> Comparisons<'a> {
-        Comparisons {
-            xs: ArrayView1::from(xs),
-            ys: ArrayView1::from(ys),
-            winners: Winner::view_from(&ArrayView1::from(winners)).unwrap(),
-            total: 4,
-            win_weight: WIN_WEIGHT,
-            tie_weight: TIE_WEIGHT,
-        }
-    }
+    use Winner::{Draw, X};
 
     #[test]
     fn test_fit_absent() {
-        let comparisons = comparisons(&[0, 1, 2], &[1, 2, 0], &[1, 1, 1]);
-        let fit = BT.fit(&comparisons, &array![1.0, 1.0, 1.0].view()).unwrap();
+        let comparisons = Comparisons::new(&[0, 1, 2], &[1, 2, 0], &[X, X, X], 4);
+        let fit = Method::from(BradleyTerry::default())
+            .fit(&comparisons)
+            .unwrap();
         assert_eq!(fit.present, vec![true, true, true, false]);
         assert!(fit.expanded()[3].is_nan());
         assert_relative_eq!(fit.scores[0], fit.scores[1], max_relative = 1e-6);
@@ -635,20 +782,17 @@ mod tests {
 
     #[test]
     fn test_bootstrap_undefined_and_rescaled() {
-        let comparisons = comparisons(&[0, 1, 2, 0], &[1, 2, 0, 3], &[1, 1, 1, 0]);
-        let weights = array![1.0, 1.0, 1.0, 1.0];
-        let groups = array![0, 1, 2, 3];
+        let comparisons = Comparisons::new(&[0, 1, 2, 0], &[1, 2, 0, 3], &[X, X, X, Draw], 4);
         let counts = array![
             [1.0, 1.0, 1.0, 1.0],
             [1.0, 0.0, 0.0, 0.0],
             [1.0, 1.0, 1.0, 0.0]
         ];
         let result = bootstrap(
-            &BT,
+            &BradleyTerry::default().into(),
             &comparisons,
-            &weights.view(),
-            &groups.view(),
-            &counts.view(),
+            &[0, 1, 2, 3],
+            counts.rows(),
         )
         .unwrap();
 
@@ -672,29 +816,43 @@ mod tests {
 
     #[test]
     fn test_bootstrap_shapes() {
-        let comparisons = comparisons(&[0, 1], &[1, 2], &[1, 1]);
-        let weights = array![1.0, 1.0];
-        let error = bootstrap(
-            &Method::Counting,
-            &comparisons,
-            &weights.view(),
-            &array![0, 1].view(),
-            &Array2::zeros((1, 3)).view(),
-        );
-        assert_eq!(error, Err(Error::LengthMismatch));
+        let comparisons = Comparisons::new(&[0, 1], &[1, 2], &[X, X], 3);
+
+        for (groups, n_groups) in [(vec![0, 1], 3), (vec![0], 1)] {
+            let resamples = [Array1::<f64>::zeros(n_groups)];
+            let error = bootstrap(&Method::Counting, &comparisons, &groups, resamples);
+            assert_eq!(error, Err(Error::LengthMismatch));
+        }
     }
 
     #[test]
-    fn test_resample_counts() {
-        let counts = resample_counts(5, 100, Some(0));
-        assert_eq!(counts.dim(), (100, 5));
+    fn test_resamples() {
+        let counts: Vec<_> = resamples(5, 100, Some(0)).collect();
+        assert_eq!(counts.len(), 100);
         assert!(
             counts
-                .rows()
-                .into_iter()
-                .all(|row| (row.sum() - 5.0).abs() < f64::EPSILON)
+                .iter()
+                .all(|resample| (resample.sum() - 5.0).abs() < f64::EPSILON)
         );
-        assert_eq!(counts, resample_counts(5, 100, Some(0)));
+        assert_eq!(counts, resamples(5, 100, Some(0)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn test_weights() {
+        let comparisons = Comparisons::new(&[0, 1, 0], &[1, 2, 2], &[X, X, Draw], 3);
+        let explicit = Comparisons {
+            weights: Some((&[1.0; 3]).into()),
+            tie_weight: Some(0.5),
+            ..comparisons
+        };
+        let counting = Method::Counting.fit(&comparisons).unwrap();
+        assert_eq!(counting, Method::Counting.fit(&explicit).unwrap());
+
+        let newman = Method::from(Newman::default());
+        assert_ne!(
+            newman.fit(&comparisons).unwrap(),
+            newman.fit(&explicit).unwrap()
+        );
     }
 
     #[test]
