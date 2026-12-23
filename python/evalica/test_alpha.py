@@ -872,7 +872,7 @@ def test_alpha_bootstrap_chunks_change_nothing(codings: pd.DataFrame, solver: So
 
     whole = evalica.alpha_bootstrap(codings, n_resamples=50, random_state=0, solver=solver)
 
-    with unittest.mock.patch("evalica.CHUNK", 1):
+    with unittest.mock.patch("evalica.RESAMPLED", 1):
         chunked = evalica.alpha_bootstrap(codings, n_resamples=50, random_state=0, solver=solver)
 
     pd.testing.assert_series_equal(chunked.distribution, whole.distribution)

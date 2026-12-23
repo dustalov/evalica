@@ -72,7 +72,7 @@ def write_csv(f: IO[str], scores: pd.Series[float]) -> pd.DataFrame:
     df_output.index.name = "item"
     df_output = df_output.sort_values(by="score", ascending=False)
     df_output["rank"] = df_output["score"].rank(method="min", na_option="bottom", ascending=False).astype(int)
-    df_output[["score", "rank"]].to_csv(f)
+    df_output[["score", "rank"]].to_csv(f, lineterminator="\n")
     return df_output
 
 
@@ -83,7 +83,7 @@ def write_alpha_csv(f: IO[str], result: AlphaResult) -> None:
             "value": [result.alpha, result.observed, result.expected],
         },
     )
-    df_output.to_csv(f, index=False)
+    df_output.to_csv(f, index=False, lineterminator="\n")
 
 
 def invoke(args: argparse.Namespace, f_in: IO[str]) -> pd.Series[float]:

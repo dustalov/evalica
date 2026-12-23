@@ -18,6 +18,9 @@ pub struct Covariance {
     pub n_clusters: usize,
 }
 
+/// The number of clusters whose contributions are held in memory at once.
+const CLUSTERS_AT_ONCE: usize = 4096;
+
 /// One comparison between two scored elements.
 struct Comparison {
     x: usize,
@@ -83,15 +86,54 @@ fn counted(
     (kept, sorted.len())
 }
 
-/// The product of the transposed matrix and the matrix itself, whose entries are mostly zeros.
-fn sparse_product(matrix: &ArrayView2<f64>) -> Array2<f64> {
-    let mut product = Array2::zeros((matrix.ncols(), matrix.ncols()));
-
+/// Adds the product of the transposed matrix and the matrix itself, whose entries are mostly zeros.
+fn add_sparse_product(product: &mut Array2<f64>, matrix: &ArrayView2<f64>) {
     for row in matrix.rows() {
         for (i, &value) in row.iter().enumerate() {
             if value != 0.0 {
                 product.row_mut(i).scaled_add(value, &row);
             }
+        }
+    }
+}
+
+/// The sum over the clusters of the outer products of their contributions to the score.
+///
+/// `residuals` has the contribution of every comparison to its first element, and to the tie parameter,
+/// which moves the contributions by `slope`.
+fn outer_products(
+    kept: &[Comparison],
+    residuals: &[(f64, f64)],
+    n_clusters: usize,
+    slope: Option<&Array1<f64>>,
+    n: usize,
+) -> Array2<f64> {
+    let mut order: Vec<usize> = (0..kept.len()).collect();
+    order.sort_by_key(|&i| kept[i].group);
+
+    let mut product = Array2::zeros((n, n));
+    let mut comparisons = order.into_iter().peekable();
+
+    for start in (0..n_clusters).step_by(CLUSTERS_AT_ONCE) {
+        let end = n_clusters.min(start + CLUSTERS_AT_ONCE);
+        let mut contributions = Array2::<f64>::zeros((end - start, n));
+        let mut tie_contributions = Array1::<f64>::zeros(end - start);
+
+        while let Some(i) = comparisons.next_if(|&i| kept[i].group < end) {
+            let (group, (residual, tie_residual)) = (kept[i].group - start, residuals[i]);
+            contributions[[group, kept[i].x]] += residual;
+            contributions[[group, kept[i].y]] -= residual;
+            tie_contributions[group] += tie_residual;
+        }
+
+        if let Some(slope) = slope {
+            for (mut row, &tie) in contributions.rows_mut().into_iter().zip(&tie_contributions) {
+                row.scaled_add(-tie, slope);
+            }
+
+            product += &contributions.t().dot(&contributions);
+        } else {
+            add_sparse_product(&mut product, &contributions.view());
         }
     }
 
@@ -154,10 +196,9 @@ pub fn covariance(
     let scale = if scale > 0.0 { scale } else { 1.0 };
 
     let mut information = Array2::<f64>::zeros((n, n));
-    let mut contributions = Array2::<f64>::zeros((n_clusters, n));
+    let mut residuals = Vec::with_capacity(kept.len());
     let mut cross = Array1::<f64>::zeros(n);
     let mut tie_information = 0.0;
-    let mut tie_contributions = Array1::<f64>::zeros(n_clusters);
 
     for &Comparison {
         x,
@@ -165,7 +206,7 @@ pub fn covariance(
         win,
         loss,
         tie,
-        group,
+        ..
     } in &kept
     {
         let (win, loss, tie) = (win / scale, loss / scale, tie / scale);
@@ -193,25 +234,19 @@ pub fn covariance(
         information[[x, y]] -= curvature;
         information[[y, x]] -= curvature;
 
-        contributions[[group, x]] += residual;
-        contributions[[group, y]] -= residual;
+        residuals.push((residual, tie - total * tie_share));
 
         cross[x] += tie_curvature * (0.5 - win_share);
         cross[y] -= tie_curvature * (0.5 - win_share);
         tie_information += tie_curvature;
-        tie_contributions[group] += tie - total * tie_share;
     }
 
-    if tie_information > 0.0 {
-        // Boyd and Vandenberghe (2004), Appendix A.5.5: the Schur complement eliminates log v.
-        let slope = &cross / tie_information;
+    // Boyd and Vandenberghe (2004), Appendix A.5.5: the Schur complement eliminates log v.
+    let slope = (tie_information > 0.0).then(|| &cross / tie_information);
 
+    if let Some(slope) = &slope {
         for (i, mut row) in information.rows_mut().into_iter().enumerate() {
-            row.scaled_add(-cross[i], &slope);
-        }
-
-        for (group, mut row) in contributions.rows_mut().into_iter().enumerate() {
-            row.scaled_add(-tie_contributions[group], &slope);
+            row.scaled_add(-cross[i], slope);
         }
     }
 
@@ -229,11 +264,7 @@ pub fn covariance(
     };
 
     let correction = n_clusters as f64 / n_clusters.saturating_sub(1).max(1) as f64;
-    let meat = if tie_information > 0.0 {
-        (contributions.t().to_owned() * correction).dot(&contributions)
-    } else {
-        sparse_product(&contributions.view()) * correction
-    };
+    let meat = outer_products(&kept, &residuals, n_clusters, slope.as_ref(), n) * correction;
     let centre = Array2::<f64>::eye(n) - 1.0 / n.max(1) as f64;
     let cov = centre.dot(&bread).dot(&meat).dot(&bread).dot(&centre);
     let cov = (&cov + &cov.t()) / 2.0;
@@ -249,9 +280,9 @@ pub fn covariance(
 #[cfg(test)]
 mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
-    use ndarray::{Array1, array};
+    use ndarray::{Array1, ArrayView1, array};
 
-    use super::{Covariance, covariance};
+    use super::{CLUSTERS_AT_ONCE, Covariance, covariance};
     use crate::Winner;
     use crate::error::Error;
     use crate::method::{Comparisons, Method};
@@ -316,6 +347,50 @@ mod tests {
 
         for (actual, expected) in without_ties.cov.iter().zip(&expected.cov) {
             assert_abs_diff_eq!(actual, expected, epsilon = 1e-9);
+        }
+    }
+
+    #[test]
+    fn test_covariance_of_many_clusters() {
+        use Winner::{Draw, X, Y};
+
+        let once = [X, X, Y, Y, Draw, Y, X];
+        let copies = 2 * CLUSTERS_AT_ONCE / once.len() + 1;
+        let (xs, ys) = ([0, 1, 2, 0, 1, 2, 0], [1, 2, 0, 2, 0, 1, 1]);
+
+        for (method, tie_weight) in [(BRADLEY_TERRY, 0.5), (NEWMAN, 1.0)] {
+            let [single, many] = [1, copies].map(|times| {
+                let comparisons = Comparisons {
+                    xs: ArrayView1::from(&xs),
+                    ys: ArrayView1::from(&ys),
+                    winners: ArrayView1::from(&once),
+                    total: 3,
+                    win_weight: 1.0,
+                    tie_weight,
+                };
+                let repeated = |values: &[usize]| values.repeat(times);
+                let (xs, ys, winners) = (repeated(&xs), repeated(&ys), once.repeat(times));
+                let groups: Vec<usize> = (0..xs.len()).rev().collect();
+                covariance(
+                    &method,
+                    &Comparisons {
+                        xs: ArrayView1::from(&xs),
+                        ys: ArrayView1::from(&ys),
+                        winners: ArrayView1::from(&winners),
+                        ..comparisons
+                    },
+                    &Array1::ones(xs.len()).view(),
+                    &ArrayView1::from(&groups),
+                )
+                .unwrap()
+            });
+
+            let shrunk = |n: usize| (n - 1) as f64;
+            let expected = single.cov * shrunk(single.n_clusters) / shrunk(many.n_clusters);
+
+            for (actual, expected) in many.cov.iter().zip(&expected) {
+                assert_relative_eq!(actual, expected, max_relative = 1e-6);
+            }
         }
     }
 
