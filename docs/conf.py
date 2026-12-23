@@ -63,12 +63,16 @@ autodoc_typehints = "description"
 
 napoleon_custom_sections = [("Quote", "note")]
 
+RETRIES = (None, None, None)
+"""Three attempts to load an inventory: Sphinx tries the locations in order, and `None` is the default one."""
+
 intersphinx_mapping = {
-    "python": ("https://docs.python.org/3", None),
-    "numpy": ("https://numpy.org/doc/stable", None),
-    "pandas": ("https://pandas.pydata.org/docs", None),
-    "scipy": ("https://docs.scipy.org/doc/scipy", None),
+    "python": ("https://docs.python.org/3", RETRIES),
+    "numpy": ("https://numpy.org/doc/stable", RETRIES),
+    "pandas": ("https://pandas.pydata.org/docs", RETRIES),
+    "scipy": ("https://docs.scipy.org/doc/scipy", RETRIES),
 }
+intersphinx_timeout = 30
 
 myst_enable_extensions = ["colon_fence"]
 
