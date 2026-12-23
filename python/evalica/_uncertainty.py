@@ -1,0 +1,532 @@
+"""The bootstrap and the covariance of the ranking methods."""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import warnings
+from collections.abc import Callable, Collection, Hashable, Iterable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+import numpy as np
+import numpy.typing as npt
+import pandas as pd
+from scipy.special import ndtr, ndtri
+
+from ._errors import ConvergenceWarning, ScoresUndefinedError
+from ._inputs import T, Winner, _clusters, _prepare, check_positive, warn_if_few_clusters
+from ._pairwise import covariance as covariance_naive
+from ._rankings import (
+    BradleyTerryResult,
+    EigenResult,
+    NewmanResult,
+    PageRankResult,
+    RankingMethod,
+    Result,
+    average_win_rate,
+    bradley_terry,
+    counting,
+    eigen,
+    elo,
+    newman,
+    pagerank,
+)
+from ._resampling import _leave_one_out, _resamples
+from ._solver import SOLVER, SolverName, _brzo, _check_solver
+
+
+@dataclass(frozen=True)
+class BootstrapResult:
+    """
+    The result of a bootstrap operation.
+
+    Attributes:
+        result: The original point estimates (from the full dataset).
+        low: Lower bounds of the confidence interval.
+        high: Upper bounds of the confidence interval.
+        stderr: Standard errors of the scores.
+        missing: The share of resamples in which each element has no score.
+        distribution: The bootstrap draws (resamples x elements); a missing draw is NaN.
+        index: The index of elements.
+        n_resamples: The number of resamples.
+        confidence_level: The confidence level.
+
+    """
+
+    result: Result
+    low: pd.Series[float]
+    high: pd.Series[float]
+    stderr: pd.Series[float]
+    missing: pd.Series[float]
+    distribution: pd.DataFrame = field(repr=False)
+    index: pd.Index
+    n_resamples: int
+    confidence_level: float
+
+
+def bootstrap(
+    method: RankingMethod[T],
+    xs: Collection[T],
+    ys: Collection[T],
+    winners: Collection[Winner],
+    *,
+    index: pd.Index | Collection[Hashable] | None = None,
+    weights: Collection[float] | None = None,
+    win_weight: float | None = None,
+    tie_weight: float | None = None,
+    solver: SolverName = SOLVER,
+    clusters: Collection[Hashable] | None = None,
+    n_resamples: int = 1000,
+    confidence_level: float = 0.95,
+    bootstrap_method: Literal["percentile", "basic", "BCa"] = "percentile",
+    random_state: int | np.random.Generator | None = None,
+    **kwargs: object,
+) -> BootstrapResult:
+    """
+    Compute bootstrap confidence intervals for the given pairwise comparison.
+
+    Every resample draws the comparisons, or whole clusters of them, with replacement and refits
+    the method with the drawn counts as weights. When an element has no comparisons in a resample,
+    or the scores of a resample do not exist (ScoresUndefinedError), its draw is missing: it is NaN in
+    the distribution, counted in missing, and left out of the intervals; a warning counts the resamples
+    without any scores. BCa raises ValueError for an element whose correction is undefined.
+    Scores defined up to a scale (Bradley-Terry, Newman, eigen, PageRank) of such a resample are rescaled
+    to match the full fit on the rest. With the pyo3 solver, Rust refits Evalica's own methods, also when
+    wrapped in functools.partial.
+
+    Args:
+        method: The ranking method to use.
+        xs: The left-hand side elements.
+        ys: The right-hand side elements.
+        winners: The winner elements.
+        index: The index.
+        weights: The example weights.
+        win_weight: The win weight; None keeps the default of the method.
+        tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
+        solver: The solver.
+        clusters: The cluster of every comparison, such as its prompt or user; clusters are resampled whole.
+            Fewer than 30 clusters raise a warning.
+        n_resamples: The number of resamples.
+        confidence_level: The confidence level.
+        bootstrap_method: The interval: percentile, basic, or BCa (only without clusters).
+        random_state: The random state.
+        **kwargs: The additional arguments for the ranking method.
+
+    Returns:
+        The bootstrap result.
+
+    """
+    _check_solver(solver)
+    xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
+    groups = _clusters(clusters, len(xs))
+    n_groups = int(np.max(groups, initial=-1)) + 1
+    _check_bootstrap(n_groups, n_resamples, confidence_level, bootstrap_method, clustered=clusters is not None)
+
+    options: dict[str, Any] = {
+        **{
+            name: value for name, value in (("win_weight", win_weight), ("tie_weight", tie_weight)) if value is not None
+        },
+        **kwargs,
+    }
+
+    def fit(counts: npt.NDArray[np.int64]) -> Result:
+        return method(
+            xs=xs,
+            ys=ys,
+            winners=winners,
+            weights=weights_array * counts[groups],
+            index=index,
+            solver=solver,
+            **options,
+        )
+
+    result = fit(np.ones(n_groups, dtype=np.int64))
+    labels = result.scores.index
+    point = result.scores.to_numpy(dtype=np.float64)
+    norm = _SCALE_NORMS.get(type(result))
+
+    def draw(counts: npt.NDArray[np.int64]) -> npt.NDArray[np.floating[Any]]:
+        try:
+            scores: npt.NDArray[np.floating[Any]] = fit(counts).scores.reindex(labels).to_numpy(dtype=np.float64)
+        except ScoresUndefinedError:
+            return np.full(len(labels), np.nan)
+
+        shared = ~np.isnan(scores)
+
+        if norm is not None and shared.any() and not shared.all():
+            scores = scores * (norm(point[shared]) / norm(scores[shared]))
+
+        return scores
+
+    native = _native(method, options) if solver == "pyo3" else None
+
+    def draws_of(chunks: Iterable[npt.NDArray[np.int64]]) -> npt.NDArray[np.float64]:
+        if native is None:
+            rows = [draw(counts) for chunk in chunks for counts in chunk]
+            return np.array(rows, dtype=np.float64).reshape(len(rows), len(labels))
+
+        comparisons = (xs_indexed, ys_indexed, winners_array, weights_array)
+        return _native_draws(*native, comparisons, len(index), groups, chunks)[:, index.get_indexer(labels)]
+
+    rng = np.random.default_rng(random_state)
+    draws = draws_of(_resamples(rng, n_groups, n_resamples))
+    undefined = int(np.isnan(draws).all(axis=1).sum()) if len(labels) else 0
+
+    warn_if_few_clusters(groups, clustered=clusters is not None)
+
+    if undefined:
+        warnings.warn(
+            f"{undefined} of {n_resamples} resamples have no scores and are left out, which can narrow the intervals",
+            UserWarning,
+            stacklevel=2,
+        )
+
+    jackknife = draws_of(_leave_one_out(n_groups)) if bootstrap_method == "BCa" else np.empty((n_groups, len(labels)))
+
+    intervals = [
+        _interval(label, draws[:, j], point[j], jackknife[:, j], bootstrap_method, confidence_level)
+        for j, label in enumerate(labels)
+    ]
+    low, high, stderr = np.array(intervals, dtype=np.float64).reshape(len(labels), 3).T
+
+    return BootstrapResult(
+        result=result,
+        low=_float_series(low, labels, "low"),
+        high=_float_series(high, labels, "high"),
+        stderr=_float_series(stderr, labels, "stderr"),
+        missing=_float_series(np.isnan(draws).mean(axis=0), labels, "missing"),
+        distribution=pd.DataFrame(draws, columns=labels),
+        index=index,
+        n_resamples=n_resamples,
+        confidence_level=confidence_level,
+    )
+
+
+@dataclass(frozen=True)
+class CovarianceResult:
+    """
+    The log-scores of a pairwise method with their covariance, for `rank_intervals`.
+
+    Attributes:
+        result: The result of the method, with the scores themselves.
+        scores: The logarithms of the scores, which sum to zero, best first.
+        cov: The covariance of the log-scores, with the rows and columns in the order of the scores.
+
+    """
+
+    result: BradleyTerryResult | NewmanResult
+    scores: pd.Series[float]
+    cov: pd.DataFrame
+
+
+def covariance(
+    method: Callable[..., BradleyTerryResult | NewmanResult],
+    xs: Collection[T],
+    ys: Collection[T],
+    winners: Collection[Winner],
+    *,
+    index: pd.Index | Collection[Hashable] | None = None,
+    weights: Collection[float] | None = None,
+    win_weight: float | None = None,
+    tie_weight: float | None = None,
+    clusters: Collection[Hashable] | None = None,
+    solver: SolverName = SOLVER,
+    **kwargs: object,
+) -> CovarianceResult:
+    """
+    Estimate how uncertain the Bradley-Terry or Newman scores are, also when the comparisons come in clusters.
+
+    Fit the method and return the logarithms of its scores with their sandwich covariance H⁻¹JH⁻¹, where J sums
+    the score contributions within each cluster. For Newman, the model of Davidson (1970), the covariance includes
+    the uncertainty of the tie parameter; without ties, it is the one of Bradley-Terry. The log-scores sum to zero;
+    with the `smoothing` of Bradley-Terry, H includes the curvature of the penalty, as in arena-rank.
+    Pass the result to `rank_intervals`:
+
+        >>> rank_intervals(covariance(bradley_terry, xs, ys, winners, clusters=prompts))
+
+    The covariance does not change when all weights are multiplied by the same number,
+    so weights say how much each comparison counts relative to the others.
+    The other methods have no closed form here: use `bootstrap`.
+
+    Quote:
+        Davidson, R.R.: On Extending the Bradley-Terry Model to Accommodate Ties in Paired Comparison Experiments.
+        Journal of the American Statistical Association. 65, 317–328 (1970).
+        <https://doi.org/10.1080/01621459.1970.10481082>.
+
+    Args:
+        method: The ranking method: bradley_terry or newman, also wrapped in functools.partial.
+        xs: The left-hand side elements.
+        ys: The right-hand side elements.
+        winners: The winner elements.
+        index: The index.
+        weights: The example weights.
+        win_weight: The win weight; None keeps the default of the method.
+        tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
+        clusters: The cluster of every comparison, such as its prompt or its user; without it,
+            every comparison is its own cluster. Fewer than 30 clusters raise a warning.
+        solver: The solver.
+        **kwargs: The additional arguments for the ranking method, such as smoothing.
+
+    Returns:
+        The log-scores with their covariance, and the result of the method.
+
+    """
+    _check_solver(solver)
+
+    options: dict[str, Any] = {
+        **{
+            name: value for name, value in (("win_weight", win_weight), ("tie_weight", tie_weight)) if value is not None
+        },
+        **kwargs,
+    }
+    name, arguments = _native(method, options) or (getattr(method, "__name__", type(method).__name__), {})
+
+    if name not in {bradley_terry.__name__, newman.__name__}:
+        msg = f"covariance needs bradley_terry or newman, not {name}; use bootstrap"
+        raise ValueError(msg)
+
+    groups = _clusters(clusters, len(xs))
+    result = method(xs=xs, ys=ys, winners=winners, weights=weights, index=index, solver=solver, **options)
+
+    xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
+    labels = index.difference(result.absent, sort=False)
+    ties = winners_array == Winner.Draw
+    points = weights_array * np.where(ties, arguments["tie_weight"], arguments["win_weight"])
+    keep = (xs_indexed != ys_indexed) & (points > 0)
+    warn_if_few_clusters(groups[keep], clustered=clusters is not None)
+
+    cov: npt.NDArray[np.float64]
+
+    if solver == "pyo3":
+        cov = _brzo.covariance(
+            name,
+            xs_indexed,
+            ys_indexed,
+            winners_array,
+            weights_array,
+            total=len(index),
+            groups=groups.astype(np.uintp),
+            **arguments,
+        )
+    else:
+        position = labels.get_indexer(index)
+        scores: npt.NDArray[np.float64] = np.asarray(result.scores.reindex(labels), dtype=np.float64)
+        wins, losses = points * (winners_array == Winner.X), points * (winners_array == Winner.Y)
+
+        if name == bradley_terry.__name__:
+            wins, losses = wins + points * ties, losses + points * ties
+
+        cov = covariance_naive(
+            xs=position[xs_indexed[keep]],
+            ys=position[ys_indexed[keep]],
+            wins=wins[keep],
+            losses=losses[keep],
+            ties=points[keep] * ties[keep] if name == newman.__name__ else np.zeros(keep.sum()),
+            groups=groups[keep],
+            scores=scores,
+            v=result.v if isinstance(result, NewmanResult) else 0.0,
+            smoothing=arguments.get("smoothing", 0.0),
+        )
+
+    order = labels.get_indexer(result.scores.index)
+
+    return CovarianceResult(
+        result=result,
+        scores=result.scores.transform(np.log),
+        cov=pd.DataFrame(cov[np.ix_(order, order)], index=result.scores.index, columns=result.scores.index),
+    )
+
+
+def _geometric_mean(scores: npt.NDArray[np.floating[Any]]) -> float:
+    return float(np.exp(np.mean(np.log(scores))))
+
+
+_SCALE_NORMS: dict[type, Callable[[npt.NDArray[np.floating[Any]]], float]] = {
+    BradleyTerryResult: _geometric_mean,
+    NewmanResult: _geometric_mean,
+    EigenResult: lambda scores: float(np.linalg.norm(scores)),
+    PageRankResult: lambda scores: float(np.sum(scores)),
+}
+
+
+_NATIVE: dict[Callable[..., Any], str] = {
+    counting: "counting",
+    average_win_rate: "average_win_rate",
+    bradley_terry: "bradley_terry",
+    newman: "newman",
+    eigen: "eigen",
+    pagerank: "pagerank",
+    elo: "elo",
+}
+
+
+_NATIVE_OPTIONS = frozenset(
+    {
+        "win_weight",
+        "tie_weight",
+        "tolerance",
+        "limit",
+        "smoothing",
+        "v_init",
+        "damping",
+        "initial",
+        "base",
+        "scale",
+        "k",
+    },
+)
+
+
+def _native(method: Callable[..., Any], kwargs: dict[str, object]) -> tuple[str, dict[str, Any]] | None:
+    """Return the name and options of a method that Rust implements, also through functools.partial, or None."""
+    unwrapped, bound = (
+        (method.func, method.keywords) if isinstance(method, functools.partial) and not method.args else (method, {})
+    )
+    name = _NATIVE.get(unwrapped)
+
+    if name is None:
+        return None
+
+    options = inspect.signature(unwrapped).bind_partial(**{**bound, **kwargs})
+    options.apply_defaults()
+    return name, {key: value for key, value in options.arguments.items() if key in _NATIVE_OPTIONS}
+
+
+def _native_draws(
+    name: str,
+    arguments: dict[str, Any],
+    comparisons: tuple[npt.NDArray[Any], ...],
+    total: int,
+    groups: npt.NDArray[np.int64],
+    chunks: Iterable[npt.NDArray[np.int64]],
+) -> npt.NDArray[np.float64]:
+    """Refit a method that Rust implements on every resample."""
+    xs, ys, winners, weights = comparisons
+    draws: list[npt.NDArray[np.float64]] = []
+    limits: set[int] = set()
+
+    for counts in chunks:
+        chunk, unconverged = _brzo.bootstrap(
+            name,
+            xs,
+            ys,
+            winners,
+            weights,
+            total=total,
+            groups=groups.astype(np.uintp),
+            counts=counts.astype(np.float64),
+            **arguments,
+        )
+        draws.append(chunk)
+
+        if unconverged is not None:
+            limits.add(unconverged)
+
+    for limit in limits:
+        warnings.warn(ConvergenceWarning(name, limit), stacklevel=4)
+
+    return np.concatenate(draws)
+
+
+def _check_bootstrap(
+    n_groups: int,
+    n_resamples: int,
+    confidence_level: float,
+    bootstrap_method: str,
+    *,
+    clustered: bool,
+) -> None:
+    """Reject the bootstrap settings that cannot give an interval."""
+    if n_groups < 2:  # noqa: PLR2004
+        msg = "bootstrap needs at least two comparisons, or two clusters"
+        raise ValueError(msg)
+
+    check_positive("n_resamples", n_resamples)
+
+    if not 0 < confidence_level < 1:
+        msg = "confidence_level must be between 0 and 1"
+        raise ValueError(msg)
+
+    if bootstrap_method not in {"percentile", "basic", "BCa"}:
+        msg = f"bootstrap_method must be percentile, basic, or BCa, not {bootstrap_method!r}"
+        raise ValueError(msg)
+
+    if bootstrap_method == "BCa" and clustered:
+        msg = "BCa is not available with clusters; use percentile or basic"
+        raise ValueError(msg)
+
+
+def _interval(
+    label: Hashable,
+    draws: npt.NDArray[np.float64],
+    point: float,
+    jackknife: npt.NDArray[np.float64],
+    bootstrap_method: str,
+    confidence_level: float,
+) -> tuple[float, float, float]:
+    """Compute the interval and the standard error of one element from its draws without the missing ones."""
+    draws = draws[~np.isnan(draws)]
+
+    if len(draws) == 0:
+        msg = f"no resample has a score for {label!r}; increase n_resamples or use smoothing"
+        raise ScoresUndefinedError(msg)
+
+    stderr = float(draws.std(ddof=1)) if len(draws) > 1 else 0.0
+    tail = (1 - confidence_level) / 2
+    levels = np.array([tail, 1 - tail])
+
+    if bootstrap_method == "BCa":
+        levels = _bca_levels(label, draws, point, jackknife, levels)
+
+    low, high = np.quantile(draws, levels)
+
+    if bootstrap_method == "basic":
+        low, high = 2 * point - high, 2 * point - low
+
+    return float(low), float(high), stderr
+
+
+def _bca_levels(
+    label: Hashable,
+    draws: npt.NDArray[np.float64],
+    point: float,
+    jackknife: npt.NDArray[np.float64],
+    levels: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """Adjust the percentile levels for bias and acceleration (Efron, 1987), as in scipy.stats.bootstrap."""
+    below = (np.sum(draws < point) + np.sum(draws <= point)) / (2 * len(draws))
+
+    if not 0 < below < 1:
+        msg = f"BCa is undefined for {label!r}: every resample lies on one side of the estimate; use percentile"
+        raise ValueError(msg)
+
+    if np.isnan(jackknife).any():
+        msg = f"BCa is undefined for {label!r}: a leave-one-out fit has no score for it; use percentile"
+        raise ValueError(msg)
+
+    deviations = jackknife.mean() - jackknife
+    spread = float(np.sum(deviations**2))
+
+    if spread == 0:
+        msg = f"BCa is undefined for {label!r}: every leave-one-out fit gives the same score; use percentile"
+        raise ValueError(msg)
+
+    acceleration = float(np.sum(deviations**3)) / (6 * spread**1.5)
+    bias = ndtri(below)
+    z = bias + ndtri(levels)
+    denominator = 1 - acceleration * z
+
+    if not (denominator > 0).all():
+        msg = (
+            f"BCa is undefined for {label!r}: the acceleration {acceleration:.3g} is too large "
+            "for this confidence level; use percentile"
+        )
+        raise ValueError(msg)
+
+    return np.asarray(ndtr(bias + z / denominator), dtype=np.float64)
+
+
+def _float_series(values: npt.ArrayLike, index: pd.Index, name: str) -> pd.Series[float]:
+    """Wrap a float array into a named series."""
+    return pd.Series(np.asarray(values, dtype=np.float64), index=index, name=name)

@@ -4,11 +4,21 @@
 .. autoclass:: evalica.Winner
    :members:
 
-.. autodata:: evalica.WINNERS
+.. py:data:: evalica.WINNERS
+   :type: list[Winner]
 
-.. autodata:: evalica.PYO3_AVAILABLE
+   Known values of Winner.
 
-.. autodata:: evalica.SOLVER
+.. py:data:: evalica.PYO3_AVAILABLE
+   :type: bool
+
+   The Rust extension is available and can be used for performance-critical operations.
+   Please set the environment variable EVALICA_NIJE_BRZO to disable it.
+
+.. py:data:: evalica.SOLVER
+   :type: SolverName
+
+   The default solver.
 
 .. autodata:: evalica.SolverName
 

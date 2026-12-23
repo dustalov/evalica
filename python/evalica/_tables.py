@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Any, TypedDict
 import numpy as np
 import pandas as pd
 
-from . import WeightError, Winner
+from ._errors import WeightError
+from ._inputs import Winner
 
 if TYPE_CHECKING:
     from collections.abc import Hashable, Mapping

@@ -683,7 +683,7 @@ def test_corrected_needs_the_same_clusters() -> None:
 
 
 def test_rank_intervals_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(evalica, "PYO3_AVAILABLE", False)
+    monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
 
     with pytest.raises(evalica.SolverError):
         evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0], solver="pyo3")
@@ -778,7 +778,7 @@ def test_next_pairs_meet_a_lone_element(solver: SolverName) -> None:
 
 def test_next_pairs_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
     board = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0])
-    monkeypatch.setattr(evalica, "PYO3_AVAILABLE", False)
+    monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
 
     with pytest.raises(evalica.SolverError):
         evalica.next_pairs(board, top=1, solver="pyo3")

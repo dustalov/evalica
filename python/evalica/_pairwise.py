@@ -8,7 +8,8 @@ import numpy as np
 import numpy.typing as npt
 from scipy.special import expit
 
-from . import LengthMismatchError, ScoreRangeError, WeightError, Winner
+from ._errors import LengthMismatchError, ScoreRangeError, WeightError
+from ._inputs import Winner
 
 SCORES_OUT_OF_RANGE = "the scores do not fit in floating-point numbers; use bradley_terry with smoothing > 0"
 """The message of the error raised when the scores overflow or vanish."""

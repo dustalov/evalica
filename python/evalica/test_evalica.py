@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import ast
-import os
+import importlib.util
 import pickle
 import subprocess
 import sys
-import unittest.mock
-import warnings
-from functools import partial
 from itertools import zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -22,20 +19,27 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
-def test_rust_extension_warning() -> None:
-    with unittest.mock.patch.dict(sys.modules, {"evalica._brzo": None}):
-        sys.modules.pop("evalica", None)
+@pytest.mark.parametrize("disabled", [False, True])
+def test_rust_extension_warning(monkeypatch: pytest.MonkeyPatch, *, disabled: bool) -> None:
+    if disabled:
+        monkeypatch.setenv("EVALICA_NIJE_BRZO", "1")
+    else:
+        monkeypatch.delenv("EVALICA_NIJE_BRZO", raising=False)
+        monkeypatch.delattr(evalica, "_brzo", raising=False)
+        monkeypatch.setitem(sys.modules, "evalica._brzo", None)
 
-        with pytest.warns() as record:
-            import evalica  # noqa: PLC0415
+    spec = importlib.util.spec_from_file_location(
+        "evalica._solver_without_brzo", Path(evalica.__file__).with_name("_solver.py")
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    solver = importlib.util.module_from_spec(spec)
 
-        assert any(isinstance(w.message, evalica.RustExtensionWarning) for w in record)
+    with pytest.warns(evalica.RustExtensionWarning):
+        spec.loader.exec_module(solver)
 
-        assert not evalica.PYO3_AVAILABLE
-        assert evalica.SOLVER == "naive"
-
-        with pytest.raises(evalica.SolverError):
-            evalica.counting([], [], [], solver="pyo3")
+    assert not solver.PYO3_AVAILABLE
+    assert solver.SOLVER == "naive"
 
 
 def test_import_is_light() -> None:
@@ -54,32 +58,23 @@ def test_version() -> None:
     "algorithm",
     ["counting", "average_win_rate", "bradley_terry", "newman", "elo", "eigen", "pagerank"],
 )
-def test_solver_errors_all_functions(algorithm: str) -> None:
-    with unittest.mock.patch.dict(sys.modules, {"evalica._brzo": None}):
-        sys.modules.pop("evalica", None)
+def test_solver_errors_all_functions(monkeypatch: pytest.MonkeyPatch, algorithm: str) -> None:
+    monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=RuntimeWarning)
-            import evalica  # noqa: PLC0415
-
-        assert not evalica.PYO3_AVAILABLE
-
-        func = partial(
-            getattr(evalica, algorithm),
+    with pytest.raises(evalica.SolverError, match="The 'pyo3' solver is not available; use 'naive'"):
+        getattr(evalica, algorithm)(
             ["a", "b", "c"],
             ["b", "c", "a"],
             [evalica.Winner.X, evalica.Winner.Y, evalica.Winner.Draw],
             solver="pyo3",
         )
 
-        with pytest.raises(evalica.SolverError):
-            func()
-
 
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
 def test_brzo_has_version() -> None:
-    assert hasattr(evalica._brzo, "__version__")  # noqa: SLF001
-    assert isinstance(evalica._brzo.__version__, str)  # noqa: SLF001
+    from evalica import _brzo  # noqa: PLC0415
+
+    assert isinstance(_brzo.__version__, str)
 
 
 def _undocumented(body: list[ast.stmt], attributes: str, prefix: str) -> Iterator[str]:
@@ -140,28 +135,6 @@ def test_winner_pickle() -> None:
         assert w == loaded
 
 
-def test_envvar_disable_pyo3() -> None:
-    original_evalica = sys.modules.get("evalica")
-    original_brzo = sys.modules.get("evalica._brzo")
-
-    try:
-        with unittest.mock.patch.dict(os.environ, {"EVALICA_NIJE_BRZO": "1"}):
-            sys.modules.pop("evalica", None)
-            sys.modules.pop("evalica._brzo", None)
-
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", category=RuntimeWarning)
-                import evalica  # noqa: PLC0415
-
-            assert not evalica.PYO3_AVAILABLE
-            assert evalica.SOLVER == "naive"
-    finally:
-        if original_evalica is not None:
-            sys.modules["evalica"] = original_evalica
-        if original_brzo is not None:
-            sys.modules["evalica._brzo"] = original_brzo
-
-
 def test_has_blas_deprecated() -> None:
     with pytest.warns(DeprecationWarning, match="HAS_BLAS"):
         assert evalica.HAS_BLAS is False
@@ -175,7 +148,7 @@ def test_missing_attribute() -> None:
 
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
 def test_matrices_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(evalica, "PYO3_AVAILABLE", False)
+    monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
     xs_indexed, ys_indexed, index = [0], [1], pd.Index(["a", "b"])
     with pytest.raises(evalica.SolverError):
         evalica.matrices(xs_indexed, ys_indexed, [evalica.Winner.X], index, solver="pyo3")
@@ -183,25 +156,12 @@ def test_matrices_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
 def test_pairwise_scores_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(evalica, "PYO3_AVAILABLE", False)
+    monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
     with pytest.raises(evalica.SolverError):
         evalica.pairwise_scores(np.array([1.0, 2.0, 3.0]), solver="pyo3")
 
 
 def test_covariance_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(evalica, "PYO3_AVAILABLE", False)
+    monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
     with pytest.raises(evalica.SolverError):
         evalica.covariance(evalica.bradley_terry, ["a", "b"], ["b", "a"], [evalica.Winner.X] * 2, solver="pyo3")
-
-
-def test_version_without_brzo() -> None:
-    with unittest.mock.patch.dict(sys.modules, {"evalica._brzo": None}):
-        sys.modules.pop("evalica", None)
-
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", category=RuntimeWarning)
-            import evalica  # noqa: PLC0415
-
-        assert not evalica.PYO3_AVAILABLE
-        assert isinstance(evalica.__version__, str)
-        assert len(evalica.__version__) > 0

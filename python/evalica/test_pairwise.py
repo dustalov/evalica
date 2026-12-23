@@ -23,6 +23,7 @@ from pandas._testing import assert_series_equal
 import evalica
 from conftest import Comparison, comparisons, convergence_warnings
 from evalica import SolverName
+from evalica._uncertainty import _bca_levels
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -925,7 +926,7 @@ def test_bootstrap_bca_undefined() -> None:
         evalica.bootstrap(evalica.bradley_terry, xs, ys, winners, n_resamples=200, bootstrap_method="BCa")
 
     with pytest.raises(ValueError, match="every resample lies on one side"):
-        evalica._bca_levels(  # noqa: SLF001
+        _bca_levels(
             "a",
             np.ones(10, dtype=np.float64),
             2.0,
@@ -934,7 +935,7 @@ def test_bootstrap_bca_undefined() -> None:
         )
 
     with pytest.raises(ValueError, match="every leave-one-out fit gives the same score"):
-        evalica._bca_levels(  # noqa: SLF001
+        _bca_levels(
             "a",
             np.arange(10, dtype=np.float64),
             5.0,
@@ -945,7 +946,7 @@ def test_bootstrap_bca_undefined() -> None:
     draws, jackknife = np.r_[1.0, np.full(1999, 3.0)], np.r_[np.zeros(49), 10.0]
 
     with pytest.raises(ValueError, match=r"acceleration -0\.162 is too large"):
-        evalica._bca_levels("a", draws, 2.0, jackknife, np.array([5e-6, 1 - 5e-6]))  # noqa: SLF001
+        _bca_levels("a", draws, 2.0, jackknife, np.array([5e-6, 1 - 5e-6]))
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -969,7 +970,7 @@ def test_bootstrap_chunks_change_nothing(
     )
     whole = run()
 
-    with unittest.mock.patch("evalica.RESAMPLED", 1):
+    with unittest.mock.patch("evalica._resampling.RESAMPLED", 1):
         chunked = run()
 
     pd.testing.assert_frame_equal(chunked.distribution, whole.distribution)

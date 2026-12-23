@@ -31,7 +31,11 @@ $ make test RUN=
 
 | Path | What it holds |
 |---|---|
-| `python/evalica/` | The Python package: the public API in `__init__.py`, the pure-Python reference of the methods in `_*.py`, and the tests in `test_*.py` |
+| `python/evalica/` | The Python package; `__init__.py` lists the public names |
+| `python/evalica/_rankings.py`, `_uncertainty.py`, `_agreement.py`, `_leaderboard.py`, `_judge.py`, `_tables.py` | The public functions, by the question they answer |
+| `python/evalica/_pairwise.py`, `_alpha.py` | The pure-Python reference of the methods |
+| `python/evalica/_errors.py`, `_inputs.py`, `_solver.py` | The errors, the checks of the input, and the choice between the reference and the Rust core |
+| `python/evalica/test_*.py` | The tests; `test_contracts.py` compares the implementations |
 | `src/` | The Rust core, one file per family of methods; `python.rs` binds it to Python and `wasm.rs` to JavaScript |
 | `docs/` | The documentation on [Read the Docs](https://evalica.readthedocs.io/): reference pages in Markdown, the tutorial and the case studies as notebooks |
 | `data/` | Small datasets for the tests and the command line, with the expected outputs in `*-golden.csv` |
@@ -65,7 +69,7 @@ The `docs` target runs the case studies, which download their data, and needs [p
 
 Every method is written twice: a pure-Python reference that is easy to check against its source, and the Rust core, which Python and JavaScript both call. Follow `newman` as an example:
 
-1. `newman` in `python/evalica/__init__.py` is the public function. It checks the options and the input, and calls one of the two implementations by `solver`.
+1. `newman` in `python/evalica/_rankings.py` is the public function. It checks the options and the input, and calls one of the two implementations by `solver`.
 2. `newman` in `python/evalica/_pairwise.py` is the reference.
 3. `newman` in `src/bradley_terry.rs` is the core. `src/python.rs` exposes it to Python, and `src/method.rs` puts it behind `Method`, which the bootstrap, the covariance and `src/wasm.rs` use.
 4. `python/evalica/test_contracts.py` runs every implementation on the same generated input and compares the results and the errors.
@@ -77,7 +81,7 @@ Every method is written twice: a pure-Python reference that is easy to check aga
 A change of a method touches all of these places:
 
 - A check of the input goes into the Python reference and the Rust core, into the `ERRORS` table of `python/evalica/test_contracts.py`, which runs it against every implementation, and into the `_checks` tests of `src/wasm.rs`.
-- A new error needs a variant in `src/error.rs`, a Python class in `python/evalica/__init__.py`, its mapping in `src/python.rs` and an entry in `docs/errors.md`.
+- A new error needs a variant in `src/error.rs`, a Python class in `python/evalica/_errors.py`, exported by `__init__.py`, its mapping in `src/python.rs` and an entry in `docs/errors.md`.
 - A new option on a method has the same default in Python, Rust and JavaScript (`src/wasm.rs`).
 - After changing a function exposed to Python, regenerate the type stubs with `uv run scripts/stubs.sh`.
 - The `data/*-golden.csv` files hold expected outputs. Change one only after checking it against its source, and name the source.

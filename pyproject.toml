@@ -162,8 +162,9 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"python/evalica/__init__.py" = [
+"python/evalica/_{rankings,uncertainty,agreement}.py" = [
     "RUF002",  # ambiguous-unicode-character-docstring
+    "TC",      # flake8-type-checking: typing.get_type_hints resolves the annotations of the public functions
 ]
 "python/evalica/_brzo.pyi" = [
     "ANN401",  # any-type: rust-numpy gives the arrays no type hints
