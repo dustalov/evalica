@@ -6,8 +6,7 @@ from typing import Literal
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from scipy.stats import false_discovery_control
-from scipy.stats import t as student
+from scipy.special import stdtr
 
 MIN_ITEMS = 30
 
@@ -122,7 +121,7 @@ def judge_check(
         raise ValueError(msg)
 
     table = pd.DataFrame(rows).set_index("annotator")
-    adjusted = false_discovery_control(table["p_value"].to_numpy(), method="by")
+    adjusted = _benjamini_yekutieli(table["p_value"].to_numpy())
     table["replaced"] = adjusted <= q
 
     winning_rate = float(table["replaced"].mean())
@@ -192,4 +191,17 @@ def _p_value(differences: npt.NDArray[np.float64], epsilon: float) -> float:
         return 0.0 if mean < epsilon else 1.0
 
     statistic = (mean - epsilon) / (spread / np.sqrt(len(differences)))
-    return float(student.cdf(statistic, len(differences) - 1))
+    return float(stdtr(len(differences) - 1, statistic))
+
+
+def _benjamini_yekutieli(p_values: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Adjust the p-values for the false discovery rate under any dependence, as scipy.stats does."""
+    order = np.argsort(p_values)
+    ranks = np.arange(1, len(p_values) + 1)
+
+    # Benjamini and Yekutieli (2001), Theorem 1.3: the step-up procedure at the rate q / (1 + 1/2 + ... + 1/m).
+    scaled = p_values[order] * len(p_values) / ranks * np.sum(1 / ranks)
+    adjusted = np.empty_like(scaled)
+    adjusted[order] = np.minimum(np.minimum.accumulate(scaled[::-1])[::-1], 1.0)
+
+    return adjusted

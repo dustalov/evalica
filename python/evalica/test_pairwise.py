@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import sys
+import unittest.mock
 import warnings
 from collections.abc import Collection
 from functools import partial
@@ -945,6 +946,35 @@ def test_bootstrap_bca_undefined() -> None:
 
     with pytest.raises(ValueError, match=r"acceleration -0\.162 is too large"):
         evalica._bca_levels("a", draws, 2.0, jackknife, np.array([5e-6, 1 - 5e-6]))  # noqa: SLF001
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("bootstrap_method", ["percentile", "BCa"])
+def test_bootstrap_chunks_change_nothing(
+    food: Comparison,
+    bootstrap_method: Literal["percentile", "BCa"],
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    run = partial(
+        evalica.bootstrap,
+        evalica.counting,
+        *food[:3],
+        n_resamples=50,
+        bootstrap_method=bootstrap_method,
+        random_state=0,
+        solver=solver,
+    )
+    whole = run()
+
+    with unittest.mock.patch("evalica.RESAMPLED", 1):
+        chunked = run()
+
+    pd.testing.assert_frame_equal(chunked.distribution, whole.distribution)
+    pd.testing.assert_series_equal(chunked.low, whole.low)
+    pd.testing.assert_series_equal(chunked.high, whole.high)
 
 
 def test_bootstrap_clusters() -> None:

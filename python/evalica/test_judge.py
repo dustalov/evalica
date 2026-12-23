@@ -3,9 +3,20 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
+from scipy.stats import false_discovery_control
 from scipy.stats import t as student
 
 import evalica
+from evalica._judge import _benjamini_yekutieli
+
+
+@given(p_values=st.lists(st.floats(0, 1), min_size=1, max_size=20))
+def test_benjamini_yekutieli_is_the_one_of_scipy(p_values: list[float]) -> None:
+    expected = false_discovery_control(p_values, method="by")
+
+    np.testing.assert_allclose(_benjamini_yekutieli(np.array(p_values)), expected, rtol=1e-12)
 
 
 def test_string_labels_and_skipped() -> None:

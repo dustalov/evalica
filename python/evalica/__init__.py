@@ -9,7 +9,7 @@ import numbers
 import os
 import sys
 import warnings
-from collections.abc import Callable, Collection, Hashable, Iterable, Sequence
+from collections.abc import Callable, Collection, Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import IntEnum
 from itertools import chain
@@ -342,7 +342,6 @@ from ._alpha import (  # noqa: E402
 )
 from ._judge import JudgeCheck, judge_check  # noqa: E402
 from ._leaderboard import (  # noqa: E402
-    CHUNK,
     FEW_CLUSTERS,
     Leaderboard,
     check_positive,
@@ -1667,7 +1666,7 @@ def bootstrap(
 
     """
     _check_solver(solver)
-    _, _, _, weights_array, index = _prepare(xs, ys, winners, weights, index)
+    xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
     groups = _clusters(clusters, len(xs))
     n_groups = int(np.max(groups, initial=-1)) + 1
     _check_bootstrap(n_groups, n_resamples, confidence_level, bootstrap_method, clustered=clusters is not None)
@@ -1679,7 +1678,7 @@ def bootstrap(
         **kwargs,
     }
 
-    def fit(counts: npt.NDArray[np.float64]) -> Result:
+    def fit(counts: npt.NDArray[np.int64]) -> Result:
         return method(
             xs=xs,
             ys=ys,
@@ -1690,12 +1689,12 @@ def bootstrap(
             **options,
         )
 
-    result = fit(np.ones(n_groups))
+    result = fit(np.ones(n_groups, dtype=np.int64))
     labels = result.scores.index
     point = result.scores.to_numpy(dtype=np.float64)
     norm = _SCALE_NORMS.get(type(result))
 
-    def draw(counts: npt.NDArray[np.float64]) -> npt.NDArray[np.floating[Any]]:
+    def draw(counts: npt.NDArray[np.int64]) -> npt.NDArray[np.floating[Any]]:
         try:
             scores: npt.NDArray[np.floating[Any]] = fit(counts).scores.reindex(labels).to_numpy(dtype=np.float64)
         except ScoresUndefinedError:
@@ -1710,28 +1709,16 @@ def bootstrap(
 
     native = _native(method, options) if solver == "pyo3" else None
 
-    def draws_of(counts: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    def draws_of(chunks: Iterable[npt.NDArray[np.int64]]) -> npt.NDArray[np.float64]:
         if native is None:
-            return np.array([draw(row) for row in counts], dtype=np.float64).reshape(len(counts), len(labels))
+            rows = [draw(counts) for chunk in chunks for counts in chunk]
+            return np.array(rows, dtype=np.float64).reshape(len(rows), len(labels))
 
-        name, arguments = native
-        draws, unconverged = _brzo.bootstrap(
-            name,
-            *_prepare(xs, ys, winners, weights_array, index)[:4],
-            total=len(index),
-            groups=groups.astype(np.uintp),
-            counts=counts,
-            **arguments,
-        )
-
-        if unconverged is not None:
-            _warn_unless_converged(name, unconverged, converged=False)
-
-        return np.asarray(draws[:, index.get_indexer(labels)], dtype=np.float64)
+        comparisons = (xs_indexed, ys_indexed, winners_array, weights_array)
+        return _native_draws(*native, comparisons, len(index), groups, chunks)[:, index.get_indexer(labels)]
 
     rng = np.random.default_rng(random_state)
-    resamples = rng.multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=n_resamples)
-    draws = draws_of(resamples.astype(np.float64))
+    draws = draws_of(_resamples(rng, n_groups, n_resamples))
     undefined = int(np.isnan(draws).all(axis=1).sum()) if len(labels) else 0
 
     warn_if_few_clusters(groups, clustered=clusters is not None)
@@ -1743,7 +1730,7 @@ def bootstrap(
             stacklevel=2,
         )
 
-    jackknife = draws_of(1 - np.eye(n_groups)) if bootstrap_method == "BCa" else np.empty((n_groups, len(labels)))
+    jackknife = draws_of(_leave_one_out(n_groups)) if bootstrap_method == "BCa" else np.empty((n_groups, len(labels)))
 
     intervals = [
         _interval(label, draws[:, j], point[j], jackknife[:, j], bootstrap_method, confidence_level)
@@ -1939,6 +1926,10 @@ _NATIVE_OPTIONS = frozenset(
 )
 
 
+RESAMPLED = 1 << 24
+"""The number of counts that a bootstrap holds in memory at once."""
+
+
 def _native(method: Callable[..., Any], kwargs: dict[str, object]) -> tuple[str, dict[str, Any]] | None:
     """Return the name and options of a method that Rust implements, also through functools.partial, or None."""
     unwrapped, bound = (
@@ -1952,6 +1943,42 @@ def _native(method: Callable[..., Any], kwargs: dict[str, object]) -> tuple[str,
     options = inspect.signature(unwrapped).bind_partial(**{**bound, **kwargs})
     options.apply_defaults()
     return name, {key: value for key, value in options.arguments.items() if key in _NATIVE_OPTIONS}
+
+
+def _native_draws(
+    name: str,
+    arguments: dict[str, Any],
+    comparisons: tuple[npt.NDArray[Any], ...],
+    total: int,
+    groups: npt.NDArray[np.int64],
+    chunks: Iterable[npt.NDArray[np.int64]],
+) -> npt.NDArray[np.float64]:
+    """Refit a method that Rust implements on every resample."""
+    xs, ys, winners, weights = comparisons
+    draws: list[npt.NDArray[np.float64]] = []
+    limits: set[int] = set()
+
+    for counts in chunks:
+        chunk, unconverged = _brzo.bootstrap(
+            name,
+            xs,
+            ys,
+            winners,
+            weights,
+            total=total,
+            groups=groups.astype(np.uintp),
+            counts=counts.astype(np.float64),
+            **arguments,
+        )
+        draws.append(chunk)
+
+        if unconverged is not None:
+            limits.add(unconverged)
+
+    for limit in limits:
+        warnings.warn(ConvergenceWarning(name, limit), stacklevel=4)
+
+    return np.concatenate(draws)
 
 
 def _check_bootstrap(
@@ -2002,6 +2029,26 @@ def _clusters(
         raise ValueError(msg)
 
     return codes.astype(np.int64)
+
+
+def _steps(n_groups: int, n_rows: int) -> Iterator[tuple[int, int]]:
+    """Split the resamples into chunks of (start, size) whose counts fit in memory."""
+    step = max(1, RESAMPLED // n_groups)
+
+    for start in range(0, n_rows, step):
+        yield start, min(step, n_rows - start)
+
+
+def _resamples(rng: np.random.Generator, n_groups: int, n_resamples: int) -> Iterator[npt.NDArray[np.int64]]:
+    """Draw how many times every resample has each group."""
+    for _, size in _steps(n_groups, n_resamples):
+        yield rng.multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=size)
+
+
+def _leave_one_out(n_groups: int) -> Iterator[npt.NDArray[np.int64]]:
+    """Leave out each group in turn, as the jackknife does."""
+    for start, size in _steps(n_groups, n_groups):
+        yield 1 - np.eye(size, n_groups, k=start, dtype=np.int64)
 
 
 def _interval(
@@ -2360,12 +2407,9 @@ def alpha_bootstrap(
         msg = "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
         raise ValueError(msg)
 
-    step = max(1, CHUNK // len(codes))
     chunks = []
 
-    for start in range(0, n_resamples, step):
-        counts = rng.multinomial(n_groups, np.full(n_groups, 1 / n_groups), size=min(step, n_resamples - start))
-
+    for counts in _resamples(rng, n_groups, n_resamples):
         if solver == "pyo3":
             *_, chunk = _brzo.alpha_bootstrap(
                 codes,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import pickle
+import subprocess
 import sys
 import unittest.mock
 import warnings
@@ -28,6 +29,13 @@ def test_rust_extension_warning() -> None:
 
         with pytest.raises(evalica.SolverError):
             evalica.counting([], [], [], solver="pyo3")
+
+
+def test_import_is_light() -> None:
+    code = "import sys, evalica; print('scipy.stats' in sys.modules)"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, check=True, text=True)  # noqa: S603
+
+    assert result.stdout.strip() == "False"
 
 
 def test_version() -> None:
