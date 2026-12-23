@@ -82,7 +82,7 @@ fn factorize_values(data: &ArrayView2<f64>) -> (Array2<i64>, Vec<f64>) {
         }
     }
 
-    unique_values.sort_by(f64::total_cmp);
+    unique_values.sort_unstable_by(f64::total_cmp);
 
     let remap: HashMap<u64, i64> = unique_values
         .iter()
@@ -104,43 +104,65 @@ fn factorize_values(data: &ArrayView2<f64>) -> (Array2<i64>, Vec<f64>) {
     (coded, unique_values)
 }
 
-/// The coincidences of one unit as `(row, column, value)`, without the zero ones.
-#[allow(clippy::suboptimal_flops)]
-fn unit_coincidences(unit_row: &ArrayView1<i64>, counts: &mut [f64]) -> Vec<(usize, usize, f64)> {
-    let mut present = Vec::new();
+/// The ratings of one unit: how many times it has every value, and their coincidences as `(row, column, value)`.
+struct Unit {
+    counts: Vec<(usize, f64)>,
+    coincidences: Vec<(usize, usize, f64)>,
+}
 
-    for &val in unit_row {
-        if let Ok(val_idx) = usize::try_from(val) {
-            if counts[val_idx] == 0.0 {
-                present.push(val_idx);
+impl Unit {
+    /// A unit with a single rating has no coincidences, so its rating does not count either.
+    #[allow(clippy::suboptimal_flops)]
+    fn new(row: &ArrayView1<i64>, counts: &mut [f64]) -> Self {
+        let mut present = Vec::with_capacity(row.len());
+
+        for &val in row {
+            if let Ok(val_idx) = usize::try_from(val) {
+                if counts[val_idx] == 0.0 {
+                    present.push(val_idx);
+                }
+                counts[val_idx] += 1.0;
             }
-            counts[val_idx] += 1.0;
+        }
+
+        let mut counts: Vec<(usize, f64)> = present
+            .into_iter()
+            .map(|v| (v, std::mem::take(&mut counts[v])))
+            .collect();
+        let mut coincidences = Vec::new();
+
+        // Krippendorff (2018): each unit adds its pairs of values, weighted by 1 / (m_u - 1).
+        let m_u: f64 = counts.iter().map(|&(_, count)| count).sum();
+
+        if m_u >= MIN_RATERS as f64 {
+            let weight = 1.0 / (m_u - 1.0);
+            coincidences.reserve_exact(counts.len() * counts.len());
+
+            for &(a, count_a) in &counts {
+                let weighted = weight * count_a;
+
+                for &(b, count_b) in &counts {
+                    let own = if a == b { weighted } else { 0.0 };
+                    coincidences.push((a, b, weighted * count_b - own));
+                }
+            }
+        } else {
+            counts.clear();
+        }
+
+        Self {
+            counts,
+            coincidences,
         }
     }
 
-    let mut coincidences = Vec::new();
-
-    // Krippendorff (2018): each unit adds its pairs of values, weighted by 1 / (m_u - 1).
-    let m_u: f64 = present.iter().map(|&v| counts[v]).sum();
-
-    if m_u >= MIN_RATERS as f64 {
-        let weight = 1.0 / (m_u - 1.0);
-
-        for &a in &present {
-            let weighted = weight * counts[a];
-
-            for &b in &present {
-                let own = if a == b { weighted } else { 0.0 };
-                coincidences.push((a, b, weighted * counts[b] - own));
-            }
-        }
+    #[allow(clippy::suboptimal_flops)]
+    fn disagreement(&self, delta: &ArrayView2<f64>) -> f64 {
+        self.coincidences
+            .iter()
+            .map(|&(a, b, value)| value * delta[[a, b]])
+            .sum()
     }
-
-    for &v in &present {
-        counts[v] = 0.0;
-    }
-
-    coincidences
 }
 
 /// Compute nominal distance matrix.
@@ -320,7 +342,9 @@ pub struct AlphaConfidenceInterval {
 
 /// The coincidences of every unit and what the distance needs to compare them.
 struct Units {
-    coincidences: Vec<Vec<(usize, usize, f64)>>,
+    ratings: Vec<Unit>,
+    /// The observed disagreement of every unit, unless the distances depend on the marginals.
+    observed: Option<Vec<f64>>,
     n_unique: usize,
     /// The distances, or none for the ordinal distance, which depends on the marginals.
     delta: Option<Array2<f64>>,
@@ -337,54 +361,73 @@ impl Units {
 
         let n_unique = unique_values.len();
         let mut counts = vec![0.0; n_unique];
+        let delta = match distance {
+            Distance::Nominal => Some(nominal_distance(n_unique)),
+            Distance::Ordinal => None,
+            Distance::Interval => Some(interval_distance(unique_values)),
+            Distance::Ratio => Some(ratio_distance(unique_values)),
+            Distance::CustomFunc(func) => Some(check_distances(func(unique_values), size)?),
+            Distance::CustomMatrix(matrix) => Some(check_distances(matrix, size)?),
+        };
+        let ratings: Vec<Unit> = matrix_indices
+            .rows()
+            .into_iter()
+            .map(|row| Unit::new(&row, &mut counts))
+            .collect();
 
         Ok(Self {
-            coincidences: matrix_indices
-                .rows()
-                .into_iter()
-                .map(|row| unit_coincidences(&row, &mut counts))
-                .collect(),
+            observed: delta.as_ref().map(|delta| {
+                ratings
+                    .iter()
+                    .map(|unit| unit.disagreement(&delta.view()))
+                    .collect()
+            }),
+            ratings,
             n_unique,
-            delta: match distance {
-                Distance::Nominal => Some(nominal_distance(n_unique)),
-                Distance::Ordinal => None,
-                Distance::Interval => Some(interval_distance(unique_values)),
-                Distance::Ratio => Some(ratio_distance(unique_values)),
-                Distance::CustomFunc(func) => Some(check_distances(func(unique_values), size)?),
-                Distance::CustomMatrix(matrix) => Some(check_distances(matrix, size)?),
-            },
+            delta,
         })
+    }
+
+    /// How many times every value occurs when every unit is taken the given number of times.
+    #[allow(clippy::suboptimal_flops)]
+    fn marginals(&self, times: &ArrayView1<f64>) -> Array1<f64> {
+        let mut marginals = Array1::zeros(self.n_unique);
+
+        // Krippendorff (2018): the marginal of a value is its number of pairable ratings.
+        for (unit, &times) in self.ratings.iter().zip(times) {
+            for &(value, count) in &unit.counts {
+                marginals[value] += times * count;
+            }
+        }
+
+        marginals
     }
 
     /// The observed and the expected disagreement when every unit is taken the given number of times.
     #[allow(clippy::suboptimal_flops)]
     fn disagreements(&self, times: &ArrayView1<f64>) -> (f64, f64) {
-        let mut marginals = Array1::<f64>::zeros(self.n_unique);
-        let drawn = || {
-            self.coincidences
-                .iter()
-                .zip(times)
-                .filter(|&(_, &times)| times > 0.0)
-        };
-
-        for (coincidences, &times) in drawn() {
-            for &(a, _, value) in coincidences {
-                marginals[a] += times * value;
-            }
-        }
-
+        let marginals = self.marginals(times);
         let delta = self.delta.as_ref().map_or_else(
             || CowArray::from(ordinal_distance(&marginals.view())),
             |delta| CowArray::from(delta.view()),
         );
 
-        let mut observed = 0.0;
-
-        for (coincidences, &times) in drawn() {
-            for &(a, b, value) in coincidences {
-                observed += times * value * delta[[a, b]];
-            }
-        }
+        let observed = self.observed.as_ref().map_or_else(
+            || {
+                self.ratings
+                    .iter()
+                    .zip(times)
+                    .map(|(unit, &times)| times * unit.disagreement(&delta.view()))
+                    .sum()
+            },
+            |observed| {
+                observed
+                    .iter()
+                    .zip(times)
+                    .map(|(unit, times)| times * unit)
+                    .sum()
+            },
+        );
 
         (
             observed,
@@ -395,12 +438,7 @@ impl Units {
     /// How much every unit changes the logarithm of the disagreement ratio, 1 - alpha.
     #[allow(clippy::suboptimal_flops)]
     fn influence(&self, observed: f64, expected: f64) -> Vec<f64> {
-        let mut marginals = Array1::<f64>::zeros(self.n_unique);
-
-        for &(a, _, value) in self.coincidences.iter().flatten() {
-            marginals[a] += value;
-        }
-
+        let marginals = self.marginals(&Array1::ones(self.ratings.len()).view());
         let n_total = marginals.sum();
         let ratio = observed / expected;
         let relative = self
@@ -422,7 +460,7 @@ impl Units {
             let midpoints = midpoints(&marginals.view());
             let mut products = Array1::<f64>::zeros(self.n_unique);
 
-            for &(a, b, value) in self.coincidences.iter().flatten() {
+            for &(a, b, value) in self.ratings.iter().flat_map(|unit| &unit.coincidences) {
                 products[a] += value * midpoints[b];
             }
 
@@ -442,10 +480,10 @@ impl Units {
             }
         }
 
-        self.coincidences
+        self.ratings
             .iter()
-            .map(|coincidences| {
-                coincidences
+            .map(|unit| {
+                unit.coincidences
                     .iter()
                     .map(|&(a, b, value)| value * (relative[[a, b]] / ratio + weights[a]))
                     .sum()
@@ -455,8 +493,7 @@ impl Units {
 
     /// Alpha of the units as they are, with its observed and expected disagreement.
     fn alpha(&self) -> Result<(f64, f64, f64), Error> {
-        let (observed, expected) =
-            self.disagreements(&Array1::ones(self.coincidences.len()).view());
+        let (observed, expected) = self.disagreements(&Array1::ones(self.ratings.len()).view());
 
         // Krippendorff (2006): without variation, alpha is 1 - 0 / 0.
         if expected <= 0.0 {
@@ -645,10 +682,10 @@ pub fn alpha_confidence_interval_from_factorized(
     let units = Units::new(matrix_indices, unique_values, distance)?;
     let (alpha, observed, expected) = units.alpha()?;
     let mut influence: BTreeMap<usize, f64> = units
-        .coincidences
+        .ratings
         .iter()
         .zip(clusters)
-        .filter(|(coincidences, _)| !coincidences.is_empty())
+        .filter(|(unit, _)| !unit.coincidences.is_empty())
         .map(|(_, &cluster)| (cluster, 0.0))
         .collect();
     let n_clusters = influence.len();
@@ -739,7 +776,7 @@ pub fn percentile_interval(distribution: &[f64], confidence_level: f64) -> Resul
         ));
     }
 
-    sorted.sort_by(f64::total_cmp);
+    sorted.sort_unstable_by(f64::total_cmp);
 
     let tail = (1.0 - confidence_level) / 2.0;
     Ok(Interval {
