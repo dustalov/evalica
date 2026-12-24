@@ -150,26 +150,26 @@ def weakly_linked(matrix: npt.NDArray[np.floating], smoothing: float) -> list[li
     links = np.pad(matrix + matrix.T, (0, 1), constant_values=smoothing)
     links[n, n] = 0.0
     volumes = links.sum(axis=1)
-    members = {i: [i] for i in range(n + 1)}
+    members = [[i] for i in range(n + 1)]
     groups = []
 
     # Kannan, Vempala, and Vetta (2004), doi:10.1145/990308.990313: the conductance of a group is the share
     # of its comparisons that are with the others. The smallest group joins the one it was compared with most.
-    while members:
-        smallest = min(members, key=lambda i: (volumes[i], i))
-        group = members.pop(smallest)
-        link = links[smallest].copy()
+    for _ in range(n + 1):
+        smallest = int(volumes.argmin())
+        volume, link = volumes[smallest], links[smallest].copy()
+        volumes[smallest] = np.inf
         links[smallest] = links[:, smallest] = 0.0
 
-        if link.sum() > WEAK_LINK * volumes[smallest]:
-            closest = int(np.argmax(link))
+        if link.sum() > WEAK_LINK * volume:
+            closest = int(link.argmax())
             link[closest] = 0.0
             links[closest] += link
             links[:, closest] += link
-            volumes[closest] += volumes[smallest]
-            members[closest] += group
+            volumes[closest] += volume
+            members[closest] += members[smallest]
         else:
-            groups.append(sorted(i for i in group if i < n))
+            groups.append(sorted(i for i in members[smallest] if i < n))
 
     return sorted(group for group in groups if group)
 
