@@ -983,7 +983,7 @@ mod tests {
         assert_eq!(run(&[0, 1], 0.95), Err(Error::LengthMismatch));
         assert!(matches!(
             run(&[0, 0, 0, 0, 1, 0], 0.95),
-            Err(Error::Value(_))
+            Err(Error::InsufficientData(_))
         ));
         assert!(matches!(
             run(&[0, 1, 2, 3, 4, 5], 1.0),
