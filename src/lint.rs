@@ -32,7 +32,7 @@ use crate::alpha::{Distance, alpha_from_factorized, n_disagreeing, pairable_unit
 use crate::checks::{few_disagreements, few_units, one_sided, self_comparisons};
 use crate::covariance::few_clusters;
 use crate::error::Error;
-use crate::method::{BradleyTerry, Comparisons, Eigen, Method, Newman};
+use crate::method::{BradleyTerry, Comparisons, Eigen, Method, Newman, WIN_WEIGHT};
 use crate::warning::Warning;
 
 /// The methods that rank elements from comparisons.
@@ -126,6 +126,7 @@ impl fmt::Display for Finding {
 /// The warnings follow: comparisons of an element with itself, elements with too few effective clusters, and
 /// pairs where one element won every comparison. The covariance and the bootstrap also give the problems of the method
 /// that they take. What only a fit shows, such as a method that does not converge, is not here.
+/// The methods have their default options, so the weights of wins and ties in `comparisons` do not matter.
 ///
 /// No finding does not mean that the data are good. No check can see that the comparisons in a cluster are related
 /// when `clusters` is not given, that the prompts or the voters are not those you care about, or that the votes
@@ -138,6 +139,11 @@ pub fn comparisons(
     comparisons: &Comparisons,
     clusters: Option<&[usize]>,
 ) -> Result<Vec<Finding>, Error> {
+    let comparisons = &Comparisons {
+        win_weight: WIN_WEIGHT,
+        tie_weight: None,
+        ..*comparisons
+    };
     let n = comparisons.xs.len();
     let own: Vec<usize>;
     let groups = if let Some(clusters) = clusters {
@@ -429,6 +435,13 @@ mod tests {
             .iter()
             .map(Finding::to_string)
             .collect();
+
+        let weighted = Comparisons {
+            win_weight: 0.0,
+            tie_weight: Some(0.0),
+            ..data
+        };
+        assert_eq!(comparisons(&weighted, None), comparisons(&data, None));
 
         assert_eq!(
             findings,
