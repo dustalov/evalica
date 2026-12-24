@@ -109,7 +109,7 @@ Every language gives the same numbers. Python takes any labels; Rust and JavaScr
 
 ## What Evalica Answers
 
-Every function and option is shown on public data. The case studies use data from 2026 where it shows the point; three use older data, because we found no newer release that does. The year after each study is the year of its data.
+Every function and option is shown on public data. The case studies use data from 2026 where it shows the point; the others use older data, because we found no newer release that does. The year after each study is the year of its data.
 
 | Question | Functions and options | Shown in | Why this data |
 |---|---|---|---|
