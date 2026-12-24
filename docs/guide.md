@@ -101,7 +101,7 @@ Name: counting, dtype: float64
 
 ```
 
-A name that the mapping lacks becomes NaN, which raises `UnknownWinnerError`, so no vote is lost unnoticed.
+A name that the mapping lacks becomes NaN, which raises `UnknownWinnerError`, so no vote is lost unnoticed. Votes between a model and itself say nothing about its rank: every method leaves them out and says how many with a `SelfComparisonWarning`.
 
 When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties, and [any other method](methods.md#getting-intervals-for-any-method) except `elo`. `bootstrap(..., clusters=...)` takes `elo` too, and its result goes into `rank_intervals` the same way. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
 

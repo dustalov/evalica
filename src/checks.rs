@@ -2,9 +2,13 @@ use ndarray::ArrayView1;
 use num_traits::Float;
 
 use crate::error::Error;
+use crate::method::Comparisons;
+use crate::warning::Warning;
 
-/// With fewer clusters, the intervals can be too narrow (Cameron and Miller, 2015, Section VI).
+/// With fewer effective clusters, the intervals can be too narrow (Cameron and Miller, 2015, Section VI).
+///
 /// They give no exact limit: few means fewer than 20 to 50 clusters, and 30 lies in this range.
+/// Without clusters, every comparison is its own.
 pub const FEW_CLUSTERS: usize = 30;
 
 /// Disagreeing units below which the interval of alpha is unreliable; textbooks ask for ten cases before
@@ -21,6 +25,26 @@ pub const FEW_DISAGREEMENTS: usize = 10;
 pub fn few_draws(confidence_level: f64) -> usize {
     let beyond = (10.0 / (1.0 - confidence_level) * 1e6).round() / 1e6;
     (beyond.ceil() as usize).max(200)
+}
+
+/// Warns when elements are compared with themselves, which every method leaves out.
+#[must_use]
+pub fn self_comparisons(comparisons: &Comparisons) -> Option<Warning> {
+    let weights = comparisons.weights();
+    let counted = || {
+        comparisons
+            .xs
+            .iter()
+            .zip(&comparisons.ys)
+            .zip(&weights)
+            .filter(|&(_, &weight)| weight > 0.0)
+    };
+    let count = counted().filter(|&((x, y), _)| x == y).count();
+
+    (count > 0).then(|| Warning::SelfComparison {
+        count,
+        total: counted().count(),
+    })
 }
 
 /// Checks that all the inputs have the same length.
@@ -101,5 +125,32 @@ pub fn check_confidence_level(confidence_level: f64) -> Result<(), Error> {
         Err(Error::Value(
             "confidence_level must be between 0 and 1".to_owned(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Winner;
+    use crate::method::Comparisons;
+    use crate::warning::Warning;
+
+    use super::self_comparisons;
+
+    #[test]
+    fn test_self_comparisons() {
+        let (xs, ys) = ([0, 1, 0, 1, 1], [1, 0, 0, 1, 1]);
+        let comparisons = Comparisons {
+            weights: Some((&[1.0, 1.0, 2.0, 1.0, 0.0]).into()),
+            ..Comparisons::new(&xs, &ys, &[Winner::X; 5], 2)
+        };
+
+        assert_eq!(
+            self_comparisons(&comparisons),
+            Some(Warning::SelfComparison { count: 2, total: 4 })
+        );
+        assert_eq!(
+            self_comparisons(&Comparisons::new(&xs[..2], &ys[..2], &[Winner::X; 2], 2)),
+            None
+        );
     }
 }

@@ -3,9 +3,11 @@
 
 use crate::Winner;
 use crate::alpha::{self, Distance};
-use crate::checks::{FEW_CLUSTERS, FEW_DISAGREEMENTS, check_confidence_level, few_draws};
+use crate::checks::{
+    FEW_CLUSTERS, FEW_DISAGREEMENTS, check_confidence_level, few_draws, self_comparisons,
+};
 use crate::counting::one_sided_pairs;
-use crate::covariance::{covariance, effective_clusters};
+use crate::covariance::{covariance, effective_clusters, few_clusters};
 use crate::error::Error;
 use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
 use crate::method::{
@@ -605,7 +607,7 @@ struct Input {
 }
 
 impl Input {
-    /// Reads the comparisons with the options that every method shares, checking the options first as Python does.
+    /// Reads the comparisons with the options that every method shares, checking the options first and warning as Python does.
     fn read(
         method: &Method,
         xs: &[f64],
@@ -622,7 +624,7 @@ impl Input {
         options.finish()?;
         method.check(win_weight, tie_weight)?;
 
-        Ok(Self {
+        let input = Self {
             xs: indices("xs", xs)?,
             ys: indices("ys", ys)?,
             winners: winners_of(winners)?,
@@ -630,7 +632,13 @@ impl Input {
             weights,
             win_weight,
             tie_weight,
-        })
+        };
+
+        if let Some(warning) = self_comparisons(&input.comparisons()) {
+            warn(&warning);
+        }
+
+        Ok(input)
     }
 
     fn comparisons(&self) -> Comparisons<'_> {
@@ -1012,12 +1020,7 @@ pub fn alpha_confidence_interval_wasm(
 
     warn_if_no_width(result.alpha, result.stderr);
 
-    if clustered {
-        warn_if_few_clusters(result.n_clusters);
-    } else {
-        warn_if_few_units(result.n_clusters);
-    }
-
+    warn_if_few_units(result.n_clusters, clustered);
     warn_if_few_disagreements(&codes.view(), &clusters, clustered);
 
     Ok(AlphaConfidenceInterval {
@@ -1093,12 +1096,7 @@ pub fn alpha_bootstrap_wasm(
 
     warn_if_no_width(result.alpha, interval.stderr);
 
-    if clustered {
-        warn_if_few_clusters(n_groups);
-    } else {
-        warn_if_few_units(n_groups);
-    }
-
+    warn_if_few_units(n_groups, clustered);
     warn_if_few_disagreements(&codes.view(), &groups, clustered);
 
     Ok(AlphaBootstrap {
@@ -1292,12 +1290,16 @@ fn warn_if_no_width(alpha: f64, stderr: f64) {
     }
 }
 
-fn warn_if_few_units(n_units: usize) {
+fn warn_if_few_units(n_units: usize, clustered: bool) {
     if n_units < FEW_CLUSTERS {
         warn(&Warning::SmallSample {
             count: n_units,
             threshold: FEW_CLUSTERS,
-            unit: "units with two or more ratings",
+            unit: if clustered {
+                "clusters"
+            } else {
+                "units with two or more ratings"
+            },
             elements: Vec::new(),
         });
     }
@@ -1340,17 +1342,6 @@ fn warn_if_one_sided(comparisons: &Comparisons, tie_weight: f64) -> Result<(), E
     }
 
     Ok(())
-}
-
-fn warn_if_few_clusters(n_clusters: usize) {
-    if n_clusters < FEW_CLUSTERS {
-        warn(&Warning::SmallSample {
-            count: n_clusters,
-            threshold: FEW_CLUSTERS,
-            unit: "clusters",
-            elements: Vec::new(),
-        });
-    }
 }
 
 fn warn_if_constant(elements: Vec<usize>) {
@@ -1462,8 +1453,8 @@ pub fn bootstrap_wasm(
         });
     }
 
-    if clustered {
-        warn_if_few_clusters(n_groups);
+    if let Some(warning) = few_clusters(&method.0, &input.comparisons(), &groups, clustered)? {
+        warn(&warning);
     }
 
     if matches!(method.0, Method::AverageWinRate) {
@@ -1529,8 +1520,8 @@ pub fn covariance_wasm(
     let result = covariance(method, &input.comparisons(), &groups)?;
     let ranking = Ranking::from_fit(method, &result.fit);
 
-    if clustered && !ranking.elements.is_empty() {
-        warn_if_few_clusters(result.n_clusters);
+    if let Some(warning) = few_clusters(method, &input.comparisons(), &groups, clustered)? {
+        warn(&warning);
     }
 
     let constant = ranking.elements.iter().zip(result.cov.diag());

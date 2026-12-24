@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import numbers
-import warnings
 from collections.abc import Collection, Hashable
 from dataclasses import dataclass
 from typing import Literal, Protocol, TypeVar
@@ -31,7 +30,7 @@ from ._errors import (
     UndefinedResamplesWarning,
     ZeroWidthWarning,
 )
-from ._inputs import FEW_CLUSTERS, _check_confidence_level, _clusters, check_positive, warn_if_few_clusters
+from ._inputs import FEW_CLUSTERS, _check_confidence_level, _clusters, check_positive, warn
 from ._resampling import _resamples
 from ._solver import SOLVER, SolverName, _brzo, _check_solver
 
@@ -216,12 +215,13 @@ def _alpha_inputs(
 def _warn_if_no_width(alpha: float, stderr: float) -> None:
     if stderr <= EQUAL_INFLUENCE * (1.0 - alpha):
         reason = "every unit changes alpha equally" if alpha < 1.0 else "the raters never disagree"
-        warnings.warn(ZeroWidthWarning(reason), stacklevel=3)
+        warn(ZeroWidthWarning(reason))
 
 
-def _warn_if_few_units(n_units: int) -> None:
+def _warn_if_few_units(n_units: int, *, clustered: bool) -> None:
     if n_units < FEW_CLUSTERS:
-        warnings.warn(SmallSampleWarning(n_units, FEW_CLUSTERS, "units with two or more ratings"), stacklevel=3)
+        unit = "clusters" if clustered else "units with two or more ratings"
+        warn(SmallSampleWarning(n_units, FEW_CLUSTERS, unit))
 
 
 def _warn_if_few_disagreements(codes: npt.NDArray[np.int64], groups: npt.NDArray[np.int64], *, clustered: bool) -> None:
@@ -229,7 +229,7 @@ def _warn_if_few_disagreements(codes: npt.NDArray[np.int64], groups: npt.NDArray
 
     if 0 < disagreeing < FEW_DISAGREEMENTS:
         unit = "clusters" if clustered else "units"
-        warnings.warn(FewDisagreementsWarning(disagreeing, FEW_DISAGREEMENTS, unit), stacklevel=3)
+        warn(FewDisagreementsWarning(disagreeing, FEW_DISAGREEMENTS, unit))
 
 
 def alpha(
@@ -333,12 +333,7 @@ def alpha_confidence_interval(
     _alpha, observed, expected, stderr, low, high = result
 
     _warn_if_no_width(_alpha, stderr)
-
-    if clusters is None:
-        _warn_if_few_units(len(codes))
-    else:
-        warn_if_few_clusters(groups, clustered=True)
-
+    _warn_if_few_units(len(np.unique(groups)), clustered=clusters is not None)
     _warn_if_few_disagreements(codes, groups, clustered=clusters is not None)
 
     return AlphaConfidenceIntervalResult(
@@ -436,16 +431,11 @@ def alpha_bootstrap(
         raise ValueError(msg)
 
     if len(defined) < n_resamples:
-        warnings.warn(UndefinedResamplesWarning(n_resamples - len(defined), n_resamples, "alpha"), stacklevel=2)
+        warn(UndefinedResamplesWarning(n_resamples - len(defined), n_resamples, "alpha"))
 
     stderr = float(defined.std(ddof=1)) if len(defined) > 1 else 0.0
     _warn_if_no_width(point.alpha, stderr)
-
-    if clusters is None:
-        _warn_if_few_units(n_groups)
-    else:
-        warn_if_few_clusters(groups, clustered=True)
-
+    _warn_if_few_units(n_groups, clustered=clusters is not None)
     _warn_if_few_disagreements(codes, groups, clustered=clusters is not None)
 
     tail = (1.0 - confidence_level) / 2.0

@@ -21,6 +21,7 @@ from ._errors import (
     OneSidedPairsWarning,
     ScoreRangeError,
     ScoresUndefinedError,
+    SelfComparisonWarning,
     UndefinedResamplesWarning,
     WeightError,
 )
@@ -31,9 +32,10 @@ from ._inputs import (
     _clusters,
     _prepare,
     check_positive,
-    count_clusters,
+    element_clusters,
+    few_clusters,
+    warn,
     warn_if_constant,
-    warn_if_few_clusters,
 )
 from ._pairwise import linearized, sandwich, win_rates
 from ._rankings import (
@@ -120,6 +122,9 @@ def bootstrap(
     to match the full fit on the rest. With the pyo3 solver, Rust refits Evalica's own methods, also when
     wrapped in functools.partial.
 
+    A warning names the elements whose comparisons come from fewer than 30 effective clusters, or are fewer
+    than 30 without clusters, as their intervals can be too narrow.
+
     Args:
         method: The ranking method to use.
         xs: The left-hand side elements.
@@ -131,7 +136,6 @@ def bootstrap(
         tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
         solver: The solver.
         clusters: The cluster of every comparison, such as its prompt or user; clusters are resampled whole.
-            Fewer than 30 clusters raise a warning.
         n_resamples: The number of resamples.
         confidence_level: The confidence level.
         bootstrap_method: The interval: percentile, basic, or BCa (only without clusters).
@@ -191,7 +195,11 @@ def bootstrap(
 
     def draws_of(chunks: Iterable[npt.NDArray[np.int64]]) -> npt.NDArray[np.float64]:
         if native is None:
-            rows = [draw(counts) for chunk in chunks for counts in chunk]
+            with warnings.catch_warnings():
+                # The fit on all the comparisons has already warned about them.
+                warnings.simplefilter("ignore", SelfComparisonWarning)
+                rows = [draw(counts) for chunk in chunks for counts in chunk]
+
             return np.array(rows, dtype=np.float64).reshape(len(rows), len(labels))
 
         comparisons = (xs_indexed, ys_indexed, winners_array, weights_array)
@@ -201,13 +209,15 @@ def bootstrap(
     draws = draws_of(_resamples(rng, n_groups, n_resamples))
     undefined = int(np.isnan(draws).all(axis=1).sum()) if len(labels) else 0
 
-    warn_if_few_clusters(groups, clustered=clusters is not None)
+    points = weights_array if known is None else _points(known[1], winners_array, weights_array)
+    used = keep & (points > 0)
+    votes = (xs_indexed[used], ys_indexed[used], winners_array[used], weights_array[used], groups[used])
+    warn(few_clusters(*votes, index, clustered=clusters is not None))
 
     if undefined:
-        warnings.warn(UndefinedResamplesWarning(undefined, n_resamples, "scores"), stacklevel=2)
+        warn(UndefinedResamplesWarning(undefined, n_resamples, "scores"))
 
     if known is not None and known[0] == average_win_rate.__name__:
-        points = _points(known[1], winners_array, weights_array)
         _warn_if_one_sided(xs_indexed[keep], ys_indexed[keep], winners_array[keep], points[keep], index)
 
     jackknife = draws_of(_leave_one_out(n_groups)) if bootstrap_method == "BCa" else np.empty((n_groups, len(labels)))
@@ -306,6 +316,9 @@ def covariance(
     each comparison counts relative to the others. The counting scores are sums of the weights, so their
     standard errors are multiplied by the same number.
 
+    The covariance holds for many comparisons. A warning names the elements whose comparisons come from fewer than
+    30 effective clusters, or are fewer than 30 without clusters, as their intervals can be too narrow.
+
     Quote:
         Davidson, R.R.: On Extending the Bradley-Terry Model to Accommodate Ties in Paired Comparison Experiments.
         Journal of the American Statistical Association. 65, 317–328 (1970).
@@ -337,7 +350,7 @@ def covariance(
         win_weight: The win weight; None keeps the default of the method.
         tie_weight: The tie weight; None keeps the default of the method, such as 1.0 for Newman.
         clusters: The cluster of every comparison, such as its prompt or its user; without it,
-            every comparison is its own cluster. Fewer than 30 clusters raise a warning.
+            every comparison is its own cluster.
         solver: The solver.
         **kwargs: The additional arguments for the ranking method, such as smoothing.
 
@@ -364,10 +377,12 @@ def covariance(
 
     xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
     keep = (xs_indexed != ys_indexed) & (_counted(name, arguments, winners_array, weights_array) > 0)
-    warn_if_few_clusters(groups[keep], clustered=clusters is not None)
-
     comparisons = (xs_indexed, ys_indexed, winners_array, weights_array)
+    used = keep & (_points(arguments, winners_array, weights_array) > 0)
+    votes = (xs_indexed[used], ys_indexed[used], winners_array[used], weights_array[used], groups[used])
+
     cov, effective = _closed_form(name, arguments, result, comparisons, index, groups, keep, solver)
+    warn(few_clusters(*votes, index, clustered=clusters is not None))
     warn_if_constant(result.scores.index[np.diag(cov) == 0], "all comparisons, or clusters, change them equally")
 
     return CovarianceResult(
@@ -456,7 +471,7 @@ def _warn_if_one_sided(
 
     if len(better) > 0:
         pairs = list(zip(index[better].tolist(), index[worse].tolist(), strict=True))
-        warnings.warn(OneSidedPairsWarning(pairs), stacklevel=3)
+        warn(OneSidedPairsWarning(pairs))
 
 
 def _points(
@@ -498,12 +513,8 @@ def _bootstrap_clusters(
     best = result.scores.index
 
     if known is None or known[0] == elo.__name__:
-        xs, ys, winners, weights = comparisons
-        elements = np.concatenate((xs[keep], ys[keep])).astype(np.intp)
-        sizes, clusters = np.tile(weights[keep], 2), np.tile(groups[keep], 2)
-        won = np.select([winners[keep] == Winner.X, winners[keep] == Winner.Y], [1.0, 0.0], 0.5)
-        amounts = sizes * np.concatenate((won, 1.0 - won))
-        own = count_clusters(elements, clusters, sizes, amounts, len(index))[1][index.get_indexer(best)]
+        xs, ys, winners, weights = (array[keep] for array in comparisons)
+        own = element_clusters(xs, ys, winners, weights, groups[keep], len(index))[1][index.get_indexer(best)]
         return pd.DataFrame(np.minimum.outer(own, own), index=best, columns=best)
 
     if len(np.unique(groups[keep])) > 1:
@@ -602,7 +613,7 @@ def _native_draws(
             limits.add(unconverged)
 
     for limit in limits:
-        warnings.warn(ConvergenceWarning(name, limit), stacklevel=4)
+        warn(ConvergenceWarning(name, limit))
 
     return np.concatenate(draws)
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import math
-import warnings
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
@@ -20,6 +19,7 @@ from ._inputs import (
     _check_confidence_level,
     check_positive,
     count_clusters,
+    warn,
     warn_if_constant,
 )
 from ._rankings import BradleyTerryResult, NewmanResult
@@ -1099,10 +1099,7 @@ def _warn_if_few(
     if few.any():
         uneven = "effective " if (effective < per_model)[few].any() else ""
         counted = f"{uneven}{unit}{' with human scores' if human else ''}"
-        warnings.warn(
-            SmallSampleWarning(int(np.min(effective[few])), threshold, counted, models[few].tolist()),
-            stacklevel=3,
-        )
+        warn(SmallSampleWarning(int(np.min(effective[few])), threshold, counted, models[few].tolist()))
 
 
 def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confidence_level: float) -> None:
@@ -1113,4 +1110,4 @@ def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confid
     few = present < threshold
 
     if few.any():
-        warnings.warn(FewDrawsWarning(int(np.min(present[few])), threshold, index[few].tolist()), stacklevel=3)
+        warn(FewDrawsWarning(int(np.min(present[few])), threshold, index[few].tolist()))

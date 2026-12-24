@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from collections.abc import Collection, Hashable
 from dataclasses import dataclass
 from typing import Protocol, TypeVar, runtime_checkable
@@ -22,6 +21,8 @@ from ._inputs import (
     _wrap_indices,
     _wrap_weights,
     _wrap_winners,
+    self_comparisons,
+    warn,
 )
 from ._pairwise import average_win_rate as average_win_rate_naive
 from ._pairwise import bradley_terry as bradley_terry_naive
@@ -51,7 +52,7 @@ WEAK = "add comparisons between them or rank each group alone"
 
 def _warn_unless_converged(method: str, limit: int, *, converged: bool) -> None:
     if not converged:
-        warnings.warn(ConvergenceWarning(method, limit), stacklevel=3)
+        warn(ConvergenceWarning(method, limit))
 
 
 def _best_first(scores: npt.NDArray[np.float64], index: pd.Index, name: str) -> pd.Series[float]:
@@ -72,10 +73,11 @@ def _compared(
     """
     Build the weighted win and tie matrices of the elements compared with at least one other element.
 
-    Comparisons of an element with itself are ignored. If a hint is given, the scores exist only
+    Comparisons of an element with itself are left out with a warning. If a hint is given, the scores exist only
     when the graph of wins and ties is strongly connected, so a separated graph raises SeparationError with the hint.
     """
     _check_solver(solver)
+    warn(self_comparisons(xs_indexed, ys_indexed, weights))
 
     if solver == "pyo3":
         win_matrix, tie_matrix, present = _brzo.compared(
@@ -761,6 +763,7 @@ def elo(
     xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
 
     _check_solver(solver)
+    warn(self_comparisons(xs_indexed, ys_indexed, weights))
 
     if solver == "pyo3":
         scores = _brzo.elo(

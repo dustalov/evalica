@@ -64,6 +64,8 @@ JavaScript logs the warnings with `console.warn`, each starting with the name of
 
 .. autoclass:: evalica.OneSidedPairsWarning
 
+.. autoclass:: evalica.SelfComparisonWarning
+
 .. autoclass:: evalica.SmallSampleWarning
 
 .. autoclass:: evalica.ZeroWidthWarning

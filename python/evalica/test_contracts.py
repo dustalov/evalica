@@ -577,24 +577,105 @@ def test_covariance_takes_a_partial(solver: SolverName) -> None:
     pd.testing.assert_frame_equal(bound.cov, passed.cov)
 
 
+def _caught(function: Callable[..., object], *args: Any, **kwargs: Any) -> list[Warning]:  # noqa: ANN401
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        function(*args, **kwargs)
+
+    kinds = (evalica.SelfComparisonWarning, evalica.SmallSampleWarning)
+    return [item.message for item in caught if isinstance(item.message, kinds)]
+
+
+UNCERTAIN: dict[str, Callable[..., Any]] = {
+    "covariance": partial(evalica.covariance, evalica.bradley_terry),
+    "bootstrap": partial(evalica.bootstrap, evalica.counting, n_resamples=20, random_state=0),
+    "bootstrap of elo": partial(evalica.bootstrap, evalica.elo, n_resamples=20, random_state=0),
+}
+
+
 @pytest.mark.parametrize("solver", SOLVERS)
-def test_few_clusters_warn(solver: SolverName) -> None:
+@pytest.mark.parametrize("name", UNCERTAIN)
+def test_few_clusters_warn(name: str, solver: SolverName) -> None:
     _skip_unavailable(solver)
+    xs, ys, winners = ["a", "b"] * 45, ["b", "a"] * 45, ([Winner.X] * 4 + [Winner.Draw]) * 18
+    warned = partial(_caught, UNCERTAIN[name], solver=solver)
 
-    xs, ys, winners = ["a", "b", "a"] * 30, ["b", "a", "a"] * 30, ([Winner.X] * 4 + [Winner.Draw]) * 18
-    calls: list[Callable[..., object]] = [
-        partial(evalica.covariance, evalica.bradley_terry, xs, ys, winners, solver=solver),
-        partial(evalica.bootstrap, evalica.counting, xs, ys, winners, n_resamples=20, random_state=0, solver=solver),
-    ]
+    def message(count: int, unit: str) -> str:
+        return f"only {count} {unit} for ['a', 'b']; with fewer than 30, the intervals can be too narrow"
 
-    for call in calls:
-        with pytest.warns(evalica.SmallSampleWarning, match="only 5 clusters; with fewer than 30"):
-            call(clusters=[i // 3 % 5 for i in range(90)])
+    (few,) = warned(xs, ys, winners, clusters=[i % 5 for i in range(90)])
+    assert str(few) == message(5, "clusters")
 
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            call()
-            call(clusters=[i // 3 for i in range(90)])
+    # One cluster has half of the comparisons, the other 45 have one each.
+    (uneven,) = warned(xs, ys, winners, clusters=[max(i, 45) for i in range(90)])
+    assert isinstance(uneven, evalica.SmallSampleWarning)
+    assert uneven.unit == "effective clusters"
+    assert uneven.count < 30
+
+    (small,) = warned(xs[:20], ys[:20], winners[:20])
+    assert str(small) == message(20, "comparisons")
+
+    # A comparison without weight does not count.
+    (weightless,) = warned(xs, ys, winners, weights=[1.0] * 25 + [0.0] * 65)
+    assert str(weightless) == message(25, "comparisons")
+
+    assert not warned(xs, ys, winners)
+    assert not warned(xs, ys, winners, clusters=[i // 3 for i in range(90)])
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", UNCERTAIN)
+def test_few_clusters_name_only_the_elements_concerned(name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    xs, ys = ["a", "b"] * 30 + ["c", "a"] * 5, ["b", "a"] * 30 + ["a", "c"] * 5
+
+    (few,) = _caught(UNCERTAIN[name], xs, ys, [Winner.X] * 70, index=["d", "c", "b", "a"], solver=solver)
+    assert isinstance(few, evalica.SmallSampleWarning)
+    assert (few.count, few.unit, few.elements) == (10, "comparisons", ["c"])
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_clusters_of_self_comparisons_do_not_count(solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    xs, ys, winners = ["a", "b"] * 45 + ["a"] * 40, ["b", "a"] * 45 + ["a"] * 40, [Winner.X, Winner.X] * 65
+    clusters = [i % 5 for i in range(90)] + list(range(5, 45))
+
+    for function in UNCERTAIN.values():
+        loops, few = _caught(function, xs, ys, winners, clusters=clusters, solver=solver)
+        assert str(loops) == "40 of 130 comparisons are of an element with itself and are left out"
+        assert isinstance(few, evalica.SmallSampleWarning)
+        assert few.count == 5
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", METHODS)
+def test_self_comparisons_warn(name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    xs, ys, winners = ["a", "b", "a", "b", "b"], ["b", "a", "a", "b", "b"], [Winner.X] * 5
+    method = partial(_method(name), solver=solver)
+
+    (loops,) = _caught(method, xs, ys, winners, weights=[1.0, 1.0, 2.0, 1.0, 0.0])
+    assert isinstance(loops, evalica.SelfComparisonWarning)
+    assert (loops.count, loops.total) == (2, 4)
+    assert not _caught(method, xs[:2], ys[:2], winners[:2])
+
+
+@pytest.mark.parametrize("function", [evalica.bradley_terry, UNCERTAIN["covariance"], UNCERTAIN["bootstrap"]])
+def test_warnings_point_at_the_caller(function: Callable[..., Any]) -> None:
+    with pytest.warns(evalica.EvalicaWarning) as caught:
+        function(["a", "b", "a"], ["b", "a", "a"], [Winner.X] * 3)
+
+    assert {warning.filename for warning in caught} == {__file__}
+
+
+def test_long_lists_of_elements_are_shortened() -> None:
+    warning = evalica.SmallSampleWarning(5, 30, "clusters", list(range(12)))
+
+    assert str(warning) == (
+        "only 5 clusters for [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] and 2 more; "
+        "with fewer than 30, the intervals can be too narrow"
+    )
+    assert warning.elements == list(range(12))
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -1316,6 +1397,7 @@ PROBLEMS: dict[type[Exception], Exception] = {
         evalica.ScoreDimensionError(2),
         evalica.ScoreRangeError("message"),
         evalica.ScoresUndefinedError("message"),
+        evalica.SelfComparisonWarning(2, 5),
         evalica.SeparationError([["a"], ["b"]], "set smoothing > 0"),
         evalica.SmallSampleWarning(5, 30, "clusters", ["a", "b"]),
         evalica.SolverError("rust"),
