@@ -1981,6 +1981,21 @@ mod tests {
             }
         );
 
+        let (xs, ys) = (
+            [0.0, 1.0, 2.0, 3.0, 0.0, 2.0],
+            [1.0, 0.0, 3.0, 2.0, 2.0, 0.0],
+        );
+        let weak = options! { weights: vec![1.0, 1.0, 1.0, 1.0, 1e-6, 1e-6] };
+
+        for method in [bradley_terry_wasm, newman_wasm] {
+            assert_eq!(
+                method(&xs, &ys, &[1.0; 6], 4, &weak).unwrap_err(),
+                Error::WeaklyLinked {
+                    groups: vec![vec![0, 1], vec![2, 3]]
+                }
+            );
+        }
+
         let lopsided = options! { weights: vec![1e300, 1e-20] };
         assert_eq!(
             bradley_terry_wasm(&[0.0, 1.0], &[1.0, 0.0], &[1.0, 1.0], 2, &lopsided).unwrap_err(),

@@ -29,6 +29,10 @@ pub struct Covariance {
 /// The number of clusters whose contributions are held in memory at once.
 const CLUSTERS_AT_ONCE: usize = 4096;
 
+/// The largest entry of the inverse of an information matrix with a unit diagonal; its square times the machine
+/// epsilon bounds the relative rounding error of the covariance, here by 2%.
+const LARGEST_INVERSE: f64 = 1e7;
+
 /// One comparison between two different elements.
 struct Comparison {
     x: usize,
@@ -283,11 +287,10 @@ fn effective(kept: &[Comparison], n: usize) -> Vec<usize> {
 ///
 /// For Bradley–Terry and Newman, the scores are the logarithms, centred to sum to zero, and the covariance is
 /// the sandwich H⁻¹JH⁻¹, where J sums the score contributions within each group, corrected by G/(G−1)
-/// for G groups. Without smoothing, H is singular, as the scores are defined up to a scale, so its inverse is
-/// the Moore–Penrose one. With the smoothing of Bradley–Terry, H includes the curvature of the penalty.
+/// for G groups. The scores are defined up to a scale, so H is that of their differences.
+/// With the smoothing of Bradley–Terry, H includes the curvature of the penalty.
 /// For Newman, the model of Davidson (1970), <https://doi.org/10.1080/01621459.1970.10481082>, the covariance
-/// includes the uncertainty of the tie parameter. The Moore–Penrose inverse follows Gutman and Xiao (2004),
-/// <https://doi.org/10.2298/BMAT0429015G>.
+/// includes the uncertainty of the tie parameter.
 ///
 /// For counting, the average win rate, the eigenvector method and `PageRank`, the covariance is the infinitesimal
 /// jackknife of Efron (1981), <https://doi.org/10.1093/biomet/68.3.589>, also known as the delta method:
@@ -352,6 +355,40 @@ fn correction(n_clusters: usize) -> f64 {
     n_clusters as f64 / n_clusters.saturating_sub(1).max(1) as f64
 }
 
+/// Fills the diagonal of a weighted Laplacian, given its other entries, makes it a unit diagonal
+/// after fixing one element, and returns the factors of the rows and columns.
+fn rescaled(laplacian: &mut Array2<f64>) -> Result<Array1<f64>, Error> {
+    let n = laplacian.nrows();
+    let diagonal = -laplacian.sum_axis(Axis(1));
+
+    if !diagonal.iter().all(|&value| value > 0.0) {
+        return Err(Error::ScoreRange);
+    }
+
+    // Only the differences of the log-scores are identified, so that of the element with the most information is 0;
+    // Higham (2002), Section 7.3, doi:10.1137/1.9780898718027: a unit diagonal makes the inverse accurate.
+    let mut rescale = diagonal.mapv(|value| 1.0 / value.sqrt());
+
+    if let Some(most) = (0..n).reduce(|best, i| {
+        if diagonal[i] > diagonal[best] {
+            i
+        } else {
+            best
+        }
+    }) {
+        rescale[most] = 0.0;
+    }
+
+    for (mut row, &factor) in laplacian.rows_mut().into_iter().zip(&rescale) {
+        row *= factor;
+        row *= &rescale;
+    }
+
+    laplacian.diag_mut().fill(1.0);
+
+    Ok(rescale)
+}
+
 /// The log-scores of Bradley–Terry or Newman with their sandwich covariance.
 fn sandwich(
     fit: &Fit,
@@ -391,63 +428,81 @@ fn sandwich(
         // Davidson (1970): a tie has the odds 2v against the geometric mean of the scores; without ties,
         // this is the model of Bradley and Terry (1952).
         let difference = scores[x] - scores[y];
-        let win_share = expit(difference);
-        let tie_share = if v > 0.0 {
-            let log_sum = difference.abs() / 2.0 + (-difference.abs()).exp().ln_1p();
-            expit(std::f64::consts::LN_2 + v.ln() - log_sum)
+        let (x_share, y_share) = (expit(difference), expit(-difference));
+        let tie_odds = if v > 0.0 {
+            (2.0 * v).ln() - difference.abs() / 2.0 - (-difference.abs()).exp().ln_1p()
         } else {
-            0.0
+            f64::NEG_INFINITY
         };
-        let share = (1.0 - tie_share) * win_share + tie_share / 2.0;
-        let tie_curvature = total * tie_share * (1.0 - tie_share);
+        let (tied, decided) = (expit(tie_odds), expit(-tie_odds));
+        let lead = (x_share - y_share) / 2.0;
+        let tie_curvature = total * tied * decided;
 
-        let residual = win + tie / 2.0 - total * share;
-        let curvature = total * (1.0 - tie_share) * win_share * (1.0 - win_share)
-            + tie_curvature * (win_share - 0.5).powi(2);
+        residuals.push(
+            win * (decided * y_share + tied / 2.0)
+                - loss * (decided * x_share + tied / 2.0)
+                - tie * decided * lead,
+        );
 
-        information[[x, x]] += curvature;
-        information[[y, y]] += curvature;
+        let curvature = total * decided * x_share * y_share + tie_curvature * lead.powi(2);
         information[[x, y]] -= curvature;
         information[[y, x]] -= curvature;
 
-        residuals.push(residual);
-        tie_residuals[group] += tie - total * tie_share;
-
-        cross[x] += tie_curvature * (0.5 - win_share);
-        cross[y] -= tie_curvature * (0.5 - win_share);
+        cross[x] -= tie_curvature * lead;
+        cross[y] += tie_curvature * lead;
         tie_information += tie_curvature;
+        tie_residuals[group] += tie * decided - (win + loss) * tied;
     }
 
+    if smoothing > 0.0 {
+        // The smoothing adds a diagonal; Boyd and Vandenberghe (2004), Appendix A.5.5: the Schur complement
+        // eliminates the common scale of the scores.
+        let mean = fit.scores.sum() / n as f64;
+        let anchors = &fit.scores * (smoothing / scale) / mean;
+        let slope = &anchors / anchors.sum();
+
+        for (mut row, &anchor) in information.rows_mut().into_iter().zip(&anchors) {
+            row.scaled_add(-anchor, &slope);
+        }
+
+        information.diag_mut().fill(0.0);
+    }
+
+    let rescale = rescaled(&mut information)?;
+
     // Boyd and Vandenberghe (2004), Appendix A.5.5: the Schur complement eliminates log v.
+    cross *= &rescale;
     let slope = (tie_information > 0.0).then(|| &cross / tie_information);
 
     if let Some(slope) = &slope {
-        for (i, mut row) in information.rows_mut().into_iter().enumerate() {
-            row.scaled_add(-cross[i], slope);
+        for (mut row, &factor) in information.rows_mut().into_iter().zip(&cross) {
+            row.scaled_add(-factor, slope);
         }
     }
 
-    let bread = if smoothing > 0.0 {
-        let mean = fit.scores.sum() / n as f64;
+    let mut bread = inverse(&information.view())?;
 
-        for (i, &score) in fit.scores.iter().enumerate() {
-            information[[i, i]] += smoothing / scale * score / mean;
-        }
-
-        inverse(&information.view())?
-    } else {
-        let mean = 1.0 / n.max(1) as f64;
-        inverse(&(information + mean).view())? - mean
-    };
+    if !bread.iter().all(|value| value.abs() < LARGEST_INVERSE) {
+        return Err(Error::ScoreRange);
+    }
 
     let contribute = |i: usize, mut row: ArrayViewMut1<f64>| {
-        row[kept[i].x] += residuals[i];
-        row[kept[i].y] -= residuals[i];
+        let Comparison { x, y, .. } = kept[i];
+        row[x] += residuals[i] * rescale[x];
+        row[y] -= residuals[i] * rescale[y];
     };
     let shift = slope.as_ref().map(|slope| (&tie_residuals, slope));
     let meat = outer_products(kept, n_clusters, n, contribute, shift) * correction(n_clusters);
-    let centre = Array2::<f64>::eye(n) - 1.0 / n.max(1) as f64;
-    let cov = centre.dot(&bread).dot(&meat).dot(&bread).dot(&centre);
+
+    for (mut row, &factor) in bread.rows_mut().into_iter().zip(&rescale) {
+        row *= factor;
+    }
+
+    if let Some(mean) = bread.mean_axis(Axis(0)) {
+        bread -= &mean;
+    }
+
+    let cov = bread.dot(&meat).dot(&bread.t());
     let cov = (&cov + &cov.t()) / 2.0;
 
     Ok((scores, cov))
@@ -580,13 +635,15 @@ fn check_squares(kept: &[Comparison]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
+    use ndarray::ArrayView1;
 
     use super::{
-        CLUSTERS_AT_ONCE, Covariance, comparisons_per_opponent, covariance, effective_clusters,
+        CLUSTERS_AT_ONCE, Comparison, Covariance, comparisons_per_opponent, covariance,
+        effective_clusters, sandwich,
     };
     use crate::Winner;
     use crate::error::Error;
-    use crate::method::{BradleyTerry, Comparisons, Eigen, Elo, Method, Newman, PageRank};
+    use crate::method::{BradleyTerry, Comparisons, Eigen, Elo, Fit, Method, Newman, PageRank};
 
     const BRADLEY_TERRY: Method = Method::BradleyTerry(BradleyTerry {
         tolerance: 1e-12,
@@ -756,6 +813,59 @@ mod tests {
             effective_clusters(&BRADLEY_TERRY, &comparisons, &[0]).unwrap_err(),
             Error::LengthMismatch
         );
+    }
+
+    #[test]
+    fn test_covariance_with_tiny_weights() {
+        let winners = [Winner::X; 7];
+        let variances = |tiny: f64| {
+            let weights = [1.0, 1.0, 1.0, 1.0, tiny, tiny, tiny];
+            let comparisons = Comparisons {
+                weights: Some(ArrayView1::from(&weights)),
+                ..Comparisons::new(&[0, 1, 2, 0, 0, 3, 3], &[1, 2, 0, 1, 3, 0, 1], &winners, 4)
+            };
+            let groups = [0, 1, 2, 3, 4, 5, 6];
+            let result = covariance(&BRADLEY_TERRY, &comparisons, &groups).unwrap();
+            result.cov.into_diag()
+        };
+
+        for (&tiny, &small) in variances(1e-100).iter().zip(&variances(1e-14)) {
+            assert_relative_eq!(tiny, small, max_relative = 1e-9);
+        }
+    }
+
+    #[test]
+    fn test_covariance_needs_information() {
+        for scores in [
+            [1.0, 1.0, 1e10, 1e10],
+            [1.0, 1.0, 1e200, 1e200],
+            [1e-200, 1e200, 1e200, 1e200],
+        ] {
+            let kept: Vec<Comparison> = [(0, 1), (2, 3), (1, 2), (3, 0)]
+                .into_iter()
+                .enumerate()
+                .map(|(group, (x, y))| Comparison {
+                    x,
+                    y,
+                    win: 1.0,
+                    loss: 1.0,
+                    tie: 0.0,
+                    weight: 1.0,
+                    group,
+                })
+                .collect();
+            let fit = Fit {
+                scores: scores.into_iter().collect(),
+                present: vec![true; 4],
+                convergence: None,
+                v: None,
+            };
+
+            assert_eq!(
+                sandwich(&fit, &kept, 4, 0.0).unwrap_err(),
+                Error::ScoreRange
+            );
+        }
     }
 
     #[test]

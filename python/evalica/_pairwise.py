@@ -17,6 +17,16 @@ SCORES_OUT_OF_RANGE = "the scores do not fit in floating-point numbers; use brad
 ROUNDING = 1e-12
 """A standard error this small, relative to the score, is a rounding error."""
 
+WEAK_LINK = 1e-5
+"""The smallest share of the comparisons of a group of elements that must be with the other elements.
+
+The iterations of `bradley_terry` and `newman` move the scores of a group by about this share per cycle,
+so with less, they stop at the default tolerance of 1e-6 before the group gets to its place."""
+
+LARGEST_INVERSE = 1e7
+"""The largest entry of the inverse of an information matrix with a unit diagonal; its square times the machine
+epsilon bounds the relative rounding error of the covariance, here by 2%."""
+
 if TYPE_CHECKING:
     from collections.abc import Collection, Sized
 
@@ -128,6 +138,40 @@ def separation(matrix: npt.NDArray[np.floating]) -> list[list[int]]:
     order = sorted(heads, key=lambda head: (-int(reach[head, heads].sum()), head))
 
     return [[i for i in range(n) if leaders[i] == head] for head in order]
+
+
+def weakly_linked(matrix: npt.NDArray[np.floating], smoothing: float) -> list[list[int]]:
+    """
+    Return the groups of elements that were hardly compared with each other; the scores can be found with one group.
+
+    The smoothing counts as comparisons of every element with one more element.
+    """
+    n = len(matrix)
+    links = np.pad(matrix + matrix.T, (0, 1), constant_values=smoothing)
+    links[n, n] = 0.0
+    volumes = links.sum(axis=1)
+    members = {i: [i] for i in range(n + 1)}
+    groups = []
+
+    # Kannan, Vempala, and Vetta (2004), doi:10.1145/990308.990313: the conductance of a group is the share
+    # of its comparisons that are with the others. The smallest group joins the one it was compared with most.
+    while members:
+        smallest = min(members, key=lambda i: (volumes[i], i))
+        group = members.pop(smallest)
+        link = links[smallest].copy()
+        links[smallest] = links[:, smallest] = 0.0
+
+        if link.sum() > WEAK_LINK * volumes[smallest]:
+            closest = int(np.argmax(link))
+            link[closest] = 0.0
+            links[closest] += link
+            links[:, closest] += link
+            volumes[closest] += volumes[smallest]
+            members[closest] += group
+        else:
+            groups.append(sorted(i for i in group if i < n))
+
+    return sorted(group for group in groups if group)
 
 
 def counting(matrix: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]:
@@ -427,6 +471,41 @@ def pagerank(
     return scores, iterations, converged
 
 
+def _rescaled(laplacian: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """
+    Fix one element of a weighted Laplacian, make its diagonal a unit one, and return the factors of the rows.
+
+    The Laplacian changes in place; its diagonal follows from the other entries.
+    """
+    diagonal = -laplacian.sum(axis=1)
+
+    if not (diagonal > 0).all():
+        raise ScoreRangeError(SCORES_OUT_OF_RANGE)
+
+    # Only the differences of the log-scores are identified, so that of the element with the most information is 0;
+    # Higham (2002), Section 7.3, doi:10.1137/1.9780898718027: a unit diagonal makes the inverse accurate.
+    rescale: npt.NDArray[np.float64] = 1 / np.sqrt(diagonal)
+    rescale[np.argmax(diagonal)] = 0.0
+    laplacian *= rescale[:, np.newaxis]
+    laplacian *= rescale
+    np.fill_diagonal(laplacian, 1.0)
+
+    return rescale
+
+
+def _inverse(matrix: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Return the inverse of an information matrix with a unit diagonal, or raise an error if it is not accurate."""
+    try:
+        inverse: npt.NDArray[np.float64] = np.linalg.inv(matrix)
+    except np.linalg.LinAlgError:
+        raise ScoreRangeError(SCORES_OUT_OF_RANGE) from None
+
+    if not np.max(np.abs(inverse)) < LARGEST_INVERSE:
+        raise ScoreRangeError(SCORES_OUT_OF_RANGE)
+
+    return inverse
+
+
 def sandwich(
     xs: npt.NDArray[np.int64],
     ys: npt.NDArray[np.int64],
@@ -461,48 +540,52 @@ def sandwich(
     # Davidson (1970): a tie has the odds 2v against the geometric mean of the scores; without ties,
     # this is the model of Bradley and Terry (1952).
     difference = np.log(scores[xs]) - np.log(scores[ys])
-    win_share = expit(difference)
-    tie_share = (
-        expit(np.log(2) + np.log(v) - np.logaddexp(difference / 2, -difference / 2)) if v > 0 else np.zeros_like(total)
-    )
-    share = (1 - tie_share) * win_share + tie_share / 2
-    tie_curvature = total * tie_share * (1 - tie_share)
+    x_share, y_share = expit(difference), expit(-difference)
+    tie_odds = np.log(2 * v) - np.logaddexp(difference / 2, -difference / 2) if v > 0 else np.full_like(total, -np.inf)
+    tied, decided = expit(tie_odds), expit(-tie_odds)
+    lead = (x_share - y_share) / 2
+    tie_curvature = total * tied * decided
 
-    residual = wins + ties / 2 - total * share
-    curvature = total * (1 - tie_share) * win_share * (1 - win_share) + tie_curvature * (win_share - 0.5) ** 2
+    residual = wins * (decided * y_share + tied / 2) - losses * (decided * x_share + tied / 2) - ties * decided * lead
+    curvature = total * decided * x_share * y_share + tie_curvature * lead**2
 
     information = np.zeros((n, n))
-    np.add.at(information, (xs, xs), curvature)
-    np.add.at(information, (ys, ys), curvature)
     np.add.at(information, (xs, ys), -curvature)
     np.add.at(information, (ys, xs), -curvature)
+
+    if smoothing > 0:
+        # The smoothing adds a diagonal; Boyd and Vandenberghe (2004), Appendix A.5.5: the Schur complement
+        # eliminates the common scale of the scores.
+        anchors = smoothing / scale * scores / scores.mean()
+        information -= np.outer(anchors, anchors / anchors.sum())
+        np.fill_diagonal(information, 0.0)
+
+    rescale = _rescaled(information)
 
     contributions = np.zeros((n_clusters, n))
     np.add.at(contributions, (group, xs), residual)
     np.add.at(contributions, (group, ys), -residual)
+    contributions *= rescale
 
     tie_information = tie_curvature.sum()
 
     if tie_information > 0:
         # Boyd and Vandenberghe (2004), Appendix A.5.5: the Schur complement eliminates log v.
         cross = np.zeros(n)
-        np.add.at(cross, xs, tie_curvature * (0.5 - win_share))
-        np.add.at(cross, ys, -tie_curvature * (0.5 - win_share))
+        np.add.at(cross, xs, -tie_curvature * lead)
+        np.add.at(cross, ys, tie_curvature * lead)
+        cross *= rescale
         slope = cross / tie_information
+        tie_residual = np.bincount(group, ties * decided - (wins + losses) * tied, n_clusters)
 
         information -= np.outer(cross, slope)
-        contributions -= np.outer(np.bincount(group, ties - total * tie_share, n_clusters), slope)
+        contributions -= np.outer(tie_residual, slope)
 
-    if smoothing > 0:
-        information[np.diag_indices_from(information)] += smoothing / scale * scores / scores.mean()
-        bread = np.linalg.inv(information)
-    else:
-        mean = np.full_like(information, 1 / n)
-        bread = np.linalg.inv(information + mean) - mean  # Gutman & Xiao (2004), doi:10.2298/BMAT0429015G
-
+    bread = _inverse(information)
     meat = n_clusters / (n_clusters - 1) * contributions.T @ contributions
-    centre = np.eye(n) - 1 / n
-    cov: npt.NDArray[np.float64] = centre @ bread @ meat @ bread @ centre
+    bread *= rescale[:, np.newaxis]
+    bread -= bread.mean(axis=0)
+    cov: npt.NDArray[np.float64] = bread @ meat @ bread.T
 
     return (cov + cov.T) / 2
 

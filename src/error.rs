@@ -30,6 +30,11 @@ pub enum Error {
         /// The suggested remedy.
         hint: &'static str,
     },
+    /// Groups of elements were hardly compared with each other, so the scores cannot be found.
+    WeaklyLinked {
+        /// The groups.
+        groups: Vec<Vec<usize>>,
+    },
     /// The scores do not fit in floating-point numbers.
     ScoreRange,
     /// The tie parameter of Newman's method does not exist because there are ties but no wins.
@@ -52,7 +57,7 @@ impl Error {
             Self::InvalidWeight | Self::WeightOverflow | Self::WeightRange => "WeightError",
             Self::Separated { .. } => "SeparationError",
             Self::ScoreRange => "ScoreRangeError",
-            Self::TiesWithoutWins => "ScoresUndefinedError",
+            Self::WeaklyLinked { .. } | Self::TiesWithoutWins => "ScoresUndefinedError",
             Self::Value(_) => "ValueError",
         }
     }
@@ -83,6 +88,15 @@ impl fmt::Display for Error {
                     f,
                     "the scores do not exist because each group never lost to a later one: {}; {hint}",
                     listing.join(" > ")
+                )
+            }
+            Self::WeaklyLinked { groups } => {
+                let listing: Vec<String> = groups.iter().map(|group| format!("{group:?}")).collect();
+                write!(
+                    f,
+                    "the scores cannot be found because these groups were hardly compared with each other: {}; \
+                     add comparisons between them or rank each group alone",
+                    listing.join(", ")
                 )
             }
             Self::TiesWithoutWins => f.write_str(

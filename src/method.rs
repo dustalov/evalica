@@ -8,7 +8,7 @@ use crate::counting::{average_win_rate, counting};
 use crate::elo::elo;
 use crate::error::Error;
 use crate::linalg::{eigen, pagerank};
-use crate::utils::{Compared, compared, quantile, separation};
+use crate::utils::{Compared, compared, quantile, separation, weakly_linked};
 use crate::{Convergence, Winner};
 
 /// The default weight of a win.
@@ -274,6 +274,28 @@ impl Fit {
     }
 }
 
+/// The indices in the input of the groups of present elements.
+fn elements(groups: Vec<Vec<usize>>, present: &[bool]) -> Vec<Vec<usize>> {
+    let elements: Vec<usize> = (0..present.len()).filter(|&i| present[i]).collect();
+
+    groups
+        .into_iter()
+        .map(|group| group.into_iter().map(|i| elements[i]).collect())
+        .collect()
+}
+
+/// Returns an error if groups of elements were hardly compared with each other.
+fn check_links(matrix: &Array2<f64>, smoothing: f64, present: &[bool]) -> Result<(), Error> {
+    let groups = weakly_linked(&matrix.view(), smoothing);
+
+    if groups.len() > 1 {
+        let groups = elements(groups, present);
+        return Err(Error::WeaklyLinked { groups });
+    }
+
+    Ok(())
+}
+
 /// Divides the counts by their largest entry, so the iterative solvers never see large numbers.
 fn scale(matrix: &Array2<f64>) -> f64 {
     let max = matrix.iter().copied().fold(0.0, f64::max);
@@ -405,13 +427,7 @@ impl Method {
             let groups = separation(&(&result.wins + &result.ties).view());
 
             if groups.len() > 1 {
-                let elements: Vec<usize> = (0..comparisons.total)
-                    .filter(|&i| result.present[i])
-                    .collect();
-                let groups = groups
-                    .into_iter()
-                    .map(|group| group.into_iter().map(|i| elements[i]).collect())
-                    .collect();
+                let groups = elements(groups, &result.present);
                 return Err(Error::Separated { groups, hint });
             }
         }
@@ -466,12 +482,11 @@ impl Method {
                 } = self.compared(comparisons, weights, tie_weight)?;
                 let matrix = &wins + &ties;
                 let scale = scale(&matrix);
-                let (scores, convergence) = bradley_terry(
-                    &(matrix / scale).view(),
-                    smoothing / scale,
-                    tolerance,
-                    limit,
-                )?;
+                let matrix = matrix / scale;
+                let smoothing = smoothing / scale;
+                check_links(&matrix, smoothing, &present)?;
+                let (scores, convergence) =
+                    bradley_terry(&matrix.view(), smoothing, tolerance, limit)?;
                 Ok(fit(scores, present, Some(convergence), None))
             }
             Self::Newman(Newman {
@@ -490,13 +505,10 @@ impl Method {
                 }
 
                 let scale = scale(&(&wins + &ties));
-                let (scores, v, convergence) = newman(
-                    &(wins / scale).view(),
-                    &(ties / scale).view(),
-                    v_init,
-                    tolerance,
-                    limit,
-                )?;
+                let (wins, ties) = (wins / scale, ties / scale);
+                check_links(&(&wins + &ties), 0.0, &present)?;
+                let (scores, v, convergence) =
+                    newman(&wins.view(), &ties.view(), v_init, tolerance, limit)?;
                 Ok(fit(scores, present, Some(convergence), Some(v)))
             }
             Self::Eigen(Eigen { tolerance, limit }) => {
@@ -623,7 +635,12 @@ pub fn bootstrap<S: Data<Elem = f64>>(
             ..*comparisons
         }) {
             Ok(refit) => refit,
-            Err(Error::Separated { .. } | Error::ScoreRange | Error::TiesWithoutWins) => {
+            Err(
+                Error::Separated { .. }
+                | Error::WeaklyLinked { .. }
+                | Error::ScoreRange
+                | Error::TiesWithoutWins,
+            ) => {
                 draws.resize(draws.len() + comparisons.total, f64::NAN);
                 continue;
             }

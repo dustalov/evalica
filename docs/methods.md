@@ -19,6 +19,8 @@ Chatbot Arena switched from Elo to Bradley–Terry for these reasons ([LMSYS, 20
 
 A tie counts as half a win for each side; change `win_weight` and `tie_weight` to count it otherwise. `newman` estimates how likely ties are instead of fixing their weight. This is the model of [Davidson (1970)](https://doi.org/10.1080/01621459.1970.10481082), and `covariance` takes it too: the uncertainty of the tie parameter is part of the result, and without ties, the covariance is the one of Bradley–Terry.
 
+Both methods place two groups of models relative to each other only by the votes between the groups. When these are less than 0.001% of the votes of the smaller group, the iterations would stop before they find its place, so the methods raise `ScoresUndefinedError` and name the groups: collect more votes between them, or rank each group alone.
+
 ## When Elo Is Right, and When It Is Not
 
 Elo updates the ratings after every game, so the last games weigh more than the first. That is the point for chess players, whose skill changes. A model does not change between votes, and then Elo's dependence on the order is noise: shuffling the same votes changes the ranks ([Boubdir et al., 2023](https://aclanthology.org/2023.gem-1.28/)). In the [WebDev Arena case study](case-studies/webdev-arena.ipynb), Elo puts the 5th model by Bradley–Terry first, and five shuffles of the same votes move the ranks below it. Use Elo for a stream of games, and set its `k` for how fast the ratings should move.

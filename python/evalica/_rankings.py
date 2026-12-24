@@ -34,10 +34,15 @@ from ._pairwise import newman as newman_naive
 from ._pairwise import pagerank as pagerank_naive
 from ._pairwise import pairwise_scores as pairwise_scores_naive
 from ._pairwise import separation as separation_naive
+from ._pairwise import weakly_linked as weakly_linked_naive
 from ._solver import SOLVER, SolverName, _brzo, _check_solver
 
 T_contra = TypeVar("T_contra", bound=Hashable, contravariant=True)
 """The compared elements that a method takes."""
+
+
+WEAK = "add comparisons between them or rank each group alone"
+"""The suggested remedy when groups of elements were hardly compared with each other."""
 
 
 def _warn_unless_converged(method: str, limit: int, *, converged: bool) -> None:
@@ -102,6 +107,21 @@ def _compared(
 def _scale(matrix: npt.NDArray[np.float64]) -> float:
     """Return the largest entry; the iterative solvers divide the counts by it to never see large numbers."""
     return float(np.max(matrix, initial=0.0)) or 1.0
+
+
+def _check_links(
+    matrix: npt.NDArray[np.float64],
+    smoothing: float,
+    elements: pd.Index,
+    solver: SolverName,
+) -> None:
+    """Raise an error if groups of elements were hardly compared with each other."""
+    groups = (_brzo.weakly_linked if solver == "pyo3" else weakly_linked_naive)(matrix, smoothing)
+
+    if len(groups) > 1:
+        listing = ", ".join(str(elements[group].tolist()) for group in groups)
+        msg = f"the scores cannot be found because these groups were hardly compared with each other: {listing}; {WEAK}"
+        raise ScoresUndefinedError(msg)
 
 
 @dataclass(frozen=True)
@@ -492,6 +512,7 @@ def bradley_terry(
     scale = _scale(matrix)
     matrix /= scale
     smoothing_scaled = smoothing / scale
+    _check_links(matrix, smoothing_scaled, index[present], solver)
 
     scores: npt.NDArray[np.float64]
 
@@ -623,6 +644,7 @@ def newman(
 
     scale = _scale(win_matrix + tie_matrix)
     win_matrix, tie_matrix = win_matrix / scale, tie_matrix / scale
+    _check_links(win_matrix + tie_matrix, 0.0, index[present], solver)
 
     scores: npt.NDArray[np.float64]
 

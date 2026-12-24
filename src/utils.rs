@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_2_PI, FRAC_PI_2};
 use std::hash::Hash;
 use std::ops::AddAssign;
 
-use ndarray::{Array2, Array3, ArrayView1, ArrayView2, Axis, Zip};
+use ndarray::{Array2, Array3, ArrayView1, ArrayView2, Axis, Zip, s};
 use num_traits::{Float, Num};
 
 use crate::Winner;
@@ -208,6 +208,72 @@ pub fn compared(
         ties,
         present,
     })
+}
+
+/// The smallest share of the comparisons of a group of elements that must be with the other elements.
+///
+/// The iterations of Bradley–Terry and Newman move the scores of a group by about this share per cycle,
+/// so with less, they stop at the default tolerance of 1e-6 before the group gets to its place.
+pub const WEAK_LINK: f64 = 1e-5;
+
+/// Splits the elements into the groups that were hardly compared with each other; `matrix[[i, j]]` are the wins of `i`.
+///
+/// The scores of Bradley–Terry and Newman can be found when there is one group.
+/// The smoothing counts as comparisons of every element with one more element.
+#[must_use]
+pub fn weakly_linked(matrix: &ArrayView2<f64>, smoothing: f64) -> Vec<Vec<usize>> {
+    let n = matrix.nrows();
+    let mut links = Array2::from_elem((n + 1, n + 1), smoothing);
+    links
+        .slice_mut(s![..n, ..n])
+        .assign(&(matrix + &matrix.t()));
+    links[[n, n]] = 0.0;
+
+    let mut volumes = links.sum_axis(Axis(1));
+    let mut members: Vec<Vec<usize>> = (0..=n).map(|i| vec![i]).collect();
+    let mut left: Vec<usize> = (0..=n).collect();
+    let mut groups = Vec::new();
+
+    // Kannan, Vempala, and Vetta (2004), <https://doi.org/10.1145/990308.990313>: the conductance of a group is
+    // the share of its comparisons that are with the others. The smallest group joins the one it was compared with most.
+    while let Some(position) =
+        (0..left.len()).min_by(|&a, &b| volumes[left[a]].total_cmp(&volumes[left[b]]))
+    {
+        let smallest = left.remove(position);
+        let mut group = std::mem::take(&mut members[smallest]);
+        let mut link = links.row(smallest).to_owned();
+        links.row_mut(smallest).fill(0.0);
+        links.column_mut(smallest).fill(0.0);
+
+        let closest = left.iter().copied().reduce(|best, other| {
+            if link[other] > link[best] {
+                other
+            } else {
+                best
+            }
+        });
+
+        match closest {
+            Some(closest) if link.sum() > WEAK_LINK * volumes[smallest] => {
+                link[closest] = 0.0;
+                links.row_mut(closest).zip_mut_with(&link, |x, y| *x += y);
+                links
+                    .column_mut(closest)
+                    .zip_mut_with(&link, |x, y| *x += y);
+                volumes[closest] += volumes[smallest];
+                members[closest].append(&mut group);
+            }
+            _ => {
+                group.retain(|&i| i < n);
+                group.sort_unstable();
+                groups.push(group);
+            }
+        }
+    }
+
+    groups.retain(|group| !group.is_empty());
+    groups.sort_unstable();
+    groups
 }
 
 /// Splits the elements into the strongly connected groups of the graph where `i → j` when `matrix[[i, j]] > 0`.
@@ -514,7 +580,7 @@ pub mod fixtures {
 mod tests {
     use super::{
         Array2, Error, Winner, compared, fsum, index, matrices, ndtri, pairwise_scores, quantile,
-        separation, student_quantile,
+        separation, student_quantile, weakly_linked,
     };
 
     #[test]
@@ -703,6 +769,25 @@ mod tests {
             0.5,
         );
         assert!(matches!(negative, Err(Error::InvalidWeight)));
+    }
+
+    #[test]
+    fn test_weakly_linked() {
+        let of = |link: f64, smoothing: f64| {
+            let matrix = array![
+                [0.0, 2.0, link, 0.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [link, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 3.0, 0.0],
+            ];
+            weakly_linked(&matrix.view(), smoothing)
+        };
+
+        assert_eq!(of(1e-6, 0.0), vec![vec![0, 1], vec![2, 3]]);
+        assert_eq!(of(1e-4, 0.0), vec![vec![0, 1, 2, 3]]);
+        assert_eq!(of(0.0, 1e-9), vec![vec![0, 1], vec![2, 3]]);
+        assert_eq!(of(0.0, 1.0), vec![vec![0, 1, 2, 3]]);
+        assert_eq!(weakly_linked(&Array2::zeros((0, 0)).view(), 0.0).len(), 0);
     }
 
     #[test]
