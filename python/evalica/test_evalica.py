@@ -61,7 +61,7 @@ def test_version() -> None:
 def test_solver_errors_all_functions(monkeypatch: pytest.MonkeyPatch, algorithm: str) -> None:
     monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
 
-    with pytest.raises(evalica.SolverError, match="The 'pyo3' solver is not available; use 'naive'"):
+    with pytest.raises(evalica.SolverError, match="the 'pyo3' solver is not available; use 'naive'"):
         getattr(evalica, algorithm)(
             ["a", "b", "c"],
             ["b", "c", "a"],

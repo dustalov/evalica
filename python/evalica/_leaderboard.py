@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import numbers
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -48,12 +50,13 @@ Efron and Tibshirani (1993, p. 52): a standard error very seldom needs more than
 """
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, repr=False)
 class Leaderboard:
     """
     A ranking with uncertainty, best first.
 
     Read the scores with low and high; compare the elements with rank_low and rank_high.
+    It prints as the table of `to_frame`.
 
     Attributes:
         scores: The point estimates.
@@ -86,6 +89,10 @@ class Leaderboard:
     simultaneous: bool
     basis: Basis
     solver: SolverName
+
+    def __repr__(self) -> str:
+        """Return the table as text."""
+        return repr(self.to_frame())
 
     def to_frame(self) -> pd.DataFrame:
         """
@@ -1045,7 +1052,12 @@ def _score_table(scores: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, npt.
     data = scores.dropna(subset=columns)
     models = pd.Index(scores["model"].unique())
 
-    if not np.isfinite(data[columns].to_numpy(dtype=np.float64)).all():
+    for name in columns:
+        _check_numbers(data[name], name)
+
+    data = data.astype(dict.fromkeys(columns, np.float64))
+
+    if not np.isfinite(data[columns].to_numpy()).all():
         msg = "scores must be finite; leave out the rows without a score"
         raise ValueError(msg)
 
@@ -1087,16 +1099,36 @@ def _score_table(scores: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, npt.
     return numerator.astype(np.float64), denominator.astype(np.float64), codes.astype(np.intp)
 
 
+def _check_numbers(values: pd.Series, name: str) -> None:
+    """Check that the values are numbers or booleans; strings that look like numbers are not."""
+    if pd.api.types.is_numeric_dtype(values):
+        return
+
+    others = [value for value in values if not isinstance(value, (numbers.Real, Decimal, np.bool_))]
+
+    if others:
+        msg = (
+            f"{name} must hold numbers, not {others[0]!r}; map grades to numbers, such as 1 for correct and 0 for wrong"
+        )
+        raise ValueError(msg)
+
+
 def _check_table(scores: pd.DataFrame) -> list[str]:
     """Return the score columns after checking the shape of the table."""
     if not isinstance(scores, pd.DataFrame):
-        msg = "scores must be a pandas DataFrame with the columns model, item, and score"
+        msg = (
+            "scores must be a pandas DataFrame with the columns model, item, and score; "
+            "convert the tables of other libraries, such as with to_pandas in Polars"
+        )
         raise TypeError(msg)
 
     ratio = {"numerator", "denominator"} <= set(scores.columns)
 
     if ratio == ("score" in scores.columns) or not {"model", "item"} <= set(scores.columns):
-        msg = "scores needs the columns model, item, and either score or numerator and denominator"
+        msg = (
+            "scores needs the columns model, item, and either score or numerator and denominator, "
+            f"not {scores.columns.tolist()}; pandas.melt turns a wide table into a long one"
+        )
         raise ValueError(msg)
 
     keys = ["model", "item", "sample"] if "sample" in scores.columns else ["model", "item"]

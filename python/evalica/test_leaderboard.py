@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import re
 import warnings
+from decimal import Decimal
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 import hypothesis.strategies as st
@@ -987,6 +989,48 @@ def test_corrected_errors(human: pd.DataFrame, match: str) -> None:
 def test_leaderboard_needs_a_data_frame() -> None:
     with pytest.raises(TypeError, match="pandas DataFrame"):
         evalica.leaderboard([1.0, 0.0])  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize("value", ["C", "1.0", "", pd.Timestamp(0)])
+def test_leaderboard_needs_numbers(value: object) -> None:
+    scores = pd.DataFrame(
+        {"model": [*"aabb"], "item": [1, 2, 1, 2], "score": pd.Series([1, value, 0, 1], dtype=object)}
+    )
+
+    with pytest.raises(ValueError, match=re.escape(f"score must hold numbers, not {value!r}")):
+        evalica.leaderboard(scores)
+
+
+@pytest.mark.filterwarnings("ignore::evalica.AssumptionWarning")
+@pytest.mark.parametrize(
+    "scores",
+    [
+        pd.Series([True, False, False, True]),
+        pd.Series([Decimal(1), Decimal(0), Decimal(0), Decimal(1)]),
+        pd.Series([1, 0, 0, 1], dtype="Int64"),
+        pd.Series([1, False, *np.zeros(1, dtype=np.bool_), 1.0], dtype=object),
+    ],
+)
+def test_leaderboard_takes_any_numbers(scores: pd.Series) -> None:
+    table = pd.DataFrame({"model": [*"aabb"], "item": [1, 2, 1, 2]})
+
+    actual = evalica.leaderboard(table.assign(score=scores))
+    expected = evalica.leaderboard(table.assign(score=[1.0, 0.0, 0.0, 1.0]))
+
+    pd.testing.assert_frame_equal(actual.to_frame(), expected.to_frame())
+
+
+def test_leaderboard_names_the_columns() -> None:
+    wide = pd.DataFrame({"a": [1.0, 0.0], "b": [0.0, 1.0]})
+
+    with pytest.raises(ValueError, match=r"not \['a', 'b'\]; pandas.melt"):
+        evalica.leaderboard(wide)
+
+
+def test_leaderboard_prints_as_a_table() -> None:
+    board = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[0.1, 0.1])
+
+    assert str(board) == repr(board) == repr(board.to_frame())
 
 
 def test_corrected_needs_scores() -> None:

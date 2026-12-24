@@ -1110,7 +1110,7 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     ),
     "element outside index": (
         partial(evalica.counting, *X2, index=["a", "c"]),
-        TypeError,
+        ValueError,
         r"index has no \['b'\]",
     ),
     "repeated element": (
@@ -1452,5 +1452,5 @@ def test_warnings_have_one_base() -> None:
     ],
 )
 def test_unknown_solver(function: Callable[..., Any]) -> None:
-    with pytest.raises(evalica.SolverError, match=r"The 'rust' solver is not available; use .*'naive'"):
+    with pytest.raises(evalica.SolverError, match=r"the 'rust' solver is not available; use .*'naive'"):
         function(solver="rust")

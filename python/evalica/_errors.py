@@ -77,7 +77,7 @@ class InsufficientRatingsError(InsufficientDataError):
 
     def __str__(self) -> str:
         """Return the message."""
-        return "No units have at least 2 ratings."
+        return "no unit has two or more ratings"
 
 
 class NoVariationError(ValueError):
@@ -104,7 +104,7 @@ class UnknownDistanceError(ValueError):
 
     def __str__(self) -> str:
         """Return the message."""
-        return f"Unknown distance '{self.distance}'"
+        return f"unknown distance {self.distance!r}; use nominal, ordinal, interval, ratio or a function"
 
 
 class NonNumericRatingsError(TypeError):
@@ -126,7 +126,7 @@ class NonNumericRatingsError(TypeError):
     def __str__(self) -> str:
         """Return the message."""
         return (
-            f"The '{self.distance}' distance requires numeric ratings, got {self.value!r}; "
+            f"the '{self.distance}' distance requires numeric ratings, got {self.value!r}; "
             "convert the data first, e.g., with pd.to_numeric"
         )
 
@@ -273,7 +273,7 @@ class OneSidedPairsWarning(AssumptionWarning):
     def __str__(self) -> str:
         """Return the message."""
         return (
-            f"{len(self.pairs)} pairs have a win rate of 0 or 1 that no resample changes, so the intervals can be "
+            f"no resample changes a win rate of 0 or 1, as in {len(self.pairs)} of the pairs, so the intervals can be "
             "too narrow; covariance corrects this"
         )
 

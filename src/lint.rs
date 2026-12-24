@@ -452,7 +452,7 @@ mod tests {
                  (affects average_win_rate, bradley_terry, counting, eigen, elo, newman, pagerank)",
                 "SmallSampleWarning: only 1 comparisons for [0, 1, 2]; with fewer than 30, the intervals can be too narrow \
                  (affects bootstrap, covariance)",
-                "OneSidedPairsWarning: 1 pairs have a win rate of 0 or 1 that no resample changes, so the intervals \
+                "OneSidedPairsWarning: no resample changes a win rate of 0 or 1, as in 1 of the pairs, so the intervals \
                  can be too narrow; covariance corrects this (affects bootstrap(average_win_rate))",
             ]
         );
