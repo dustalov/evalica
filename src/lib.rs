@@ -46,8 +46,8 @@
 //! let clusters: Vec<usize> = (0..xs.len()).collect(); // every comparison is its own cluster
 //! let result = covariance(&method, &comparisons, &clusters)?;
 //!
-//! // confidence_level, simultaneous, n_simulations, seed
-//! let ranks = rank_covariance(&result.scores.view(), &result.cov.view(), 0.95, true, 10_000, Some(0))?.ranks;
+//! // n_clusters, confidence_level, simultaneous
+//! let ranks = rank_covariance(&result.scores.view(), &result.cov.view(), Some(&[result.n_clusters]), 0.95, true)?.ranks;
 //!
 //! assert_eq!(ranks.n_better.to_vec(), [0, 2, 0]); // two elements are clearly better than burger
 //! # Ok::<(), evalica::Error>(())

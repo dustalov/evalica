@@ -48,7 +48,7 @@ Every method goes through the same three steps:
 >>> X, Y, Draw = Winner.X, Winner.Y, Winner.Draw
 >>> winners = [X, Y, X, Y, Y, X, Draw, X] * 30
 >>> closed_form = covariance(bradley_terry, xs, ys, winners)
->>> rank_intervals(closed_form, random_state=0).to_frame()[["rank_low", "rank_high"]]
+>>> rank_intervals(closed_form).to_frame()[["rank_low", "rank_high"]]
    rank_low  rank_high
 a         1          1
 b         2          2

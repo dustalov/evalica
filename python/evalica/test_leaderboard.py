@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import warnings
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -10,7 +11,7 @@ import pandas as pd
 import pytest
 from hypothesis import assume, given
 from hypothesis.extra.numpy import arrays
-from scipy.special import ndtri
+from scipy.special import stdtr, stdtrit
 
 import evalica
 
@@ -21,7 +22,10 @@ if TYPE_CHECKING:
 
     from evalica import SolverName
 
-Z = float(ndtri(0.975))
+
+def _half_width(n_clusters: int) -> float:
+    """Return the half-width of a 95% interval in standard errors."""
+    return float(-stdtrit(n_clusters - 1, 0.025))
 
 
 @st.composite
@@ -30,6 +34,15 @@ def score_sets(draw: st.DrawFn) -> tuple[pd.Series[float], npt.NDArray[np.float6
     values = draw(arrays(np.float64, n, elements=st.floats(-10, 10), unique=True))
     stderr = draw(arrays(np.float64, n, elements=st.floats(0.01, 3)))
     return pd.Series(values, index=[f"m{i}" for i in range(n)]), stderr
+
+
+levels = st.floats(0.01, 0.999)
+
+
+def cluster_counts() -> st.SearchStrategy[int | list[int] | None]:
+    """Give an unknown number of clusters, one for all the elements, or one for each of up to seven."""
+    count = st.integers(2, 20_000)
+    return st.none() | count | st.lists(count, min_size=7, max_size=7)
 
 
 def _table(rng: np.random.Generator, n_items: int = 400, models: int = 4) -> pd.DataFrame:
@@ -41,11 +54,22 @@ def _table(rng: np.random.Generator, n_items: int = 400, models: int = 4) -> pd.
     return pd.DataFrame(rows, columns=["model", "item", "score", "cluster"])
 
 
-@given(data=score_sets(), simultaneous=st.booleans())
-def test_rank_bounds(data: tuple[pd.Series[float], npt.NDArray[np.float64]], *, simultaneous: bool) -> None:
+@given(data=score_sets(), confidence_level=levels, simultaneous=st.booleans())
+def test_rank_bounds(
+    data: tuple[pd.Series[float], npt.NDArray[np.float64]],
+    confidence_level: float,
+    *,
+    simultaneous: bool,
+) -> None:
     scores, stderr = data
-    board = evalica.rank_intervals(scores, stderr=stderr, simultaneous=simultaneous, n_simulations=500, random_state=0)
+    board = evalica.rank_intervals(
+        scores,
+        stderr=stderr,
+        confidence_level=confidence_level,
+        simultaneous=simultaneous,
+    )
 
+    assert not (board.better & board.better.T).to_numpy().any()
     assert list(board.scores) == sorted(scores, reverse=True)
     assert (board.rank_low >= 1).all()
     assert (board.rank_low <= board.rank_high).all()
@@ -62,11 +86,73 @@ def test_rank_bounds(data: tuple[pd.Series[float], npt.NDArray[np.float64]], *, 
     assert board.to_frame().index.equals(board.scores.index)
 
 
+@given(data=score_sets(), n_clusters=st.none() | st.integers(2, 100), confidence_level=levels)
+def test_ranks_follow_the_algorithm_of_bazylik_et_al(
+    data: tuple[pd.Series[float], npt.NDArray[np.float64]],
+    n_clusters: int | None,
+    confidence_level: float,
+) -> None:
+    scores, stderr = data
+    board = evalica.rank_intervals(scores, stderr=stderr, n_clusters=n_clusters, confidence_level=confidence_level)
+
+    # Bazylik et al. (2024), arXiv:2402.00192, Algorithm 2.1 with Holm: the hypothesis with the l-th smallest
+    # of the p-values is rejected when each of the first l is at most alpha / (their number + 1 - its place).
+    point, variance = scores.to_numpy(), stderr**2
+    pairs = [(i, j) for i in range(len(point)) for j in range(len(point)) if i != j]
+    statistics = [(point[i] - point[j]) / np.sqrt(variance[i] + variance[j]) for i, j in pairs]
+    p_values = stdtr(np.inf if n_clusters is None else n_clusters - 1, -np.array(statistics))
+    n_better, n_worse = np.zeros(len(point)), np.zeros(len(point))
+
+    for place, k in enumerate(np.argsort(p_values)):
+        if p_values[k] > (1 - confidence_level) / (len(pairs) - place) or p_values[k] >= 0.5:
+            break
+
+        n_worse[pairs[k][0]] += 1
+        n_better[pairs[k][1]] += 1
+
+    np.testing.assert_array_equal(board.rank_low[scores.index], 1 + n_better)
+    np.testing.assert_array_equal(board.rank_high[scores.index], len(point) - n_worse)
+
+
+@given(data=score_sets(), fewer=st.integers(2, 100), more=st.integers(2, 100), simultaneous=st.booleans())
+def test_fewer_clusters_claim_no_more(
+    data: tuple[pd.Series[float], npt.NDArray[np.float64]],
+    fewer: int,
+    more: int,
+    *,
+    simultaneous: bool,
+) -> None:
+    scores, stderr = data
+    boards = [
+        evalica.rank_intervals(scores, stderr=stderr, n_clusters=n_clusters, simultaneous=simultaneous)
+        for n_clusters in [min(fewer, more), max(fewer, more), None]
+    ]
+
+    for cautious, bold in itertools.pairwise(boards):
+        assert (cautious.better <= bold.better).to_numpy().all()
+        assert (cautious.rank_low <= bold.rank_low).all()
+        assert (cautious.rank_high >= bold.rank_high).all()
+        assert (cautious.low <= bold.low).all()
+        assert (cautious.high >= bold.high).all()
+
+
+def test_a_pair_has_the_clusters_of_its_smaller_element() -> None:
+    scores = pd.Series({"a": 4.4, "b": 2.2, "c": 0.0})
+    counts = pd.Series({"c": 5, "a": 1000, "b": 1000})
+    board = evalica.rank_intervals(scores, stderr=[0.5, 0.5, 0.5], n_clusters=counts)
+
+    # a - b and b - c have the same statistic, but the t-test of the second has only 4 degrees of freedom.
+    assert board.better.loc["a", "b"]
+    assert not board.better.loc["b", "c"]
+    half_widths = pd.Series({name: 0.5 * _half_width(count) for name, count in counts.items()})
+    np.testing.assert_allclose((board.high - board.scores)[counts.index], half_widths, rtol=1e-7)
+
+
 @given(data=score_sets())
 def test_tiny_stderr_gives_point_ranks(data: tuple[pd.Series[float], npt.NDArray[np.float64]]) -> None:
     scores = data[0].round()
     scores += np.arange(len(scores)) * 100
-    board = evalica.rank_intervals(scores, stderr=np.full(len(scores), 1e-3), n_simulations=500, random_state=0)
+    board = evalica.rank_intervals(scores, stderr=np.full(len(scores), 1e-3))
 
     expected = np.arange(1, len(scores) + 1)
     np.testing.assert_array_equal(board.rank_low, expected)
@@ -79,12 +165,8 @@ def test_relabelling_permutes(data: tuple[pd.Series[float], npt.NDArray[np.float
     permutation = np.random.default_rng(seed).permutation(len(scores))
     shuffled = scores.iloc[permutation]
 
-    board = evalica.rank_intervals(scores, stderr=pd.Series(stderr, index=scores.index), random_state=0)
-    board_shuffled = evalica.rank_intervals(
-        shuffled,
-        stderr=pd.Series(stderr, index=scores.index),
-        random_state=0,
-    )
+    board = evalica.rank_intervals(scores, stderr=pd.Series(stderr, index=scores.index))
+    board_shuffled = evalica.rank_intervals(shuffled, stderr=pd.Series(stderr, index=scores.index))
 
     pd.testing.assert_frame_equal(board.to_frame(), board_shuffled.to_frame().loc[board.scores.index])
 
@@ -93,8 +175,8 @@ def test_relabelling_permutes(data: tuple[pd.Series[float], npt.NDArray[np.float
 def test_stderr_is_diagonal_cov(data: tuple[pd.Series[float], npt.NDArray[np.float64]]) -> None:
     scores, stderr = data
 
-    from_stderr = evalica.rank_intervals(scores, stderr=stderr, n_simulations=500, random_state=1)
-    from_cov = evalica.rank_intervals(scores, cov=np.diag(stderr**2), n_simulations=500, random_state=1)
+    from_stderr = evalica.rank_intervals(scores, stderr=stderr)
+    from_cov = evalica.rank_intervals(scores, cov=np.diag(stderr**2))
 
     pd.testing.assert_frame_equal(from_stderr.to_frame(), from_cov.to_frame())
     assert from_stderr.basis == "summaries"
@@ -103,7 +185,7 @@ def test_stderr_is_diagonal_cov(data: tuple[pd.Series[float], npt.NDArray[np.flo
 
 def test_separated_and_tied() -> None:
     scores = pd.Series({"a": 10.0, "b": 9.9, "c": 0.0})
-    board = evalica.rank_intervals(scores, stderr=[1.0, 1.0, 1.0], random_state=0)
+    board = evalica.rank_intervals(scores, stderr=[1.0, 1.0, 1.0])
 
     assert board.rank_low.to_dict() == {"a": 1, "b": 1, "c": 3}
     assert board.rank_high.to_dict() == {"a": 2, "b": 2, "c": 3}
@@ -153,11 +235,23 @@ def _same(board: evalica.Leaderboard, reference: evalica.Leaderboard) -> None:
 
 
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
-@given(data=draw_sets(), simultaneous=st.booleans())
-def test_solvers_agree_on_draws(data: tuple[pd.Series[float], npt.NDArray[np.float64]], *, simultaneous: bool) -> None:
+@given(data=draw_sets(), n_clusters=cluster_counts(), simultaneous=st.booleans())
+def test_solvers_agree_on_draws(
+    data: tuple[pd.Series[float], npt.NDArray[np.float64]],
+    n_clusters: int | list[int] | None,
+    *,
+    simultaneous: bool,
+) -> None:
     scores, samples = data
+    n_clusters = n_clusters[: len(scores)] if isinstance(n_clusters, list) else n_clusters
     naive, pyo3 = (
-        evalica.rank_intervals(scores, draws=samples, simultaneous=simultaneous, solver=solver)
+        evalica.rank_intervals(
+            scores,
+            draws=samples,
+            n_clusters=n_clusters,
+            simultaneous=simultaneous,
+            solver=solver,
+        )
         for solver in ("naive", "pyo3")
     )
 
@@ -166,20 +260,23 @@ def test_solvers_agree_on_draws(data: tuple[pd.Series[float], npt.NDArray[np.flo
 
 
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
-@given(data=score_sets(), simultaneous=st.booleans())
+@given(data=score_sets(), n_clusters=cluster_counts(), confidence_level=levels, simultaneous=st.booleans())
 def test_solvers_agree_on_stderr(
     data: tuple[pd.Series[float], npt.NDArray[np.float64]],
+    n_clusters: int | list[int] | None,
+    confidence_level: float,
     *,
     simultaneous: bool,
 ) -> None:
     scores, stderr = data
+    n_clusters = n_clusters[: len(scores)] if isinstance(n_clusters, list) else n_clusters
     naive, pyo3 = (
         evalica.rank_intervals(
             scores,
             stderr=stderr,
+            n_clusters=n_clusters,
+            confidence_level=confidence_level,
             simultaneous=simultaneous,
-            n_simulations=300,
-            random_state=0,
             solver=solver,
         )
         for solver in ("naive", "pyo3")
@@ -219,8 +316,11 @@ def test_bootstrap_draws() -> None:
         ({"draws": pd.DataFrame(np.ones((3, 3)), columns=["a", "b", "b"])}, "unique labels"),
         ({"draws": np.array([[1.0, np.nan], [0.5, np.nan]])}, r"at least two draws: \['b'\]"),
         ({"draws": np.array([[1.0, 0.0], [0.5, np.nan]])}, r"at least two draws: \['b'\]"),
-        ({"stderr": [1.0, 1.0], "n_simulations": 0}, "n_simulations must be a positive integer"),
-        ({"stderr": [1.0, 1.0], "n_simulations": 10.5}, "n_simulations must be a positive integer"),
+        ({"stderr": [1.0, 1.0], "n_clusters": 1}, "n_clusters must be whole numbers of at least 2"),
+        ({"stderr": [1.0, 1.0], "n_clusters": [10, 10.5]}, "n_clusters must be whole numbers of at least 2"),
+        ({"stderr": [1.0, 1.0], "n_clusters": np.inf}, "n_clusters must be whole numbers of at least 2"),
+        ({"stderr": [1.0, 1.0], "n_clusters": [10]}, r"n_clusters must be one number or have 2 values, not \(1,\)"),
+        ({"stderr": [1.0, 1.0], "n_clusters": pd.Series({"a": 10})}, r"n_clusters has no values for \['b'\]"),
         ({"stderr": [1.0, 1.0], "confidence_level": 1.0}, "confidence_level"),
         ({"cov": np.array([[1.0, np.inf], [np.inf, 1.0]])}, "cov must be finite"),
         ({"draws": np.array([[1.0, 0.0], [np.inf, 0.0]])}, "draws must be finite or NaN"),
@@ -251,18 +351,19 @@ def test_rank_intervals_needs_series() -> None:
 
 def test_leaderboard_matches_inspect_stderr() -> None:
     df = _table(np.random.default_rng(0)).drop(columns="cluster")
-    board = evalica.leaderboard(df, random_state=0)
+    board = evalica.leaderboard(df)
 
     grouped = df.groupby("model")["score"]
     expected: pd.Series[float] = grouped.std(ddof=1) / np.sqrt(grouped.size())
 
     np.testing.assert_allclose(board.scores.sort_index(), grouped.mean(), rtol=1e-12)
-    np.testing.assert_allclose(((board.high - board.low) / (2 * Z)).sort_index(), expected, rtol=1e-12)
+    stderr = (board.high - board.low) / (2 * _half_width(400))
+    np.testing.assert_allclose(stderr.sort_index(), expected, rtol=1e-7)
 
 
 def test_leaderboard_clustered_is_cr1() -> None:
     df = _table(np.random.default_rng(1))
-    board = evalica.leaderboard(df, random_state=0)
+    board = evalica.leaderboard(df)
 
     for model, rows in df.groupby("model"):
         residuals = rows["score"] - rows["score"].mean()
@@ -270,7 +371,7 @@ def test_leaderboard_clustered_is_cr1() -> None:
         clusters, n = len(sums), len(rows)
         expected = np.sqrt(clusters / (clusters - 1) * (sums**2).sum()) / n
 
-        assert (board.high[model] - board.low[model]) / (2 * Z) == pytest.approx(expected, rel=1e-12)
+        assert (board.high[model] - board.low[model]) / (2 * _half_width(clusters)) == pytest.approx(expected, rel=1e-7)
 
 
 def test_leaderboard_samples_are_averaged() -> None:
@@ -280,7 +381,7 @@ def test_leaderboard_samples_are_averaged() -> None:
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
-        board = evalica.leaderboard(doubled, random_state=0)
+        board = evalica.leaderboard(doubled)
 
     np.testing.assert_allclose(board.scores, 0.5)
     assert board.scores.index.isin(averaged["model"]).all()
@@ -291,8 +392,8 @@ def test_leaderboard_ratio_with_unit_denominators_is_mean() -> None:
     ratio = df.rename(columns={"score": "numerator"}).assign(denominator=1.0)
 
     pd.testing.assert_frame_equal(
-        evalica.leaderboard(df, random_state=0).to_frame(),
-        evalica.leaderboard(ratio, random_state=0).to_frame(),
+        evalica.leaderboard(df).to_frame(),
+        evalica.leaderboard(ratio).to_frame(),
     )
 
 
@@ -303,7 +404,7 @@ def test_leaderboard_ratio_matches_bootstrap() -> None:
         (f"m{m}", i, rng.binomial(int(words[i]), 0.1 + 0.02 * m), words[i]) for m in range(3) for i in range(len(words))
     ]
     df = pd.DataFrame(rows, columns=["model", "item", "numerator", "denominator"])
-    board = evalica.leaderboard(df, random_state=0)
+    board = evalica.leaderboard(df)
 
     wide = df.pivot_table(index="item", columns="model", values=["numerator", "denominator"])
     resamples = rng.integers(0, len(words), size=(2000, len(words)))
@@ -312,7 +413,7 @@ def test_leaderboard_ratio_matches_bootstrap() -> None:
     bootstrap_se = pd.Series((numerator / denominator).std(axis=0, ddof=1), index=wide["numerator"].columns)
 
     np.testing.assert_allclose(
-        ((board.high - board.low) / (2 * Z)).sort_index(),
+        ((board.high - board.low) / (2 * _half_width(600))).sort_index(),
         bootstrap_se.sort_index(),
         rtol=0.1,
     )
@@ -325,7 +426,7 @@ def test_leaderboard_item_without_scores() -> None:
     )
 
     with pytest.warns(UserWarning, match="with fewer than"):
-        board = evalica.leaderboard(scores, random_state=0)
+        board = evalica.leaderboard(scores)
 
     assert board.missing.to_dict() == {"a": 0.25, "b": 0.25}
 
@@ -334,7 +435,7 @@ def test_leaderboard_ragged() -> None:
     df = _table(np.random.default_rng(5)).drop(columns="cluster")
     ragged = df[~((df["model"] == "m0") & (df["item"].str[1:].astype(int) % 4 == 0))]
 
-    board = evalica.leaderboard(ragged, random_state=0)
+    board = evalica.leaderboard(ragged)
 
     assert board.missing["m0"] == pytest.approx(0.25)
     assert (board.missing.drop("m0") == 0).all()
@@ -343,7 +444,7 @@ def test_leaderboard_ragged() -> None:
     assert board.scores["m0"] == pytest.approx(m0.mean())
     residuals = m0 - m0.mean()
     expected = np.sqrt(len(m0) / (len(m0) - 1) * (residuals**2).sum()) / len(m0)
-    assert (board.high["m0"] - board.low["m0"]) / (2 * Z) == pytest.approx(expected, rel=1e-12)
+    assert (board.high["m0"] - board.low["m0"]) / (2 * _half_width(len(m0))) == pytest.approx(expected, rel=1e-7)
 
 
 def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
@@ -352,11 +453,11 @@ def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
     part = pd.DataFrame({"model": "b", "item": range(20), "cluster": np.arange(20) // 2, "score": rng.random(20)})
 
     with pytest.warns(UserWarning, match=r"only 10 clusters for \['b'\]"):
-        board = evalica.leaderboard(pd.concat([full, part]), random_state=0)
+        board = evalica.leaderboard(pd.concat([full, part]))
 
     sums = (part["score"] - part["score"].mean()).groupby(part["cluster"]).sum()
     expected = np.sqrt(10 / 9 * (sums**2).sum()) / len(part)
-    assert (board.high["b"] - board.low["b"]) / (2 * Z) == pytest.approx(expected, rel=1e-12)
+    assert (board.high["b"] - board.low["b"]) / (2 * _half_width(10)) == pytest.approx(expected, rel=1e-7)
 
 
 @pytest.mark.parametrize("score", [0.0, 0.1, 1.0])
@@ -365,7 +466,7 @@ def test_leaderboard_warns_about_intervals_without_width(score: float) -> None:
     df.loc[df["model"] == "m0", "score"] = score
 
     with pytest.warns(UserWarning, match=r"the intervals of \['m0'\] have no width"):
-        board = evalica.leaderboard(df, random_state=0)
+        board = evalica.leaderboard(df)
 
     np.testing.assert_allclose([board.low["m0"], board.high["m0"]], score, rtol=1e-12)
 
@@ -467,23 +568,24 @@ def test_rank_intervals_turn_over_with_the_winners(method: evalica.RankingMethod
 )
 def test_rank_intervals_of_a_bootstrap(method: str) -> None:
     result = evalica.bootstrap(getattr(evalica, method), *_random_votes(0), n_resamples=200, random_state=0)
-    assert (result.n_resamples, result.confidence_level) == (200, 0.95)
+    assert (result.n_resamples, result.n_clusters, result.confidence_level) == (200, 300, 0.95)
 
     scores, draws = result.result.scores, result.distribution
 
     if method in {"bradley_terry", "newman"}:
         scores, draws = scores.transform(np.log), draws.transform(np.log)
 
-    _same(evalica.rank_intervals(result), evalica.rank_intervals(scores, draws=draws))
+    _same(evalica.rank_intervals(result), evalica.rank_intervals(scores, draws=draws, n_clusters=300))
 
 
 def test_rank_intervals_of_a_covariance() -> None:
     fit = evalica.covariance(evalica.bradley_terry, *_random_votes(0))
-    explicit = evalica.rank_intervals(fit.scores, cov=fit.cov, random_state=0)
-    _same(evalica.rank_intervals(fit, random_state=0), explicit)
+    assert fit.n_clusters == 300
+    explicit = evalica.rank_intervals(fit.scores, cov=fit.cov, n_clusters=300)
+    _same(evalica.rank_intervals(fit), explicit)
 
 
-@pytest.mark.parametrize("name", ["cov", "draws", "stderr"])
+@pytest.mark.parametrize("name", ["cov", "draws", "stderr", "n_clusters"])
 def test_rank_intervals_of_a_result_take_no_uncertainty(name: str) -> None:
     fit = evalica.covariance(evalica.bradley_terry, *_random_votes(0))
 
@@ -525,7 +627,7 @@ def test_covariance_is_centred_with_many_votes() -> None:
     matrix = cov.to_numpy()
 
     np.testing.assert_allclose(matrix.sum(axis=1), 0, atol=1e-12 * np.abs(matrix).max())
-    evalica.rank_intervals(pd.Series(np.zeros(len(cov)), index=cov.index), cov=cov, n_simulations=100)
+    evalica.rank_intervals(pd.Series(np.zeros(len(cov)), index=cov.index), cov=cov)
 
 
 def _judged(
@@ -558,8 +660,8 @@ def test_useless_judge_falls_back_to_humans(cluster_size: int | None) -> None:
         constant["cluster"] = constant["item"] // cluster_size
         human["cluster"] = human["item"] // cluster_size
 
-    board = evalica.leaderboard(constant, human=human, random_state=0).to_frame()
-    alone = evalica.leaderboard(human, random_state=0).to_frame()
+    board = evalica.leaderboard(constant, human=human).to_frame()
+    alone = evalica.leaderboard(human).to_frame()
 
     pd.testing.assert_frame_equal(board[["score", "low", "high"]], alone[["score", "low", "high"]])
 
@@ -571,7 +673,7 @@ def test_corrected_warns_on_few_human_scores() -> None:
     with pytest.warns(
         UserWarning, match=r"only 12 items with human scores for \['m0', 'm1', 'm2'\]; with fewer than 300"
     ):
-        evalica.leaderboard(judge, human=few, random_state=0)
+        evalica.leaderboard(judge, human=few)
 
 
 def test_corrected_needs_two_human_clusters() -> None:
@@ -603,8 +705,8 @@ def test_perfect_judge_matches_judge_alone() -> None:
     judge, _, _, _ = _judged(4)
     human = judge[judge["item"] % 5 == 0]
 
-    corrected = evalica.leaderboard(judge, human=human, random_state=0)
-    alone = evalica.leaderboard(judge, random_state=0)
+    corrected = evalica.leaderboard(judge, human=human)
+    alone = evalica.leaderboard(judge)
 
     np.testing.assert_allclose(corrected.scores.sort_index(), alone.scores.sort_index(), atol=1e-3)
     np.testing.assert_allclose(
@@ -619,7 +721,7 @@ def test_corrected_coverage() -> None:
 
     for seed in range(200):
         judge, human, _, _ = _judged(100 + seed, models=1, items=600, accuracy=0.8)
-        board = evalica.leaderboard(judge, human=human, random_state=0)
+        board = evalica.leaderboard(judge, human=human)
         hits += board.low.iloc[0] <= 0.5 <= board.high.iloc[0]
 
     assert 0.9 <= hits / 200 <= 0.99
@@ -701,7 +803,7 @@ def pair_problems(draw: st.DrawFn) -> PairProblem:
     labels = [f"m{i}" for i in range(n)]
     scores = draw(arrays(np.float64, n, elements=st.floats(-5, 5)))
     stderr = draw(arrays(np.float64, n, elements=st.floats(0.01, 2)))
-    board = evalica.rank_intervals(pd.Series(scores, index=labels), stderr=stderr, n_simulations=200, random_state=0)
+    board = evalica.rank_intervals(pd.Series(scores, index=labels), stderr=stderr)
     index = pd.Index([f"m{i}" for i in draw(st.permutations(range(n + absent)))])
     return PairProblem(board, index)
 

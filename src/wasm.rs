@@ -23,7 +23,6 @@ const N_RESAMPLES: usize = 5000;
 const CONFIDENCE_LEVEL: f64 = 0.95;
 const BOOTSTRAP_N_RESAMPLES: usize = 1000;
 const BOOTSTRAP_METHOD: &str = "percentile";
-const N_SIMULATIONS: usize = 10_000;
 
 #[wasm_bindgen]
 extern "C" {
@@ -100,20 +99,21 @@ export interface BootstrapOptions extends CovarianceOptions {
     randomState?: number | bigint;
 }
 
-/** The options of the rank intervals. */
-export interface RankIntervalsOptions {
+/** The options of the rank intervals of the results of `covariance` and `bootstrap`. */
+export interface ResultRankIntervalsOptions {
     /** The confidence level; 0.95 by default. */
     confidenceLevel?: number;
     /** Whether the level holds for all the ranks at once; true by default. */
     simultaneous?: boolean;
 }
 
-/** The options of the rank intervals from a covariance. */
-export interface SimulationOptions extends RankIntervalsOptions {
-    /** The number of simulated normal deviations; 10000 by default. */
-    nSimulations?: number;
-    /** The seed, which makes the result reproducible. */
-    randomState?: number | bigint;
+/** The options of `rankIntervals` and `rankIntervalsFromCovariance`. */
+export interface RankIntervalsOptions extends ResultRankIntervalsOptions {
+    /**
+     * The number of independent clusters behind the draws or the covariance, or of items when they are independent:
+     * one for all the elements, or one per element. By default, it is taken as large, and the t-tests become normal.
+     */
+    nClusters?: number | ArrayLike<number>;
 }
 
 /** The options of `nextPairs`. */
@@ -262,7 +262,7 @@ pub struct AlphaBootstrap {
     pub distribution: Vec<f64>,
 }
 
-/// Rank intervals from bootstrap draws, in the order of the elements.
+/// Rank intervals, in the order of the elements.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Debug, PartialEq)]
 pub struct RankIntervals {
@@ -272,9 +272,9 @@ pub struct RankIntervals {
     /// The worst rank that each element can have.
     #[wasm_bindgen(js_name = "rankHigh")]
     pub rank_high: Vec<usize>,
-    /// The lower bounds of the per-element percentile intervals.
+    /// The lower bounds of the per-element intervals: percentiles of the draws, or Student's t for a covariance.
     pub low: Vec<f64>,
-    /// The upper bounds of the per-element percentile intervals.
+    /// The upper bounds of the per-element intervals.
     pub high: Vec<f64>,
     /// The share of the draws without a score for each element.
     pub missing: Vec<f64>,
@@ -317,22 +317,26 @@ pub struct Covariance {
     pub v: Option<f64>,
     /// The covariance of the log-scores, row-major.
     pub cov: Vec<f64>,
+    /// The number of clusters that have comparisons; without clusters, of these comparisons.
+    #[wasm_bindgen(js_name = "nClusters")]
+    pub n_clusters: usize,
 }
 
 #[wasm_bindgen]
 impl Covariance {
-    /// Finds the rank intervals of the elements, as `evalica.rank_intervals(result)` in Python,
-    /// which draws the normal deviations from another generator.
+    /// Finds the rank intervals of the elements, as `evalica.rank_intervals(result)` in Python.
     ///
     /// # Errors
     ///
-    /// Throws a `ValueError` when the confidence level is outside (0, 1), or `nSimulations` is zero.
+    /// Throws a `ValueError` when the confidence level is outside (0, 1).
     #[wasm_bindgen(js_name = "rankIntervals")]
     pub fn rank_intervals(
         &self,
-        #[wasm_bindgen(unchecked_optional_param_type = "SimulationOptions")] options: &JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
+        options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        rank_intervals_from_covariance_wasm(&self.scores, &self.cov, options)
+        let options = RankOptions::of_result(options, self.n_clusters)?;
+        ranks_from_covariance(&self.scores, &self.cov, &options)
     }
 }
 
@@ -356,6 +360,9 @@ pub struct Bootstrap {
     pub missing: Vec<f64>,
     /// The draws, row-major: one row of the scored elements per resample, with `NaN` for a missing draw.
     pub distribution: Vec<f64>,
+    /// The number of clusters that the resamples draw from; without clusters, of the comparisons.
+    #[wasm_bindgen(js_name = "nClusters")]
+    pub n_clusters: usize,
     compares_ratios: bool,
 }
 
@@ -371,17 +378,20 @@ impl Bootstrap {
     #[wasm_bindgen(js_name = "rankIntervals")]
     pub fn rank_intervals(
         &self,
-        #[wasm_bindgen(unchecked_optional_param_type = "RankIntervalsOptions")] options: &JsValue,
+        #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
+        options: &JsValue,
     ) -> Result<RankIntervals, Error> {
+        let options = RankOptions::of_result(options, self.n_clusters)?;
+
         if !self.compares_ratios {
-            return rank_intervals_wasm(&self.scores, &self.distribution, options);
+            return ranks_from_draws(&self.scores, &self.distribution, &options);
         }
 
         let logarithms = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
-        rank_intervals_wasm(
+        ranks_from_draws(
             &logarithms(&self.scores),
             &logarithms(&self.distribution),
-            options,
+            &options,
         )
     }
 }
@@ -518,6 +528,49 @@ impl Options {
     fn finish(self) -> Result<(), Error> {
         self.0.first().map_or(Ok(()), |(name, _)| {
             Err(Error::Value(format!("unknown option {name:?}")))
+        })
+    }
+}
+
+/// The options of the rank intervals.
+struct RankOptions {
+    n_clusters: Option<Vec<usize>>,
+    confidence_level: f64,
+    simultaneous: bool,
+}
+
+impl RankOptions {
+    /// Reads the options for the scores of the caller, who may know the number of clusters.
+    fn read(options: &JsValue) -> Result<Self, Error> {
+        let mut options = Options::new(options)?;
+        let n_clusters = options
+            .take("nClusters", "a number or an array of numbers", |value| {
+                value
+                    .as_f64()
+                    .map(|count| vec![count])
+                    .or_else(|| value.is_object().then(|| Float64Array::new(value).to_vec()))
+            })?
+            .map(|counts| indices("nClusters", &counts))
+            .transpose()?;
+        Self::finish(options, n_clusters)
+    }
+
+    /// Reads the options for a result, which has its own number of clusters.
+    fn of_result(options: &JsValue, n_clusters: usize) -> Result<Self, Error> {
+        Self::finish(Options::new(options)?, Some(vec![n_clusters]))
+    }
+
+    fn finish(mut options: Options, n_clusters: Option<Vec<usize>>) -> Result<Self, Error> {
+        let confidence_level = options
+            .number("confidenceLevel")?
+            .unwrap_or(CONFIDENCE_LEVEL);
+        let simultaneous = options.flag("simultaneous")?.unwrap_or(true);
+        options.finish()?;
+
+        Ok(Self {
+            n_clusters,
+            confidence_level,
+            simultaneous,
         })
     }
 }
@@ -1036,19 +1089,21 @@ pub fn alpha_bootstrap_wasm(
 /// # Errors
 ///
 /// Throws a `ValueError` when the scores are not finite, the draws do not fit the scores,
-/// an element has fewer than two draws, or the confidence level is outside (0, 1).
+/// an element has fewer than two draws, `nClusters` has a number below 2 or the wrong length,
+/// or the confidence level is outside (0, 1).
 pub fn rank_intervals_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] scores: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] draws: &[f64],
     #[wasm_bindgen(unchecked_optional_param_type = "RankIntervalsOptions")] options: &JsValue,
 ) -> Result<RankIntervals, Error> {
-    let mut options = Options::new(options)?;
-    let confidence_level = options
-        .number("confidenceLevel")?
-        .unwrap_or(CONFIDENCE_LEVEL);
-    let simultaneous = options.flag("simultaneous")?.unwrap_or(true);
-    options.finish()?;
+    ranks_from_draws(scores, draws, &RankOptions::read(options)?)
+}
 
+fn ranks_from_draws(
+    scores: &[f64],
+    draws: &[f64],
+    options: &RankOptions,
+) -> Result<RankIntervals, Error> {
     let n = scores.len();
 
     if n > 0 && draws.len() % n != 0 {
@@ -1062,10 +1117,11 @@ pub fn rank_intervals_wasm(
     let result = rank_draws(
         &ArrayView1::from(scores),
         &draws,
-        confidence_level,
-        simultaneous,
+        options.n_clusters.as_deref(),
+        options.confidence_level,
+        options.simultaneous,
     )?;
-    let threshold = few_draws(confidence_level);
+    let threshold = few_draws(options.confidence_level);
     let present: Vec<usize> = draws
         .columns()
         .into_iter()
@@ -1075,7 +1131,7 @@ pub fn rank_intervals_wasm(
 
     if let Some(fewest) = few.iter().map(|&i| present[i]).min() {
         warn(&format!(
-            "only {fewest} draws for {few:?}; with fewer than {threshold}, elements can look clearly better by chance"
+            "only {fewest} draws for {few:?}; with fewer than {threshold}, the intervals can be too narrow"
         ));
     }
 
@@ -1089,28 +1145,28 @@ pub fn rank_intervals_wasm(
 
 #[wasm_bindgen(js_name = "rankIntervalsFromCovariance")]
 /// Finds the rank intervals of the scores from their covariance, as `evalica.rank_intervals(scores, cov=...)`
-/// in Python, which draws the normal deviations from another generator.
+/// in Python.
 ///
-/// The covariance is row-major, such as the `cov` of `covariance(...)` with its `scores`.
+/// The covariance is row-major, such as the `cov` of `covariance(...)` with its `scores` and `nClusters`.
 ///
 /// # Errors
 ///
 /// Throws a `ValueError` when the scores are not finite, the covariance is not a symmetric positive
-/// semi-definite matrix of their size, the confidence level is outside (0, 1), or `nSimulations` is zero.
+/// semi-definite matrix of their size, `nClusters` has a number below 2 or the wrong length,
+/// or the confidence level is outside (0, 1).
 pub fn rank_intervals_from_covariance_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] scores: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] cov: &[f64],
-    #[wasm_bindgen(unchecked_optional_param_type = "SimulationOptions")] options: &JsValue,
+    #[wasm_bindgen(unchecked_optional_param_type = "RankIntervalsOptions")] options: &JsValue,
 ) -> Result<RankIntervals, Error> {
-    let mut options = Options::new(options)?;
-    let confidence_level = options
-        .number("confidenceLevel")?
-        .unwrap_or(CONFIDENCE_LEVEL);
-    let simultaneous = options.flag("simultaneous")?.unwrap_or(true);
-    let n_simulations = options.count("nSimulations")?.unwrap_or(N_SIMULATIONS);
-    let random_state = options.seed()?;
-    options.finish()?;
+    ranks_from_covariance(scores, cov, &RankOptions::read(options)?)
+}
 
+fn ranks_from_covariance(
+    scores: &[f64],
+    cov: &[f64],
+    options: &RankOptions,
+) -> Result<RankIntervals, Error> {
     let n = scores.len();
 
     if cov.len() != n * n {
@@ -1123,10 +1179,9 @@ pub fn rank_intervals_from_covariance_wasm(
     let result = rank_covariance(
         &ArrayView1::from(scores),
         &ArrayView2::from_shape((n, n), cov)?,
-        confidence_level,
-        simultaneous,
-        n_simulations,
-        random_state,
+        options.n_clusters.as_deref(),
+        options.confidence_level,
+        options.simultaneous,
     )?;
 
     Ok(RankIntervals::from_ranks(
@@ -1332,6 +1387,7 @@ pub fn bootstrap_wasm(
         stderr: Vec::new(),
         missing: Vec::new(),
         distribution: draws.iter().copied().collect(),
+        n_clusters: n_groups,
         compares_ratios: method.0.compares_ratios(),
     };
 
@@ -1386,6 +1442,7 @@ pub fn covariance_wasm(
         iterations: ranking.iterations,
         v: ranking.v,
         cov: result.cov.iter().copied().collect(),
+        n_clusters: result.n_clusters,
     })
 }
 
@@ -1571,14 +1628,20 @@ mod tests {
         let scores = [3.0, 2.9, 1.0, 0.0, -0.2];
         let run = |options| rank_intervals_from_covariance_wasm(&scores, &cov, &options).unwrap();
 
-        let result = run(options! { randomState: 0 });
+        let result = run(NONE);
         assert_eq!(result.rank_low, vec![1, 1, 3, 4, 4]);
         assert_eq!(result.rank_high, vec![2, 2, 3, 5, 5]);
         assert_eq!(result.missing, vec![0.0; 5]);
         assert_abs_diff_eq!(result.low[0], 2.608_007_203_091_989, epsilon = 1e-12);
 
-        let alone = run(options! { confidenceLevel: 0.9, simultaneous: false, nSimulations: 500 });
+        let alone = run(options! { confidenceLevel: 0.9, simultaneous: false });
         assert_eq!(alone.rank_low[2], 3);
+
+        // evalica.rank_intervals(..., n_clusters=4)
+        let few = run(options! { nClusters: 4 });
+        assert_eq!(few, run(options! { nClusters: vec![4.0; 5] }));
+        assert_eq!(few.rank_low, vec![1, 1, 2, 3, 3]);
+        assert_abs_diff_eq!(few.low[0], 2.363_510_738_943_258_4, epsilon = 1e-12);
     }
 
     #[wasm_bindgen_test]
@@ -1587,6 +1650,7 @@ mod tests {
         let ys = [1.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0.0].repeat(10);
         let winners = [1.0, 2.0, 0.0, 1.0, 2.0, 1.0, 1.0, 2.0].repeat(10);
         let seed = options! { randomState: 0 };
+        let clusters = options! { nClusters: 80 };
         let logarithms = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
         let bootstrap =
             |method: &MethodJs| bootstrap_wasm(method, &xs, &ys, &winners, 3, &seed).unwrap();
@@ -1601,23 +1665,28 @@ mod tests {
                 rank_intervals_wasm(
                     &logarithms(&result.scores),
                     &logarithms(&result.distribution),
-                    &NONE
+                    &clusters
                 )
                 .unwrap()
             );
 
             let fit = covariance_wasm(&method, &xs, &ys, &winners, 3, &NONE).unwrap();
             assert_eq!(
-                fit.rank_intervals(&seed).unwrap(),
-                rank_intervals_from_covariance_wasm(&fit.scores, &fit.cov, &seed).unwrap()
+                fit.rank_intervals(&NONE).unwrap(),
+                rank_intervals_from_covariance_wasm(&fit.scores, &fit.cov, &clusters).unwrap()
             );
         }
 
         let result = bootstrap(&MethodJs::counting());
         let options = options! { confidenceLevel: 0.9, simultaneous: false };
+        let clustered = options! { confidenceLevel: 0.9, simultaneous: false, nClusters: 80 };
         assert_eq!(
             result.rank_intervals(&options).unwrap(),
-            rank_intervals_wasm(&result.scores, &result.distribution, &options).unwrap()
+            rank_intervals_wasm(&result.scores, &result.distribution, &clustered).unwrap()
+        );
+        assert_eq!(
+            result.rank_intervals(&clustered).unwrap_err(),
+            value("unknown option \"nClusters\"")
         );
     }
 
@@ -1895,6 +1964,26 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    fn test_n_clusters_checks() {
+        let error = |options| {
+            rank_intervals_from_covariance_wasm(&[1.0, 0.0], &[1.0, 0.0, 0.0, 1.0], &options)
+                .unwrap_err()
+        };
+        assert_eq!(
+            error(options! { nClusters: 1 }),
+            value("n_clusters must be whole numbers of at least 2")
+        );
+        assert_eq!(
+            error(options! { nClusters: 2.5 }),
+            value("nClusters must be whole numbers, not 2.5")
+        );
+        assert_eq!(
+            error(options! { nClusters: vec![2.0; 3] }),
+            value("n_clusters must be one number or have 2 values, not (3,)")
+        );
+    }
+
+    #[wasm_bindgen_test]
     fn test_uncertainty_checks() {
         let covariance_of = |method: &MethodJs, options| {
             covariance_wasm(method, &[0.0, 1.0], &[1.0, 2.0], &[1.0, 1.0], 3, &options).unwrap_err()
@@ -1927,10 +2016,6 @@ mod tests {
         assert_eq!(
             cov_error(&[1.0, 2.0, 2.0, 1.0], NONE),
             value("cov must be positive semi-definite")
-        );
-        assert_eq!(
-            cov_error(&[1.0, 0.0, 0.0, 1.0], options! { nSimulations: 0 }),
-            value("n_simulations must be a positive integer")
         );
 
         let bootstrap_error = |options| {

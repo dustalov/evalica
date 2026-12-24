@@ -394,10 +394,24 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
 ///
 /// Abramowitz, M., Stegun, I.A.: Handbook of Mathematical Functions, Equations 26.7.3 and 26.7.4 (1964):
 /// for t = tan(angle) sqrt(degrees), the probability is a finite sum. It is concave in the angle, so Newton's
-/// method started at 0 approaches the solution from below.
+/// method started at 0 approaches the solution from below. The sum has as many terms as half the degrees of freedom,
+/// so from 1,000 of them the quantile comes from its expansion around the normal one, Equation 26.7.5, whose
+/// first omitted term is then below 1e-11 of the quantile up to a normal one of 6, a probability of 1 - 2e-9.
 #[must_use]
 #[allow(clippy::suboptimal_flops)]
 pub fn student_quantile(degrees: usize, probability: f64) -> f64 {
+    if degrees >= 1_000 {
+        let z = ndtri(0.5 + probability / 2.0);
+        let terms = [
+            z,
+            z * polynomial(&[1.0, 1.0], z * z) / 4.0,
+            z * polynomial(&[3.0, 16.0, 5.0], z * z) / 96.0,
+            z * polynomial(&[-15.0, 17.0, 19.0, 3.0], z * z) / 384.0,
+            z * polynomial(&[-945.0, -1920.0, 1482.0, 776.0, 79.0], z * z) / 92160.0,
+        ];
+        return polynomial(&terms, 1.0 / degrees as f64);
+    }
+
     let mut angle = 0.0_f64;
 
     loop {
@@ -591,6 +605,17 @@ mod tests {
         ] {
             let actual = student_quantile(degrees, probability);
             assert!((actual / expected - 1.0).abs() < 1e-12);
+        }
+
+        // scipy.special.stdtrit, on both sides of the switch to the expansion
+        for (degrees, probability, expected) in [
+            (999, 0.95, 1.962_341_461_133_449),
+            (1_000, 0.95, 1.962_339_080_826_408),
+            (999, 0.99999, 4.439_949_347_651_796),
+            (1_000, 0.99999, 4.439_926_468_839_977),
+        ] {
+            let actual = student_quantile(degrees, probability);
+            assert!((actual / expected - 1.0).abs() < 1e-11);
         }
 
         assert!(student_quantile(1, 1.0 - f64::EPSILON / 2.0).is_finite());

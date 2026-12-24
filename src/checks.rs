@@ -6,10 +6,11 @@ use crate::error::Error;
 /// They give no exact limit: few means fewer than 20 to 50 clusters, and 30 lies in this range.
 pub const FEW_CLUSTERS: usize = 30;
 
-/// With fewer draws, elements can look clearly better by chance.
+/// With fewer draws, the intervals can be too narrow.
 ///
-/// A standard error very seldom needs more than 200 draws (Efron and Tibshirani, 1993, p. 52), and about ten
-/// draws must lie beyond the quantile that gives the critical value.
+/// A standard error very seldom needs more than 200 draws (Efron and Tibshirani, 1993, p. 52). A percentile
+/// interval from B perfect draws covers (B - 1) / (B + 1) of its level on average, so with ten draws beyond
+/// the level, it misses at most a fifth more often than it should.
 #[must_use]
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn few_draws(confidence_level: f64) -> usize {

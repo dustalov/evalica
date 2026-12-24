@@ -50,6 +50,7 @@ class BootstrapResult:
         distribution: The bootstrap draws (resamples x elements); a missing draw is NaN.
         index: The index of elements.
         n_resamples: The number of resamples.
+        n_clusters: The number of clusters that the resamples draw from; without clusters, of the comparisons.
         confidence_level: The confidence level.
 
     """
@@ -62,6 +63,7 @@ class BootstrapResult:
     distribution: pd.DataFrame = field(repr=False)
     index: pd.Index
     n_resamples: int
+    n_clusters: int
     confidence_level: float
 
 
@@ -199,6 +201,7 @@ def bootstrap(
         distribution=pd.DataFrame(draws, columns=labels),
         index=index,
         n_resamples=n_resamples,
+        n_clusters=n_groups,
         confidence_level=confidence_level,
     )
 
@@ -212,12 +215,14 @@ class CovarianceResult:
         result: The result of the method, with the scores themselves.
         scores: The logarithms of the scores, which sum to zero, best first.
         cov: The covariance of the log-scores, with the rows and columns in the order of the scores.
+        n_clusters: The number of clusters that have comparisons; without clusters, of these comparisons.
 
     """
 
     result: BradleyTerryResult | NewmanResult
     scores: pd.Series[float]
     cov: pd.DataFrame
+    n_clusters: int
 
 
 def covariance(
@@ -335,6 +340,7 @@ def covariance(
         result=result,
         scores=result.scores.transform(np.log),
         cov=pd.DataFrame(cov[np.ix_(order, order)], index=result.scores.index, columns=result.scores.index),
+        n_clusters=len(np.unique(groups[keep])),
     )
 
 

@@ -29,7 +29,7 @@ The example below simulates four models on 400 items.
 ## 2. Rank with Intervals
 
 ```pycon
->>> board = evalica.leaderboard(scores, random_state=0)
+>>> board = evalica.leaderboard(scores)
 >>> board.to_frame().round(3)
          score    low   high  rank_low  rank_high  tied_with_leader  missing
 model-b  0.602  0.554  0.651         1          3              True      0.0
@@ -74,11 +74,11 @@ Arena-style data has no per-item scores, only which of two models won. `covarian
 ...     evalica.Winner.X,
 ... ] * 30
 >>> fit = evalica.covariance(evalica.bradley_terry, xs, ys, w)
->>> evalica.rank_intervals(fit, random_state=0).to_frame().round(3)
+>>> evalica.rank_intervals(fit).to_frame().round(3)
    score    low   high  rank_low  rank_high  tied_with_leader  missing
-a  0.962  0.658  1.266         1          1              True      0.0
-b -0.265 -0.398 -0.131         2          2             False      0.0
-c -0.697 -0.983 -0.412         3          3             False      0.0
+a  0.962  0.656  1.268         1          1              True      0.0
+b -0.265 -0.399 -0.130         2          2             False      0.0
+c -0.697 -0.984 -0.411         3          3             False      0.0
 
 ```
 

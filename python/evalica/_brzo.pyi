@@ -14,7 +14,6 @@ __all__ = [
     "average_win_rate",
     "bootstrap",
     "bradley_terry",
-    "clearly_better",
     "compared",
     "counting",
     "covariance",
@@ -26,6 +25,7 @@ __all__ = [
     "next_pairs",
     "pagerank",
     "pairwise_scores",
+    "rank_covariance",
     "rank_draws",
     "separation",
 ]
@@ -101,17 +101,6 @@ def bradley_terry(
 ) -> tuple[Incomplete, int, bool]:
     """
     Returns the Bradley-Terry scores, the number of iterations, and whether they converged.
-    """
-
-def clearly_better(
-    scores: Any,
-    deviations: Any,
-    pair_variance: Any | None,
-    confidence_level: SupportsFloat | SupportsIndex,
-    simultaneous: bool,
-) -> tuple[Incomplete, Incomplete, Incomplete]:
-    """
-    Returns which elements are clearly better than which, and how many are better and worse than each.
     """
 
 def compared(
@@ -222,14 +211,27 @@ def pairwise_scores(scores: Any) -> Incomplete:
     Returns the probability that the row element beats the column element, for every pair of scores.
     """
 
+def rank_covariance(
+    scores: Any,
+    cov: Any,
+    n_clusters: Any | None,
+    confidence_level: SupportsFloat | SupportsIndex,
+    simultaneous: bool,
+) -> tuple[tuple[Incomplete, Incomplete, Incomplete], Incomplete, Incomplete]:
+    """
+    Returns the ranks, as which elements are clearly better than which and how many are better and worse
+    than each, and the lower and upper bounds.
+    """
+
 def rank_draws(
     scores: Any,
     draws: Any,
+    n_clusters: Any | None,
     confidence_level: SupportsFloat | SupportsIndex,
     simultaneous: bool,
 ) -> tuple[tuple[Incomplete, Incomplete, Incomplete], Incomplete, Incomplete, Incomplete]:
     """
-    Returns the ranks as `clearly_better` does, the lower and upper bounds, and the share of missing draws.
+    Returns the ranks as `rank_covariance` does, the lower and upper bounds, and the share of missing draws.
     """
 
 def separation(matrix: Any) -> list[list[int]]:

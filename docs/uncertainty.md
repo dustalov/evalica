@@ -4,48 +4,86 @@ A leaderboard is a set of estimates. This page explains what Evalica's intervals
 
 ## Score Intervals and Rank Intervals
 
-`low` and `high` bound a model's score. `rank_low` and `rank_high` bound its place in the leaderboard. Two models can have overlapping score intervals and still be clearly apart, because their scores are correlated when they share items; the rank intervals look at the differences directly ([Mogstad et al., 2024](https://doi.org/10.1093/restud/rdad006)). On [SWE-bench](case-studies/swe-bench.ipynb), the per-item results settle 25 pairs of models where the standard errors alone settle 12. A model is clearly better than another when their difference stays positive in confidence intervals for all the differences at once; `rank_low` is one plus the number of models clearly better than it.
+`low` and `high` bound a model's score. `rank_low` and `rank_high` bound its place in the leaderboard. Two models can have overlapping score intervals and still be clearly apart, because their scores are correlated when they share items; the rank intervals look at the differences directly ([Mogstad et al., 2024](https://doi.org/10.1093/restud/rdad006)). On [SWE-bench](case-studies/swe-bench.ipynb), the per-item results settle 24 pairs of models where the standard errors alone settle 12. `rank_low` is one plus the number of models clearly better than it, and `rank_high` is the number of models minus those clearly worse.
 
 `tied_with_leader` marks the models whose rank interval includes 1. Report them as a group, not as first, second and third.
 
+## When One Model Is Clearly Better
+
+For every two models, two t-tests ask whether the first is better than the second and the second better than the first. With many models there are many tests, and some come out positive by chance. The correction of [Holm (1979)](https://www.jstor.org/stable/4615733) keeps the probability of even one such false claim below 5%. It takes the p-values from the smallest: with m tests, the first must be at most 5% / m, the second at most 5% / (m − 1), and so on, until one is not. The remaining pairs are not settled.
+
+This is the choice of [Bazylik et al. (2024)](https://arxiv.org/abs/2402.00192), who prove that ranks counted from such claims hold for all the models at once (Theorem 2.1), and prefer Holm's correction to Bonferroni's, as it never claims less (Section 2.2). It assumes nothing about how the tests depend on each other, so it works for a covariance and for bootstrap draws alike. It is also the default of `pairwise.t.test` in R.
+
+[Mogstad et al. (2024)](https://doi.org/10.1093/restud/rdad006), whose rank intervals these are, bootstrap the largest difference instead. This uses the correlations between the tests and can settle a few more pairs ([Romano and Wolf, 2005](https://doi.org/10.1198/016214504000000539)), but its guarantee is only for large samples. We take Holm's, which needs no simulation, gives the same answer on every run, and allows for [few clusters](#dependent-items).
+
 ## All at Once or One at a Time
 
-By default, the rank intervals hold for all the models at once: with 95% confidence, every model is within its interval. This is the right reading for a published table, where readers compare any rows they like. Pass `simultaneous=False` when you care about one model only, such as your own; its interval is then narrower. On the [WebDev Arena](case-studies/webdev-arena.ipynb) votes, 17 models are tied with the leader at once, but 12 when each is looked at alone.
+By default, the rank intervals hold for all the models at once: with 95% confidence, every model is within its interval. This is the right reading for a published table, where readers compare any rows they like. Pass `simultaneous=False` when you care about one model only, such as your own; its interval is then narrower. On the [WebDev Arena](case-studies/webdev-arena.ipynb) votes, 21 models are tied with the leader at once, but 13 when each is looked at alone.
 
 ## Dependent Items
 
 The intervals assume that the items, or the votes, are independent. They are not when several questions share a passage or a repository, or when one user casts many votes. Pass the shared unit as a cluster: a `cluster` column to `leaderboard`, `clusters=` to `covariance` and `bootstrap`. The intervals then account for the dependence.
 
-Clustered intervals need many clusters. With few, they come out too narrow. There is no exact limit: "few" ranges from fewer than 20 to fewer than 50 clusters ([Cameron and Miller, 2015](https://doi.org/10.3368/jhr.50.2.317), Section VI). `leaderboard`, `covariance` and `bootstrap` warn below 30, our choice within that range. Without clusters, `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, so the case study reports the unclustered intervals and says so.
+Clustered intervals need many clusters. With few, their standard errors are themselves uncertain, so the tests and the score intervals use Student's t with one degree of freedom less than the clusters, as [Cameron and Miller (2015)](https://doi.org/10.3368/jhr.50.2.317), Section VI, advise at a minimum. Two models with different numbers of clusters get the smaller one, which is never above the degrees of freedom of Welch's test ([Derrick et al., 2016](https://doi.org/10.20982/tqmp.12.1.p030)). `leaderboard`, `covariance` and `bootstrap` count the clusters themselves; without clusters, every item or vote is its own. When you pass your own `cov`, `draws` or `stderr` to `rank_intervals`, pass `n_clusters` too. Without it, the tests are normal, as if the clusters were many. Take five equal models and count how often some model is called clearly better, which should happen in at most 5% of the cases:
+
+```pycon
+>>> import numpy as np
+>>> import pandas as pd
+>>> from evalica import rank_intervals
+>>> rng = np.random.default_rng(0)
+>>> def false_claims(n, n_clusters):
+...     claims = 0
+...     for _ in range(1000):
+...         items = pd.DataFrame(rng.normal(size=(n, 5)))
+...         board = rank_intervals(items.mean(), cov=items.cov() / n, n_clusters=n_clusters)
+...         claims += board.better.to_numpy().any()
+...     return round(float(claims / 1000), 3)
+>>> {n: {"normal": false_claims(n, None), "Student's t": false_claims(n, n)} for n in [12, 30, 300]}
+{12: {'normal': 0.117, "Student's t": 0.046}, 30: {'normal': 0.063, "Student's t": 0.043}, 300: {'normal': 0.039, "Student's t": 0.041}}
+
+```
+
+Even so, few clusters can give intervals that are too narrow, as the standard errors come out too small on average. There is no exact limit: "few" ranges from fewer than 20 to fewer than 50 clusters (Cameron and Miller, 2015, Section VI). `leaderboard`, `covariance` and `bootstrap` warn below 30, our choice within that range. Without clusters, `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, so the case study reports the unclustered intervals and says so.
 
 The units of [Krippendorff's alpha](alpha.md#related-units) can be related too, such as answers to the same question. `alpha_confidence_interval` and `alpha_bootstrap` take `clusters=`, and warn below 30 units or clusters.
 
 ## Few Draws
 
-`rank_intervals(..., draws=...)` estimates both the standard errors and the critical value from the draws. With too few, equal models look clearly better than others by chance. Take ten equal models and count how often some model is called clearly better, which should happen in at most 5% of the cases:
+`rank_intervals(..., draws=...)` takes the standard errors from the draws, and few draws make them uncertain, just as few clusters do. The tests then have at most one degree of freedom less than the draws. This follows `degf` of the R package [survey](https://cran.r-project.org/package=survey), which takes the rank of the matrix of resampling weights minus 1: no more than the draws, nor than the clusters they come from. So few draws make the rank intervals wide rather than wrong, unless the clusters are few too, as the two uncertainties then add up.
+
+The score intervals, `low` and `high`, are percentiles of the draws, and percentiles need more draws than a standard error. Even with perfect draws, a 95% interval from B of them covers 95% · (B − 1) / (B + 1) on average: 94.1% for 200 and 94.8% for 1,000.
+
+`rank_intervals` warns when an element has fewer than 200 draws: a standard error very seldom needs more ([Efron and Tibshirani, 1993](https://doi.org/10.1201/9780429246593), p. 52). For the percentiles, the warning also asks for ten draws beyond the confidence level, which is our choice: 200 for 95%, 1,000 for 99%. The intervals then miss at most a fifth more often than they should. Prefer 1,000 or more, the default of `bootstrap`.
+
+## Looking More Than Once
+
+The intervals hold for one look at the data. When you compute the leaderboard again and again as the votes come in, and stop as soon as some model is clearly better, every look is another chance of a false claim ([Armitage et al., 1969](https://doi.org/10.2307/2343787)). Here are five equal models again, with 100 new items before every look:
 
 ```pycon
->>> import warnings
->>> import numpy as np
->>> import pandas as pd
->>> from evalica import rank_intervals
->>> warnings.simplefilter("ignore")
->>> rng = np.random.default_rng(0)
->>> def false_claims(n_draws):
-...     claims = 0
-...     for _ in range(500):
-...         scores = rng.normal(size=10)
-...         board = rank_intervals(pd.Series(scores), draws=scores + rng.normal(size=(n_draws, 10)))
-...         claims += board.better.to_numpy().any()
-...     return round(float(claims / 500), 3)
->>> {n_draws: false_claims(n_draws) for n_draws in [10, 100, 200, 1000]}
-{10: 0.478, 100: 0.064, 200: 0.054, 1000: 0.038}
+>>> def false_stops(looks, confidence_level=0.95):
+...     stops = 0
+...     for _ in range(300):
+...         items = pd.DataFrame(rng.normal(size=(100 * looks, 5)))
+...         for n in range(100, 100 * looks + 1, 100):
+...             seen = items[:n]
+...             board = rank_intervals(
+...                 seen.mean(),
+...                 cov=seen.cov() / n,
+...                 n_clusters=n,
+...                 confidence_level=confidence_level,
+...             )
+...             if board.better.to_numpy().any():
+...                 stops += 1
+...                 break
+...     return round(float(stops / 300), 3)
+>>> {looks: false_stops(looks) for looks in [1, 10]}
+{1: 0.037, 10: 0.223}
+>>> false_stops(10, confidence_level=1 - 0.05 / 10)
+0.03
 
 ```
 
-`rank_intervals` warns when an element has fewer than 200 draws. A standard error, which the ranks use, very seldom needs more ([Efron and Tibshirani, 1993](https://doi.org/10.1201/9780429246593), p. 52). The ranks also use a quantile of the draws, so the warning asks for ten draws beyond the confidence level, which is our choice: 200 for 95%, 1,000 for 99%.
-
-The score intervals, `low` and `high`, are percentiles of the draws, and percentiles need more draws than a standard error. Even with perfect draws, a 95% interval from B of them covers 95% · (B − 1) / (B + 1) on average: 94.1% for 200 and 94.8% for 1,000. Prefer 1,000 or more, the default of `bootstrap`.
+Decide in advance how many times you will look, and divide the error between the looks: with K of them, pass `confidence_level=1 - 0.05 / K`. Whatever the number of models, the probability of a false claim at any look is then at most 5%, by the inequality of Bonferroni. Otherwise, look once, at the end. The same goes for collecting votes with `next_pairs`, which needs the leaderboard after every round.
 
 ## Few Comparisons
 
@@ -57,7 +95,7 @@ The score intervals, `low` and `high`, are percentiles of the draws, and percent
 
 ## Judges
 
-An LLM judge is cheap and biased: it can prefer longer answers or answers from its own family ([Zheng et al., 2023](https://arxiv.org/abs/2306.05685)). Pass human scores on a random subset of the items as `human` to `leaderboard`, and the scores are corrected with prediction-powered inference ([Angelopoulos et al., 2023](https://arxiv.org/abs/2311.01453)): the bias of the judge vanishes as the human scores grow in number, whatever the judge, and a better judge gives narrower intervals. With a few human scores a small bias can remain, because the weight of the judge is estimated from the same scores. The subset must be random. Labelling only the hard items breaks the guarantee, and no code can detect that. Intervals measure sampling noise for a given judge, not whether the judge is right: in the [Same Words](case-studies/same-words.ipynb) case study, people prefer the longer answer 61.8% of the time, and the interval of an AI rater alone, from 37.3% to 53.6%, excludes them.
+An LLM judge is cheap and biased: it can prefer longer answers or answers from its own family ([Zheng et al., 2023](https://arxiv.org/abs/2306.05685)). Pass human scores on a random subset of the items as `human` to `leaderboard`, and the scores are corrected with prediction-powered inference ([Angelopoulos et al., 2023](https://arxiv.org/abs/2311.01453)): the bias of the judge vanishes as the human scores grow in number, whatever the judge, and a better judge gives narrower intervals. With a few human scores a small bias can remain, because the weight of the judge is estimated from the same scores. The subset must be random. Labelling only the hard items breaks the guarantee, and no code can detect that. Intervals measure sampling noise for a given judge, not whether the judge is right: in the [Same Words](case-studies/same-words.ipynb) case study, people prefer the longer answer 61.8% of the time, and the interval of an AI rater alone, from 37.2% to 53.7%, excludes them.
 
 The human scores, not the judge's, decide how far to trust these intervals: 1,000 judged items do not help if only ten have a human score. So `leaderboard` counts the items, or the clusters, with human scores, both for its warning and for the correction C / (C − 1) of the variance. This correction is ours; the paper has none, as it makes no difference for large samples. We count the human scores because PPI++ with a useless judge is the classical estimate from the human scores alone (Angelopoulos et al., 2023, Section 2.2), and the intervals must then be the same as those of `leaderboard(human_scores)`.
 
