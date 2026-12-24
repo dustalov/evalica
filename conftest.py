@@ -107,70 +107,56 @@ def comparisons(
     return Comparison(xs=draw(xs), ys=draw(ys), winners=draw(winners), weights=draw(weights) if has_weights else None)
 
 
+def read_comparisons(name: str) -> Comparison:
+    """Read the comparisons of the named dataset."""
+    df = pd.read_csv(DATA / f"{name}.csv", dtype=str)
+
+    return Comparison(
+        xs=df["left"].tolist(),
+        ys=df["right"].tolist(),
+        winners=df["winner"].map(MAPPING).tolist(),
+    )
+
+
+def read_golden(name: str) -> pd.DataFrame:
+    """Read the expected scores of the named dataset."""
+    return pd.read_csv(DATA / f"{name}-golden.csv", dtype={"score": float, "algorithm": str, "item": str})
+
+
 @pytest.fixture
 def simple() -> Comparison:
     """Return the comparisons of the simple dataset."""
-    df_simple = pd.read_csv(DATA / "simple.csv", dtype=str)
-
-    xs = df_simple["left"].tolist()
-    ys = df_simple["right"].tolist()
-    winners = df_simple["winner"].map(MAPPING).tolist()
-
-    return Comparison(xs=xs, ys=ys, winners=winners)
+    return read_comparisons("simple")
 
 
 @pytest.fixture
 def simple_golden() -> pd.DataFrame:
     """Return the expected scores of the simple dataset."""
-    df_golden = pd.read_csv(DATA / "simple-golden.csv", dtype=str)
-
-    df_golden["score"] = df_golden["score"].astype(float)
-
-    return df_golden
+    return read_golden("simple")
 
 
 @pytest.fixture
 def food() -> Comparison:
     """Return the comparisons of the food dataset."""
-    df_food = pd.read_csv(DATA / "food.csv", dtype=str)
-
-    xs = df_food["left"].tolist()
-    ys = df_food["right"].tolist()
-    winners = df_food["winner"].map(MAPPING).tolist()
-
-    return Comparison(xs=xs, ys=ys, winners=winners)
+    return read_comparisons("food")
 
 
 @pytest.fixture
 def food_golden() -> pd.DataFrame:
     """Return the expected scores of the food dataset."""
-    df_golden = pd.read_csv(DATA / "food-golden.csv", dtype=str)
-
-    df_golden["score"] = df_golden["score"].astype(float)
-
-    return df_golden
+    return read_golden("food")
 
 
 @pytest.fixture
 def llmfao() -> Comparison:
     """Return the comparisons of the LLMFAO dataset."""
-    df_llmfao = pd.read_csv(DATA / "llmfao.csv", dtype=str)
-
-    xs = df_llmfao["left"].tolist()
-    ys = df_llmfao["right"].tolist()
-    winners = df_llmfao["winner"].map(MAPPING).tolist()
-
-    return Comparison(xs=xs, ys=ys, winners=winners)
+    return read_comparisons("llmfao")
 
 
 @pytest.fixture
 def llmfao_golden() -> pd.DataFrame:
     """Return the expected scores of the LLMFAO dataset."""
-    df_golden = pd.read_csv(DATA / "llmfao-golden.csv", dtype=str)
-
-    df_golden["score"] = df_golden["score"].astype(float)
-
-    return df_golden
+    return read_golden("llmfao")
 
 
 @pytest.fixture

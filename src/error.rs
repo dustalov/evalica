@@ -1,6 +1,6 @@
 use std::fmt;
 
-use ndarray::{ErrorKind, ShapeError};
+use ndarray::ShapeError;
 
 /// Every error of Evalica. Each variant has the same exception name in every binding.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,11 +99,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {}
 
 impl From<ShapeError> for Error {
-    fn from(error: ShapeError) -> Self {
-        if error.kind() == ErrorKind::OutOfBounds {
-            Self::IndexOutOfRange
-        } else {
-            Self::LengthMismatch
-        }
+    fn from(_: ShapeError) -> Self {
+        Self::LengthMismatch
     }
 }

@@ -1,7 +1,9 @@
 use std::ops::AddAssign;
 
-use ndarray::{Array1, ArrayView2, Axis, ErrorKind, ShapeError, Zip};
+use ndarray::{Array1, ArrayView2, Axis, Zip};
 use num_traits::Float;
+
+use crate::error::Error;
 
 /// Sums the weighted wins and ties of each item.
 ///
@@ -16,9 +18,9 @@ use num_traits::Float;
 /// # Errors
 ///
 /// Returns an error if the matrix is not square.
-pub fn counting<A: Float>(matrix: &ArrayView2<A>) -> Result<Array1<A>, ShapeError> {
+pub fn counting<A: Float>(matrix: &ArrayView2<A>) -> Result<Array1<A>, Error> {
     if !matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape));
+        return Err(Error::LengthMismatch);
     }
 
     Ok(matrix.map_axis(Axis(1), |row| {
@@ -46,11 +48,9 @@ pub(crate) fn win_rate<A: Float>(wins: A, losses: A) -> Option<A> {
 /// # Errors
 ///
 /// Returns an error if the matrix is not square.
-pub fn average_win_rate<A: Float + AddAssign>(
-    matrix: &ArrayView2<A>,
-) -> Result<Array1<A>, ShapeError> {
+pub fn average_win_rate<A: Float + AddAssign>(matrix: &ArrayView2<A>) -> Result<Array1<A>, Error> {
     if !matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape));
+        return Err(Error::LengthMismatch);
     }
 
     let mut scores = Array1::zeros(matrix.nrows());

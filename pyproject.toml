@@ -76,7 +76,7 @@ docs = [
     "statsmodels",
 ]
 gradio = [
-    "gradio",
+    "gradio>=5.4",
     "plotly",
 ]
 

@@ -1,3 +1,4 @@
+use ndarray::ArrayView1;
 use num_traits::Float;
 
 use crate::error::Error;
@@ -19,10 +20,28 @@ pub const FEW_COMPARISONS: usize = 10;
 /// interval from B perfect draws covers (B - 1) / (B + 1) of its level on average, so with ten draws beyond
 /// the level, it misses at most a fifth more often than it should.
 #[must_use]
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn few_draws(confidence_level: f64) -> usize {
     let beyond = (10.0 / (1.0 - confidence_level) * 1e6).round() / 1e6;
     (beyond.ceil() as usize).max(200)
+}
+
+/// Checks that all the inputs have the same length.
+pub(crate) fn check_lengths<const N: usize>(lengths: [usize; N]) -> Result<(), Error> {
+    if lengths.iter().all(|&length| length == lengths[0]) {
+        Ok(())
+    } else {
+        Err(Error::LengthMismatch)
+    }
+}
+
+/// Checks that every element is below their total number.
+pub(crate) fn check_elements(elements: &ArrayView1<usize>, total: usize) -> Result<(), Error> {
+    if elements.iter().all(|&element| element < total) {
+        Ok(())
+    } else {
+        Err(Error::IndexOutOfRange)
+    }
 }
 
 /// Whether a value is finite and non-negative, as every weight must be.

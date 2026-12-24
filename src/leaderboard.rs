@@ -4,8 +4,9 @@ use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Zip};
 
 use crate::checks::check_confidence_level;
 use crate::error::Error;
-use crate::linalg::symmetric_eigen;
-use crate::utils::{fsum, ndtri, quantile, student_quantile};
+use crate::linalg::is_positive_definite;
+use crate::method::Interval;
+use crate::utils::{fsum, ndtri, student_quantile};
 
 /// Which element is clearly better than which.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,21 +149,19 @@ pub fn rank_draws(
         counts[i].min(counts[j]).min(common[[i, j]]) - 1.0
     });
     let ranks = clearly_better(scores, &stderr, &degrees, confidence_level, simultaneous);
-    let tail = (1.0 - confidence_level) / 2.0;
     let mut low = Array1::zeros(scores.len());
     let mut high = Array1::zeros(scores.len());
     let mut missing = Array1::zeros(scores.len());
 
     for (element, column) in draws.axis_iter(Axis(1)).enumerate() {
-        let mut present: Vec<f64> = column
-            .iter()
-            .copied()
-            .filter(|draw| !draw.is_nan())
-            .collect();
-        present.sort_unstable_by(f64::total_cmp);
-        low[element] = quantile(&present, tail);
-        high[element] = quantile(&present, 1.0 - tail);
-        missing[element] = (column.len() - present.len()) as f64 / column.len() as f64;
+        // `check_draws` leaves at least two draws of every element.
+        if let Some(interval) = Interval::percentile(column.iter().copied(), confidence_level) {
+            low[element] = interval.low;
+            high[element] = interval.high;
+        }
+
+        missing[element] =
+            column.iter().filter(|draw| draw.is_nan()).count() as f64 / column.len() as f64;
     }
 
     Ok(DrawRanks {
@@ -179,7 +178,6 @@ pub fn rank_draws(
 ///
 /// Returns an error if the matrix is not elements × elements, not finite, not symmetric,
 /// or not positive semi-definite.
-#[allow(clippy::suboptimal_flops)]
 pub fn check_covariance(scores: &ArrayView1<f64>, cov: &ArrayView2<f64>) -> Result<(), Error> {
     let n = scores.len();
 
@@ -206,9 +204,11 @@ pub fn check_covariance(scores: &ArrayView1<f64>, cov: &ArrayView2<f64>) -> Resu
         return Err(Error::Value("cov must be symmetric".to_owned()));
     }
 
-    let (values, _) = symmetric_eigen(cov)?;
+    // The eigenvalues of A + cI are those of A plus c, so none of A is below -c when A + cI is positive definite.
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let shifted = cov / scale + Array2::<f64>::eye(n) * 1e-9;
 
-    if values.iter().copied().fold(0.0, f64::min) < -1e-9 * scale {
+    if !is_positive_definite(&shifted.view()) {
         return Err(Error::Value(
             "cov must be positive semi-definite".to_owned(),
         ));
@@ -264,7 +264,6 @@ pub fn rank_covariance(
 
 /// Finds the rank intervals as [`rank_covariance`], but leaves the scores, the covariance and the level unchecked:
 /// Python has already checked them, and the check of the covariance costs more than all the rest.
-#[allow(clippy::suboptimal_flops)]
 pub(crate) fn rank_checked_covariance(
     scores: &ArrayView1<f64>,
     cov: &ArrayView2<f64>,
@@ -358,7 +357,7 @@ fn clearly_better(
 
 /// The value that Student's t with the given degrees of freedom exceeds with the probability `level`,
 /// as `-scipy.special.stdtrit(degrees, level)`; infinite degrees of freedom mean the normal distribution.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn critical_value(degrees: f64, level: f64) -> f64 {
     if degrees.is_infinite() {
         -ndtri(level)
@@ -440,7 +439,7 @@ fn pair_stderr(columns: &ArrayView2<f64>) -> (Array2<f64>, Array2<f64>) {
 ///
 /// The sums are exactly rounded, as in the Python reference, so that both decide alike;
 /// a difference that never varies has the standard deviation 0 exactly, whatever the rounding of its mean.
-#[allow(clippy::float_cmp)]
+#[expect(clippy::float_cmp)]
 fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>) -> (f64, f64) {
     let difference: Vec<f64> = x
         .iter()
@@ -492,11 +491,7 @@ fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>) -> (f64, f64) {
 /// Returns an error if there are fewer than two elements, `top` is zero, `present` repeats an element
 /// or names one outside `total`, the lengths do not match, the ranks do not satisfy
 /// `1 <= rank_low <= rank_high <= present.len()`, or a uniform is outside [0, 1).
-#[allow(
-    clippy::cast_precision_loss,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss
-)]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn next_pairs(
     total: usize,
     present: &ArrayView1<usize>,

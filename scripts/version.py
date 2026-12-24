@@ -8,25 +8,8 @@ from pathlib import Path
 
 
 def normalize_version(version: str) -> str:
-    """Normalize version strings to handle different pre-release conventions."""
-    version = version.strip().strip('"').strip("'")
-    version = re.sub(r"\+.*$", "", version)
-    version = re.sub(r"-rc\.", "rc", version)
-    version = re.sub(r"\.rc\.", "rc", version)
-    version = re.sub(r"-pre\.", "rc", version)
-    version = re.sub(r"\.pre\.", "rc", version)
-    version = re.sub(r"-rc", "rc", version)
-    version = re.sub(r"-pre", "rc", version)
-    return version
-
-
-def extract_version(path: Path, pattern: str) -> str:
-    """Extract version from file."""
-    content = path.read_text()
-    match = re.search(pattern, content, re.MULTILINE)
-    if not match:
-        raise ValueError(f"Could not find version in {path}")
-    return match.group(1)
+    """Write a Cargo version or a tag as Python does: 0.6.0-rc.2 as 0.6.0rc2."""
+    return re.sub(r"[-.]?(?:rc|pre)\.?", "rc", version.partition("+")[0])
 
 
 def main() -> int:
@@ -36,30 +19,18 @@ def main() -> int:
     args = parser.parse_args()
 
     root = Path(__file__).parent.parent
-
-    files = {
-        "Cargo.toml": (root / "Cargo.toml", r'^version\s*=\s*["\']([^"\']+)["\']'),
-        "pyproject.toml": (root / "pyproject.toml", r'^version\s*=\s*["\']([^"\']+)["\']'),
-        "__init__.py": (root / "python" / "evalica" / "__init__.py", r'__version__\s*=\s*["\']([^"\']+)["\']'),
+    versions = {
+        name: re.findall(r'^(?:__version__|version) = "(.+)"$', (root / name).read_text(), re.MULTILINE)[0]
+        for name in ("Cargo.toml", "pyproject.toml", "python/evalica/__init__.py")
     }
 
-    versions = {}
-    for name, (path, pattern) in files.items():
-        if not path.exists():
-            print(f"Error: {path} not found", file=sys.stderr)
-            return 1
-        versions[name] = normalize_version(extract_version(path, pattern))
-
     if args.tag is not None:
-        versions["tag"] = normalize_version(args.tag.removeprefix("v"))
+        versions["tag"] = args.tag.removeprefix("v")
 
     for name, version in versions.items():
         print(f"{name}: {version}")
 
-    if len(set(versions.values())) != 1:
-        return 1
-
-    return 0
+    return int(len(set(map(normalize_version, versions.values()))) > 1)
 
 
 if __name__ == "__main__":

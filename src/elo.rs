@@ -1,11 +1,11 @@
 use std::ops::AddAssign;
 
-use ndarray::{Array1, ArrayView1, ErrorKind, ShapeError, Zip};
+use ndarray::{Array1, ArrayView1, Zip};
 use num_traits::Float;
 
-use crate::checks::{check_non_negative, is_non_negative};
+use crate::Winner;
+use crate::checks::{check_elements, check_lengths, check_non_negative, is_non_negative};
 use crate::error::Error;
-use crate::{Winner, check_lengths, check_total};
 
 /// Implements the Elo rating system.
 ///
@@ -49,7 +49,7 @@ pub fn elo<A>(
 where
     A: Float + AddAssign,
 {
-    check_lengths!(xs.len(), ys.len(), winners.len(), weights.len());
+    check_lengths([xs.len(), ys.len(), winners.len(), weights.len()])?;
 
     for (name, value) in [("initial", initial), ("k", k)] {
         if !value.is_finite() {
@@ -72,18 +72,13 @@ where
         return Err(Error::InvalidWeight);
     }
 
-    if xs.is_empty() {
-        return Ok(Array1::from_elem(total, initial));
-    }
-
-    check_total!(total, xs, ys);
+    check_elements(xs, total)?;
+    check_elements(ys, total)?;
 
     let points = win_weight.abs().max(tie_weight.abs()) + A::one();
-    let mut bound = A::zero();
-
-    for &weight in weights {
-        bound += weight * points;
-    }
+    let bound = weights
+        .iter()
+        .fold(A::zero(), |bound, &weight| bound + weight * points);
 
     if !(bound.is_finite() && (initial.abs() + k.abs() * bound).is_finite()) {
         return Err(Error::WeightOverflow);

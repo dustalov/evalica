@@ -177,11 +177,7 @@ impl Winner {
 
 impl From<Winner> for u8 {
     fn from(val: Winner) -> Self {
-        match val {
-            Winner::Draw => 0,
-            Winner::X => 1,
-            Winner::Y => 2,
-        }
+        val as Self
     }
 }
 

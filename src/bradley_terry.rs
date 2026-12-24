@@ -1,6 +1,6 @@
 use std::ops::AddAssign;
 
-use ndarray::{Array1, ArrayView2, ErrorKind, ScalarOperand, ShapeError, Zip};
+use ndarray::{Array1, ArrayView2, ScalarOperand, Zip};
 
 use crate::Convergence;
 use crate::checks::{check_non_negative, check_tolerance};
@@ -40,7 +40,7 @@ pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
     check_non_negative("smoothing", smoothing)?;
 
     if !matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
+        return Err(Error::LengthMismatch);
     }
 
     let n = matrix.nrows();
@@ -153,7 +153,6 @@ fn geometric_mean<A: Float>(scores: &Array1<A>, logs: &mut Array1<A>, n: A) -> A
 ///
 /// Returns an error if the initial `v` or the tolerance is invalid, the matrices have different shapes,
 /// are not square, or the scores do not fit in floating-point numbers.
-#[allow(clippy::suboptimal_flops)]
 pub fn newman(
     win_matrix: &ArrayView2<f64>,
     tie_matrix: &ArrayView2<f64>,
@@ -165,7 +164,7 @@ pub fn newman(
     check_non_negative("v_init", v_init)?;
 
     if win_matrix.shape() != tie_matrix.shape() || !win_matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
+        return Err(Error::LengthMismatch);
     }
 
     let n = win_matrix.nrows();

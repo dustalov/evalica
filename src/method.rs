@@ -8,7 +8,7 @@ use crate::counting::{average_win_rate, counting};
 use crate::elo::elo;
 use crate::error::Error;
 use crate::linalg::{eigen, pagerank};
-use crate::utils::{Compared, compared, quantile, separation, standard_deviation};
+use crate::utils::{Compared, compared, quantile, separation};
 use crate::{Convergence, Winner};
 
 /// The default weight of a win.
@@ -335,7 +335,6 @@ impl Method {
     }
 
     /// The remedy when the scores exist only for one strongly connected group.
-    #[allow(clippy::float_cmp)]
     fn hint(&self) -> Option<&'static str> {
         match self {
             Self::BradleyTerry(options) => {
@@ -425,7 +424,7 @@ impl Method {
     /// # Errors
     ///
     /// Returns an error if an option or the input is invalid, or the scores do not exist.
-    #[allow(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines)]
     pub fn fit(&self, comparisons: &Comparisons) -> Result<Fit, Error> {
         let tie_weight = comparisons.tie_weight.unwrap_or_else(|| self.tie_weight());
         self.check(comparisons.win_weight, tie_weight)?;
@@ -667,8 +666,7 @@ pub fn resamples(
     n_resamples: usize,
     seed: Option<u64>,
 ) -> impl Iterator<Item = Array1<f64>> {
-    let mut rng: StdRng =
-        seed.map_or_else(|| StdRng::from_rng(&mut rand::rng()), StdRng::seed_from_u64);
+    let mut rng: StdRng = seed.map_or_else(rand::make_rng, StdRng::seed_from_u64);
 
     (0..n_resamples).map(move |_| {
         let mut counts = Array1::zeros(n_groups);
@@ -713,19 +711,45 @@ pub struct Interval {
     pub low: f64,
     /// The upper bound.
     pub high: f64,
-    /// The standard deviation of the draws.
+    /// The sample standard deviation of the draws, or 0 with one draw.
     pub stderr: f64,
+}
+
+impl Interval {
+    /// The equal-tailed percentile interval of the draws without the missing ones, or nothing without any draws.
+    ///
+    /// Efron & Tibshirani (1993), An Introduction to the Bootstrap, Section 13.3.
+    pub(crate) fn percentile(
+        draws: impl IntoIterator<Item = f64>,
+        confidence_level: f64,
+    ) -> Option<Self> {
+        let mut draws: Vec<f64> = draws.into_iter().filter(|draw| !draw.is_nan()).collect();
+        draws.sort_unstable_by(f64::total_cmp);
+
+        if draws.is_empty() {
+            return None;
+        }
+
+        let n = draws.len() as f64;
+        let mean = draws.iter().sum::<f64>() / n;
+        let squares: f64 = draws.iter().map(|draw| (draw - mean).powi(2)).sum();
+        let tail = (1.0 - confidence_level) / 2.0;
+
+        Some(Self {
+            low: quantile(&draws, tail),
+            high: quantile(&draws, 1.0 - tail),
+            stderr: (squares / (n - 1.0).max(1.0)).sqrt(),
+        })
+    }
 }
 
 /// The percentile interval of the draws without the missing ones, or the basic interval around the point.
 ///
-/// Efron & Tibshirani (1993), An Introduction to the Bootstrap, Section 13.3: the percentile interval;
 /// Davison & Hinkley (1997), Bootstrap Methods and their Application, Section 5.2: the basic interval.
 ///
 /// # Errors
 ///
 /// Returns an error if every draw is missing.
-#[allow(clippy::suboptimal_flops)]
 pub fn interval(
     element: usize,
     draws: &ArrayView1<f64>,
@@ -733,23 +757,12 @@ pub fn interval(
     confidence_level: f64,
     basic: bool,
 ) -> Result<Interval, Error> {
-    let mut kept: Vec<f64> = draws
-        .iter()
-        .copied()
-        .filter(|draw| !draw.is_nan())
-        .collect();
-
-    if kept.is_empty() {
-        return Err(Error::Value(format!(
-            "no resample has a score for {element}; increase n_resamples or use smoothing"
-        )));
-    }
-
-    let stderr = standard_deviation(&kept);
-
-    kept.sort_unstable_by(f64::total_cmp);
-    let tail = (1.0 - confidence_level) / 2.0;
-    let (low, high) = (quantile(&kept, tail), quantile(&kept, 1.0 - tail));
+    let Interval { low, high, stderr } =
+        Interval::percentile(draws.iter().copied(), confidence_level).ok_or_else(|| {
+            Error::Value(format!(
+                "no resample has a score for {element}; increase n_resamples or use smoothing"
+            ))
+        })?;
 
     Ok(if basic {
         Interval {

@@ -39,8 +39,8 @@
     <h2>Pairwise Method Selection</h2>
     <select id="method-select">
         <option value="counting">Counting</option>
-        <option value="average_win_rate">Average Win Rate</option>
-        <option value="bradley_terry">Bradley&ndash;Terry</option>
+        <option value="averageWinRate">Average Win Rate</option>
+        <option value="bradleyTerry">Bradley&ndash;Terry</option>
         <option value="newman">Newman</option>
         <option value="eigen">Eigenvalue</option>
         <option value="pagerank">PageRank</option>
@@ -101,115 +101,88 @@ Unit 11: [None, None, 1, 1]</pre>
         Winner
     } from './pkg/evalica.js';
 
-    async function run() {
+    const items = ['pizza', 'burger', 'sushi'];
+    const xs = [0, 1, 0, 1];
+    const ys = [1, 2, 2, 0];
+    const winners = [Winner.X, Winner.Y, Winner.Draw, Winner.X];
+    const methods = {counting, averageWinRate, bradleyTerry, newman, eigen, pagerank, elo};
+
+    const codes = [
+        0, 0, -1, 0,   // Unit 1
+        1, 1, 2, 1,    // Unit 2
+        2, 2, 2, 2,    // Unit 3
+        2, 2, 2, 2,    // Unit 4
+        1, 1, 1, 1,    // Unit 5
+        0, 1, 2, 3,    // Unit 6
+        3, 3, 3, 3,    // Unit 7
+        0, 0, 1, 0,    // Unit 8
+        1, 1, 1, 1,    // Unit 9
+        -1, 4, 4, 4,   // Unit 10
+        -1, -1, 0, 0   // Unit 11
+    ];
+    const values = [1, 2, 3, 4, 5];
+
+    const element = (id) => document.getElementById(id);
+
+    const show = (output, status, compute) => {
         try {
-            await init();
-            document.getElementById('status').innerText = 'Wasm loaded. Ready.';
-
-            const items = ['pizza', 'burger', 'sushi'];
-            const xs = [0, 1, 0, 1];
-            const ys = [1, 2, 2, 0];
-            const winners = [Winner.X, Winner.Y, Winner.Draw, Winner.X];
-            const total = items.length;
-
-            // The options follow as an object, such as { winWeight: 1 }, and default to the ones in Python.
-            const methods = {
-                counting: () => counting(xs, ys, winners, total),
-                average_win_rate: () => averageWinRate(xs, ys, winners, total),
-                bradley_terry: () => bradleyTerry(xs, ys, winners, total),
-                newman: () => newman(xs, ys, winners, total),
-                eigen: () => eigen(xs, ys, winners, total),
-                pagerank: () => pagerank(xs, ys, winners, total),
-                elo: () => elo(xs, ys, winners, total),
-            };
-
-            const runMethod = () => {
-                const method = document.getElementById('method-select').value;
-                document.getElementById('status').innerText = `Running ${method}...`;
-                document.getElementById('method-title').innerText = `Results: ${method}`;
-                document.getElementById('output').innerText = '';
-
-                try {
-                    const ranking = methods[method]();
-                    let outputText = 'Item scores:\n';
-                    ranking.elements.forEach((element, i) => {
-                        outputText += `${items[element]}: ${ranking.scores[i].toFixed(4)}\n`;
-                    });
-                    ranking.absent.forEach((element) => {
-                        outputText += `${items[element]}: no comparisons\n`;
-                    });
-                    if (ranking.iterations !== undefined) {
-                        outputText += `Iterations: ${ranking.iterations}\n`;
-                    }
-                    if (ranking.v !== undefined) {
-                        outputText += `Tie parameter v: ${ranking.v.toFixed(4)}\n`;
-                    }
-
-                    document.getElementById('output').innerText = outputText;
-                    document.getElementById('status').innerText = 'Done!';
-                } catch (err) {
-                    document.getElementById('status').innerText = `${err.name}: ${err.message}`;
-                    console.error(err);
-                }
-            };
-
-            const runAlpha = () => {
-                const distance = document.getElementById('distance-select').value;
-                const nResamples = Number.parseInt(document.getElementById('alpha-resamples').value, 10);
-                const confidenceLevel = Number.parseFloat(document.getElementById('alpha-confidence-level').value);
-                document.getElementById('alpha-status').innerText = `Running Krippendorff's alpha + bootstrap CI with ${distance} distance...`;
-                document.getElementById('alpha-title').innerText = `Alpha Results: ${distance}`;
-                document.getElementById('alpha-output').innerText = '';
-
-                try {
-                    const codes = [
-                        0, 0, -1, 0,   // Unit 1
-                        1, 1, 2, 1,    // Unit 2
-                        2, 2, 2, 2,    // Unit 3
-                        2, 2, 2, 2,    // Unit 4
-                        1, 1, 1, 1,    // Unit 5
-                        0, 1, 2, 3,    // Unit 6
-                        3, 3, 3, 3,    // Unit 7
-                        0, 0, 1, 0,    // Unit 8
-                        1, 1, 1, 1,    // Unit 9
-                        -1, 4, 4, 4,   // Unit 10
-                        -1, -1, 0, 0   // Unit 11
-                    ];
-                    const values = [1, 2, 3, 4, 5];
-
-                    const result = alphaBootstrap(codes, values, 11, 4, {
-                        distance,
-                        nResamples,
-                        confidenceLevel,
-                        randomState: 12345,
-                    });
-                    const {alpha: alphaValue, observed, expected, low, high, distribution} = result;
-
-                    let outputText = `Krippendorff's alpha: ${alphaValue.toFixed(6)}\n`;
-                    outputText += `Observed disagreement: ${observed.toFixed(6)}\n`;
-                    outputText += `Expected disagreement: ${expected.toFixed(6)}\n`;
-                    outputText += `${(confidenceLevel * 100).toFixed(0)}% CI: [${low.toFixed(6)}, ${high.toFixed(6)}]\n`;
-                    outputText += `Bootstrap samples: ${distribution.length}\n`;
-
-                    document.getElementById('alpha-output').innerText = outputText;
-                    document.getElementById('alpha-status').innerText = 'Done!';
-                } catch (err) {
-                    document.getElementById('alpha-status').innerText = `${err.name}: ${err.message}`;
-                    console.error(err);
-                }
-            };
-
-            document.getElementById('run-button').onclick = runMethod;
-            document.getElementById('alpha-button').onclick = runAlpha;
-            runMethod();
-            runAlpha();
-        } catch (e) {
-            document.getElementById('status').innerText = 'Error: ' + e;
-            console.error(e);
+            element(output).textContent = compute().join('\n');
+            element(status).textContent = 'Done!';
+        } catch (error) {
+            element(output).textContent = '';
+            element(status).textContent = `${error.name}: ${error.message}`;
+            console.error(error);
         }
-    }
+    };
 
-    run();
+    const runMethod = () => {
+        const name = element('method-select').value;
+        element('method-title').textContent = `Results: ${name}`;
+
+        show('output', 'status', () => {
+            // The options follow as an object, such as { winWeight: 1 }, and default to the ones in Python.
+            const {elements, scores, absent, iterations, v} = methods[name](xs, ys, winners, items.length);
+
+            return [
+                'Item scores:',
+                ...Array.from(elements, (index, i) => `${items[index]}: ${scores[i].toFixed(4)}`),
+                ...Array.from(absent, (index) => `${items[index]}: no comparisons`),
+                ...(iterations === undefined ? [] : [`Iterations: ${iterations}`]),
+                ...(v === undefined ? [] : [`Tie parameter v: ${v.toFixed(4)}`]),
+            ];
+        });
+    };
+
+    const runAlpha = () => {
+        const distance = element('distance-select').value;
+        const nResamples = element('alpha-resamples').valueAsNumber;
+        const confidenceLevel = Number(element('alpha-confidence-level').value);
+        element('alpha-title').textContent = `Alpha Results: ${distance}`;
+
+        show('alpha-output', 'alpha-status', () => {
+            const {alpha, observed, expected, low, high, distribution} = alphaBootstrap(codes, values, 11, 4, {
+                distance,
+                nResamples,
+                confidenceLevel,
+                randomState: 12345,
+            });
+
+            return [
+                `Krippendorff's alpha: ${alpha.toFixed(6)}`,
+                `Observed disagreement: ${observed.toFixed(6)}`,
+                `Expected disagreement: ${expected.toFixed(6)}`,
+                `${(confidenceLevel * 100).toFixed(0)}% CI: [${low.toFixed(6)}, ${high.toFixed(6)}]`,
+                `Bootstrap samples: ${distribution.length}`,
+            ];
+        });
+    };
+
+    await init();
+
+    element('run-button').addEventListener('click', runMethod);
+    element('alpha-button').addEventListener('click', runAlpha);
+    runMethod();
+    runAlpha();
 </script>
 </body>
 </html>

@@ -48,6 +48,25 @@ def _as_unit_matrix(data: pd.DataFrame) -> npt.NDArray[np.object_]:
     return frame.to_numpy()
 
 
+def _value_counts(matrix_indices: npt.NDArray[np.int64], n_unique: int) -> npt.NDArray[np.float64]:
+    """
+    Count how many times every unit has each value.
+
+    Args:
+        matrix_indices: The coded unit matrix with -1 for missing values.
+        n_unique: The number of unique non-missing values.
+
+    Returns:
+        The counts by unit (rows) and value (columns).
+
+    """
+    counts = np.zeros((len(matrix_indices), n_unique), dtype=np.float64)
+    units, raters = np.nonzero(matrix_indices >= 0)
+    np.add.at(counts, (units, matrix_indices[units, raters]), 1.0)
+
+    return counts
+
+
 def _coincidence_matrix(
     matrix_indices: npt.NDArray[np.int64],
     n_unique: int,
@@ -63,10 +82,7 @@ def _coincidence_matrix(
         The coincidence matrix.
 
     """
-    c = np.zeros((matrix_indices.shape[0], n_unique), dtype=np.float64)
-
-    valid = matrix_indices >= 0
-    np.add.at(c, (np.nonzero(valid)[0], matrix_indices[valid]), 1.0)
+    c = _value_counts(matrix_indices, n_unique)
 
     # Krippendorff (2018): each unit adds its pairs of values, weighted by 1 / (m_u - 1).
     m_u = np.sum(c, axis=1)
@@ -368,7 +384,7 @@ def _alpha_influence(
     ratio = np.sum(coincidence * delta) / expected
     relative = delta / expected
 
-    counts = np.stack([np.sum(matrix_indices == code, axis=1) for code in range(len(unique_values))], axis=1)
+    counts = _value_counts(matrix_indices, len(unique_values))
     m_u = np.sum(counts, axis=1)
     n_c = np.sum(coincidence, axis=1)
     n_total = np.sum(n_c)

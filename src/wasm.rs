@@ -13,9 +13,10 @@ use crate::method::{
     interval, resamples,
 };
 use js_sys::{Array, BigInt, Float64Array, Object};
-use ndarray::{Array2, ArrayView1, ArrayView2};
+use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
+use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
 const DISTANCE: &str = "nominal";
@@ -409,7 +410,7 @@ pub enum WinnerJs {
 }
 
 /// Rejects what JavaScript would round or replace by 0 without an error, such as `undefined`, which arrives as `NaN`.
-#[allow(clippy::cast_possible_truncation)]
+#[expect(clippy::cast_possible_truncation)]
 fn integer(name: &str, value: f64) -> Result<i64, Error> {
     if value.fract() == 0.0 && value.abs() <= js_sys::Number::MAX_SAFE_INTEGER {
         Ok(value as i64)
@@ -659,7 +660,11 @@ fn codes_of(codes: &[f64], n_units: usize, n_raters: usize) -> Result<Array2<i64
 }
 
 fn distance_of(options: &mut Options) -> Result<Distance, Error> {
-    Distance::parse(options.text("distance")?.as_deref().unwrap_or(DISTANCE))
+    options
+        .text("distance")?
+        .as_deref()
+        .unwrap_or(DISTANCE)
+        .parse()
 }
 
 fn read_bradley_terry(options: &mut Options) -> Result<Method, Error> {
@@ -702,12 +707,12 @@ fn read_elo(options: &mut Options) -> Result<Method, Error> {
     }))
 }
 
-#[wasm_bindgen(js_name = "counting")]
 /// Counts the wins of every element, as `evalica.counting` in Python.
 ///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid.
+#[wasm_bindgen(js_name = "counting")]
 pub fn counting_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
@@ -718,12 +723,12 @@ pub fn counting_wasm(
     rank(|_| Ok(Method::Counting), xs, ys, winners, total, options)
 }
 
-#[wasm_bindgen(js_name = "averageWinRate")]
 /// Averages the pairwise win rates of every element, as `evalica.average_win_rate` in Python.
 ///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid.
+#[wasm_bindgen(js_name = "averageWinRate")]
 pub fn average_win_rate_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
@@ -741,12 +746,12 @@ pub fn average_win_rate_wasm(
     )
 }
 
-#[wasm_bindgen(js_name = "bradleyTerry")]
 /// Computes the Bradley–Terry scores, as `evalica.bradley_terry` in Python.
 ///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid or the scores do not exist.
+#[wasm_bindgen(js_name = "bradleyTerry")]
 pub fn bradley_terry_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
@@ -758,12 +763,12 @@ pub fn bradley_terry_wasm(
     rank(read_bradley_terry, xs, ys, winners, total, options)
 }
 
-#[wasm_bindgen(js_name = "newman")]
 /// Computes Newman's scores and tie parameter, as `evalica.newman` in Python.
 ///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid or the scores do not exist.
+#[wasm_bindgen(js_name = "newman")]
 pub fn newman_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
@@ -775,12 +780,12 @@ pub fn newman_wasm(
     rank(read_newman, xs, ys, winners, total, options)
 }
 
-#[wasm_bindgen(js_name = "eigen")]
 /// Computes the eigenvector scores, as `evalica.eigen` in Python.
 ///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid or the scores do not exist.
+#[wasm_bindgen(js_name = "eigen")]
 pub fn eigen_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
@@ -791,12 +796,12 @@ pub fn eigen_wasm(
     rank(read_eigen, xs, ys, winners, total, options)
 }
 
-#[wasm_bindgen(js_name = "pagerank")]
 /// Computes the `PageRank` scores, as `evalica.pagerank` in Python.
 ///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid.
+#[wasm_bindgen(js_name = "pagerank")]
 pub fn pagerank_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
@@ -807,12 +812,12 @@ pub fn pagerank_wasm(
     rank(read_pagerank, xs, ys, winners, total, options)
 }
 
-#[wasm_bindgen(js_name = "elo")]
 /// Computes the Elo ratings, as `evalica.elo` in Python.
 ///
 /// # Errors
 ///
 /// Throws an `Error` named after the Python exception when the input is invalid or the ratings could overflow.
+#[wasm_bindgen(js_name = "elo")]
 pub fn elo_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
@@ -846,7 +851,7 @@ impl MethodJs {
     /// Counts the wins, as `evalica.counting`.
     #[wasm_bindgen]
     #[must_use]
-    #[allow(clippy::missing_const_for_fn)]
+    #[expect(clippy::missing_const_for_fn)]
     pub fn counting() -> Self {
         Self(Method::Counting)
     }
@@ -854,7 +859,7 @@ impl MethodJs {
     /// Averages the pairwise win rates, as `evalica.average_win_rate`.
     #[wasm_bindgen(js_name = "averageWinRate")]
     #[must_use]
-    #[allow(clippy::missing_const_for_fn)]
+    #[expect(clippy::missing_const_for_fn)]
     pub fn average_win_rate() -> Self {
         Self(Method::AverageWinRate)
     }
@@ -920,7 +925,6 @@ impl MethodJs {
     }
 }
 
-#[wasm_bindgen(js_name = "alpha")]
 /// Computes Krippendorff's alpha of factorized ratings, as `evalica.alpha` in Python.
 ///
 /// The `codes` are the ratings unit by unit, each as the index of its value or -1 when it is missing.
@@ -929,6 +933,7 @@ impl MethodJs {
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
 /// or the ratings do not vary.
+#[wasm_bindgen(js_name = "alpha")]
 pub fn alpha_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] codes: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "values")]
@@ -952,7 +957,6 @@ pub fn alpha_wasm(
     })
 }
 
-#[wasm_bindgen(js_name = "alphaConfidenceInterval")]
 /// Computes the closed-form confidence interval of Krippendorff's alpha of factorized ratings,
 /// as `evalica.alpha_confidence_interval` in Python.
 ///
@@ -960,6 +964,7 @@ pub fn alpha_wasm(
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
 /// the ratings do not vary, or fewer than two units or clusters have two or more ratings.
+#[wasm_bindgen(js_name = "alphaConfidenceInterval")]
 pub fn alpha_confidence_interval_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] codes: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "values")]
@@ -1004,7 +1009,6 @@ pub fn alpha_confidence_interval_wasm(
     })
 }
 
-#[wasm_bindgen(js_name = "alphaBootstrap")]
 /// Bootstraps Krippendorff's alpha of factorized ratings, as `evalica.alpha_bootstrap` in Python.
 ///
 /// Every resample draws whole units, or whole clusters of them, with replacement. A resample whose ratings do not vary has no alpha:
@@ -1014,6 +1018,7 @@ pub fn alpha_confidence_interval_wasm(
 ///
 /// Throws an `Error` named after the Python exception when the distance is unknown, the input is invalid,
 /// the ratings do not vary, or fewer than two units or clusters have two or more ratings.
+#[wasm_bindgen(js_name = "alphaBootstrap")]
 pub fn alpha_bootstrap_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] codes: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "values")]
@@ -1043,7 +1048,7 @@ pub fn alpha_bootstrap_wasm(
     )?;
     let n_groups = groups.iter().max().map_or(0, |&group| group + 1);
     let result = alpha::alpha_bootstrap_from_factorized(
-        &codes.select(ndarray::Axis(0), &units).view(),
+        &codes.select(Axis(0), &units).view(),
         unique_values,
         distance,
         &groups,
@@ -1081,7 +1086,6 @@ pub fn alpha_bootstrap_wasm(
     })
 }
 
-#[wasm_bindgen(js_name = "rankIntervals")]
 /// Finds the rank intervals of the scores from bootstrap draws, as `evalica.rank_intervals(scores, draws=...)` in Python.
 ///
 /// The draws are row-major, one row of all the elements per resample, with `NaN` for a missing draw.
@@ -1091,6 +1095,7 @@ pub fn alpha_bootstrap_wasm(
 /// Throws a `ValueError` when the scores are not finite, the draws do not fit the scores,
 /// an element has fewer than two draws, `nClusters` has a number below 2 or the wrong length,
 /// or the confidence level is outside (0, 1).
+#[wasm_bindgen(js_name = "rankIntervals")]
 pub fn rank_intervals_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] scores: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] draws: &[f64],
@@ -1143,7 +1148,6 @@ fn ranks_from_draws(
     ))
 }
 
-#[wasm_bindgen(js_name = "rankIntervalsFromCovariance")]
 /// Finds the rank intervals of the scores from their covariance, as `evalica.rank_intervals(scores, cov=...)`
 /// in Python.
 ///
@@ -1154,6 +1158,7 @@ fn ranks_from_draws(
 /// Throws a `ValueError` when the scores are not finite, the covariance is not a symmetric positive
 /// semi-definite matrix of their size, `nClusters` has a number below 2 or the wrong length,
 /// or the confidence level is outside (0, 1).
+#[wasm_bindgen(js_name = "rankIntervalsFromCovariance")]
 pub fn rank_intervals_from_covariance_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] scores: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] cov: &[f64],
@@ -1202,7 +1207,6 @@ pub struct Pairs {
     pub ys: Vec<usize>,
 }
 
-#[wasm_bindgen(js_name = "nextPairs")]
 /// Chooses the pairs to compare next, as `evalica.next_pairs` in Python, which draws from another generator.
 ///
 /// The `elements` are the indices of the ranked elements out of `total`, such as `bradleyTerry(...).elements`,
@@ -1213,6 +1217,7 @@ pub struct Pairs {
 /// Throws a `ValueError` when there are fewer than two elements, `top` or `size` is zero, an element repeats,
 /// or the ranks do not satisfy `1 <= rankLow <= rankHigh <= elements.length`; a `LengthMismatchError` when
 /// `elements` and the ranks differ in length, and an `IndexError` when an element is outside `total`.
+#[wasm_bindgen(js_name = "nextPairs")]
 pub fn next_pairs_wasm(
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] elements: &[f64],
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "rankLow")]
@@ -1232,8 +1237,7 @@ pub fn next_pairs_wasm(
         return Err(Error::Value("size must be a positive integer".to_owned()));
     }
 
-    let mut rng: StdRng =
-        random_state.map_or_else(|| StdRng::from_rng(&mut rand::rng()), StdRng::seed_from_u64);
+    let mut rng: StdRng = random_state.map_or_else(rand::make_rng, StdRng::seed_from_u64);
     let uniforms = Array2::from_shape_simple_fn((size, 2), || rng.random::<f64>());
     let (xs, ys) = next_pairs(
         total,
@@ -1298,7 +1302,7 @@ fn groups(clusters: Option<Vec<usize>>, n: usize) -> Result<Vec<usize>, Error> {
         return Err(Error::LengthMismatch);
     }
 
-    let mut codes = std::collections::HashMap::new();
+    let mut codes = HashMap::new();
 
     Ok(clusters
         .into_iter()
@@ -1309,7 +1313,6 @@ fn groups(clusters: Option<Vec<usize>>, n: usize) -> Result<Vec<usize>, Error> {
         .collect())
 }
 
-#[wasm_bindgen(js_name = "bootstrap")]
 /// Computes bootstrap confidence intervals of a ranking method, as `evalica.bootstrap` in Python.
 ///
 /// Every resample draws the comparisons, or whole clusters of them, with replacement and refits the method;
@@ -1319,6 +1322,7 @@ fn groups(clusters: Option<Vec<usize>>, n: usize) -> Result<Vec<usize>, Error> {
 ///
 /// Throws an `Error` named after the Python exception when the input or an option is invalid,
 /// the full fit has no scores, or an element has no score in any resample.
+#[wasm_bindgen(js_name = "bootstrap")]
 pub fn bootstrap_wasm(
     method: &MethodJs,
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
@@ -1393,7 +1397,7 @@ pub fn bootstrap_wasm(
 
     let point = result.fit.expanded();
     let ranking = Ranking::from_fit(&method.0, &result.fit);
-    let draws = result.draws.select(ndarray::Axis(1), &ranking.elements);
+    let draws = result.draws.select(Axis(1), &ranking.elements);
     let mut bootstrap = Bootstrap {
         scores: ranking.scores,
         elements: ranking.elements,
@@ -1420,7 +1424,6 @@ pub fn bootstrap_wasm(
     Ok(bootstrap)
 }
 
-#[wasm_bindgen(js_name = "covariance")]
 /// Estimates how uncertain the scores of a method are, as `evalica.covariance` in Python.
 ///
 /// It takes every method except Elo. For Bradley–Terry and Newman, the scores are the logarithms.
@@ -1432,6 +1435,7 @@ pub fn bootstrap_wasm(
 ///
 /// Throws an `Error` named after the Python exception when the method is Elo, the input or an option is invalid,
 /// the scores do not exist, or the comparisons come from fewer than two clusters.
+#[wasm_bindgen(js_name = "covariance")]
 pub fn covariance_wasm(
     method: &MethodJs,
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],

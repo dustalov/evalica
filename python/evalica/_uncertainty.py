@@ -18,6 +18,7 @@ from ._errors import ConvergenceWarning, ScoresUndefinedError
 from ._inputs import (
     T,
     Winner,
+    _check_confidence_level,
     _clusters,
     _prepare,
     check_positive,
@@ -487,10 +488,7 @@ def _check_bootstrap(
         raise ValueError(msg)
 
     check_positive("n_resamples", n_resamples)
-
-    if not 0 < confidence_level < 1:
-        msg = "confidence_level must be between 0 and 1"
-        raise ValueError(msg)
+    _check_confidence_level(confidence_level)
 
     if bootstrap_method not in {"percentile", "basic", "BCa"}:
         msg = f"bootstrap_method must be percentile, basic, or BCa, not {bootstrap_method!r}"

@@ -22,10 +22,11 @@
 use crate::checks::{check_confidence_level, is_non_negative};
 use crate::error::Error;
 use crate::method::Interval;
-use crate::utils::{quantile, standard_deviation, student_quantile};
+use crate::utils::student_quantile;
 
 use ndarray::{Array1, Array2, ArrayBase, ArrayView1, ArrayView2, CowArray, Data, Ix1};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use std::str::FromStr;
 
 /// Function type for custom distance metrics.
 /// Takes a slice of unique values and returns a distance matrix.
@@ -35,7 +36,7 @@ const MIN_RATERS: usize = 2;
 const EQUAL_INFLUENCE: f64 = 1e-12;
 
 /// Distance metric type for Krippendorff's alpha.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum Distance {
     /// The ratings are equal or not.
     Nominal,
@@ -51,19 +52,16 @@ pub enum Distance {
     CustomMatrix(Array2<f64>),
 }
 
-impl Distance {
-    /// Parse distance from string.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if `s` does not match a supported distance type.
-    pub fn parse(s: &str) -> Result<Self, Error> {
-        match s {
+impl FromStr for Distance {
+    type Err = Error;
+
+    fn from_str(name: &str) -> Result<Self, Error> {
+        match name {
             "nominal" => Ok(Self::Nominal),
             "ordinal" => Ok(Self::Ordinal),
             "interval" => Ok(Self::Interval),
             "ratio" => Ok(Self::Ratio),
-            _ => Err(Error::UnknownDistance(s.to_owned())),
+            _ => Err(Error::UnknownDistance(name.to_owned())),
         }
     }
 }
@@ -78,34 +76,18 @@ impl Distance {
 ///
 /// A tuple of (`coded_matrix`, `unique_values`) where missing values are coded as `-1`.
 fn factorize_values(data: &ArrayView2<f64>) -> (Array2<i64>, Vec<f64>) {
-    let mut seen: HashSet<u64> = HashSet::new();
-    let mut unique_values: Vec<f64> = Vec::new();
-    let mut coded = Array2::from_elem(data.dim(), -1i64);
-
-    for &val in data.iter().filter(|v| !v.is_nan()) {
-        if seen.insert(val.to_bits()) {
-            unique_values.push(val);
-        }
-    }
-
+    let mut unique_values: Vec<f64> = data.iter().copied().filter(|v| !v.is_nan()).collect();
     unique_values.sort_unstable_by(f64::total_cmp);
+    unique_values.dedup();
 
-    let remap: HashMap<u64, i64> = unique_values
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| {
-            (
-                v.to_bits(),
-                i64::try_from(i).expect("index should fit into i64"),
-            )
-        })
-        .collect();
-
-    for ((i, j), &val) in data.indexed_iter() {
-        if !val.is_nan() {
-            coded[(i, j)] = remap[&val.to_bits()];
+    let coded = data.mapv(|value| {
+        if value.is_nan() {
+            -1
+        } else {
+            let position = unique_values.partition_point(|&unique| unique < value);
+            i64::try_from(position).expect("index should fit into i64")
         }
-    }
+    });
 
     (coded, unique_values)
 }
@@ -118,7 +100,6 @@ struct Unit {
 
 impl Unit {
     /// A unit with a single rating has no coincidences, so its rating does not count either.
-    #[allow(clippy::suboptimal_flops)]
     fn new(row: &ArrayView1<i64>, counts: &mut [f64]) -> Self {
         let mut present = Vec::with_capacity(row.len());
 
@@ -162,7 +143,6 @@ impl Unit {
         }
     }
 
-    #[allow(clippy::suboptimal_flops)]
     fn disagreement(&self, delta: &ArrayView2<f64>) -> f64 {
         self.coincidences
             .iter()
@@ -269,8 +249,13 @@ fn check_values(distance: &Distance, unique_values: &[f64], size: usize) -> Resu
     Ok(())
 }
 
-/// Checks that the custom distances are finite, non-negative and do not overflow when summed, as in [`check_values`].
-fn check_distances(delta: Array2<f64>, size: usize) -> Result<Array2<f64>, Error> {
+/// Checks that the custom distances are between the unique values, finite, non-negative,
+/// and do not overflow when summed, as in [`check_values`].
+fn check_distances(delta: Array2<f64>, n_unique: usize, size: usize) -> Result<Array2<f64>, Error> {
+    if delta.dim() != (n_unique, n_unique) {
+        return Err(Error::LengthMismatch);
+    }
+
     if !delta.iter().all(|&distance| is_non_negative(distance)) {
         return Err(Error::Value(
             "a custom distance must be finite and non-negative".to_owned(),
@@ -290,7 +275,6 @@ fn check_distances(delta: Array2<f64>, size: usize) -> Result<Array2<f64>, Error
 }
 
 /// Compute the expected disagreement from the coincidence marginals.
-#[allow(clippy::suboptimal_flops)]
 fn compute_expected_disagreement(marginals: &ArrayView1<f64>, delta: &ArrayView2<f64>) -> f64 {
     let n_total = marginals.sum();
 
@@ -372,8 +356,10 @@ impl Units {
             Distance::Ordinal => None,
             Distance::Interval => Some(interval_distance(unique_values)),
             Distance::Ratio => Some(ratio_distance(unique_values)),
-            Distance::CustomFunc(func) => Some(check_distances(func(unique_values), size)?),
-            Distance::CustomMatrix(matrix) => Some(check_distances(matrix, size)?),
+            Distance::CustomFunc(func) => {
+                Some(check_distances(func(unique_values), n_unique, size)?)
+            }
+            Distance::CustomMatrix(matrix) => Some(check_distances(matrix, n_unique, size)?),
         };
         let ratings: Vec<Unit> = matrix_indices
             .rows()
@@ -395,7 +381,6 @@ impl Units {
     }
 
     /// How many times every value occurs when every unit is taken the given number of times.
-    #[allow(clippy::suboptimal_flops)]
     fn marginals(&self, times: &ArrayView1<f64>) -> Array1<f64> {
         let mut marginals = Array1::zeros(self.n_unique);
 
@@ -410,7 +395,6 @@ impl Units {
     }
 
     /// The observed and the expected disagreement when every unit is taken the given number of times.
-    #[allow(clippy::suboptimal_flops)]
     fn disagreements(&self, times: &ArrayView1<f64>) -> (f64, f64) {
         let marginals = self.marginals(times);
         let delta = self.delta.as_ref().map_or_else(
@@ -442,7 +426,6 @@ impl Units {
     }
 
     /// How much every unit changes the logarithm of the disagreement ratio, 1 - alpha.
-    #[allow(clippy::suboptimal_flops)]
     fn influence(&self, observed: f64, expected: f64) -> Vec<f64> {
         let marginals = self.marginals(&Array1::ones(self.ratings.len()).view());
         let n_total = marginals.sum();
@@ -518,12 +501,7 @@ fn check_codes(matrix_indices: &ArrayView2<i64>, n_unique: usize) -> Result<(), 
         return Err(Error::IndexOutOfRange);
     }
 
-    let pairable = matrix_indices
-        .rows()
-        .into_iter()
-        .any(|row| row.iter().filter(|&&code| code >= 0).count() >= MIN_RATERS);
-
-    if !pairable {
+    if pairable_units(matrix_indices).is_empty() {
         return Err(Error::InsufficientRatings);
     }
 
@@ -669,7 +647,6 @@ pub fn alpha_bootstrap_from_factorized<S: Data<Elem = f64>>(
 /// Returns an error when alpha is not above -1, the confidence level is outside (0, 1), the clusters do not match
 /// the units, fewer than two units or clusters have two ratings, or the input is invalid as in
 /// [`alpha_from_factorized`].
-#[allow(clippy::suboptimal_flops)]
 pub fn alpha_confidence_interval_from_factorized(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
@@ -769,26 +746,8 @@ pub fn has_no_width(alpha: f64, stderr: f64) -> bool {
 pub fn percentile_interval(distribution: &[f64], confidence_level: f64) -> Result<Interval, Error> {
     check_confidence_level(confidence_level)?;
 
-    let mut sorted: Vec<f64> = distribution
-        .iter()
-        .copied()
-        .filter(|draw| !draw.is_nan())
-        .collect();
-
-    if sorted.is_empty() {
-        return Err(Error::Value(
-            "no resample has an alpha; increase n_resamples".to_owned(),
-        ));
-    }
-
-    sorted.sort_unstable_by(f64::total_cmp);
-
-    let tail = (1.0 - confidence_level) / 2.0;
-    Ok(Interval {
-        low: quantile(&sorted, tail),
-        high: quantile(&sorted, 1.0 - tail),
-        stderr: standard_deviation(&sorted),
-    })
+    Interval::percentile(distribution.iter().copied(), confidence_level)
+        .ok_or_else(|| Error::Value("no resample has an alpha; increase n_resamples".to_owned()))
 }
 
 /// Compute Krippendorff's alpha.
@@ -810,19 +769,6 @@ pub fn percentile_interval(distribution: &[f64], confidence_level: f64) -> Resul
 ///
 /// Returns an error if no units have at least 2 ratings or the ratings do not vary.
 pub fn alpha(data: &ArrayView2<f64>, distance: Distance) -> Result<(f64, f64, f64), Error> {
-    let mut has_valid_unit = false;
-    for row in data.rows() {
-        let valid_count = row.iter().filter(|&&v| !v.is_nan()).count();
-        if valid_count >= 2 {
-            has_valid_unit = true;
-            break;
-        }
-    }
-
-    if !has_valid_unit {
-        return Err(Error::InsufficientRatings);
-    }
-
     let (matrix_indices, unique_values) = factorize_values(data);
 
     alpha_from_factorized(&matrix_indices.view(), &unique_values, distance)
@@ -854,6 +800,18 @@ mod tests {
         assert_eq!(coded[[1, 1]], 2);
         assert_eq!(coded[[2, 0]], -1);
         assert_eq!(coded[[2, 1]], 0);
+
+        let (coded, unique) = factorize_values(&array![[0.0, -0.0]].view());
+        assert_eq!((coded, unique), (array![[0, 0]], vec![0.0]));
+    }
+
+    #[test]
+    fn test_distance_from_str() {
+        assert!(matches!("ratio".parse(), Ok(Distance::Ratio)));
+        assert!(matches!(
+            "Ratio".parse::<Distance>(),
+            Err(Error::UnknownDistance(_))
+        ));
     }
 
     #[test]
@@ -1046,6 +1004,13 @@ mod tests {
             Err(Error::Value(
                 "alpha has no confidence interval: alpha must be above -1".to_owned()
             ))
+        );
+        assert_eq!(
+            run(
+                array![[0, 1], [2, 3]],
+                Distance::CustomMatrix(Array2::zeros((4, 3)))
+            ),
+            Err(Error::LengthMismatch)
         );
     }
 

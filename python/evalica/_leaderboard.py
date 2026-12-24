@@ -13,7 +13,7 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import stdtrit
 
-from ._inputs import FEW_CLUSTERS, check_positive, warn_if_constant
+from ._inputs import FEW_CLUSTERS, _check_confidence_level, check_positive, warn_if_constant
 from ._pairwise import ROUNDING
 from ._rankings import BradleyTerryResult, NewmanResult
 from ._solver import SOLVER, _brzo, _check_solver
@@ -210,7 +210,7 @@ def rank_intervals(
     """
     scores, cov, draws, n_clusters = _estimate(scores, cov, draws, stderr, n_clusters)
     scores = _scores(scores)
-    _check_level(confidence_level)
+    _check_confidence_level(confidence_level)
 
     _check_solver(solver)
 
@@ -263,7 +263,8 @@ def rank_intervals(
                 simultaneous,
             )
         else:
-            low, high = _percentiles(samples, confidence_level)
+            tail = (1 - confidence_level) / 2
+            low, high = np.nanquantile(samples, [tail, 1 - tail], axis=0)
             missing = np.isnan(samples).mean(axis=0)
             present = (~np.isnan(samples)).astype(np.float64)
             # Lumley's survey::degf: the rank of the matrix of resampling weights, here at most the smaller
@@ -636,7 +637,7 @@ def _judge_weight(
         return 0.0
 
     # Angelopoulos et al. (2023), arXiv:2311.01453, Example 6.1, clipped to [0, 1] as in Section 6.2.
-    covariance = float(np.mean((y_labelled - y_labelled.mean()) * (f_labelled - f_labelled.mean())))
+    covariance = float(np.cov(y_labelled, f_labelled, ddof=0)[0, 1])
     ratio = len(y_labelled) / len(f_unlabelled)
     return float(np.clip(covariance / ((1 + ratio) * variance), 0.0, 1.0))
 
@@ -659,12 +660,6 @@ def _scores(scores: pd.Series[float]) -> pd.Series[float]:
         raise ValueError(msg)
 
     return scores.astype(np.float64)
-
-
-def _check_level(confidence_level: float) -> None:
-    if not 0 < confidence_level < 1:
-        msg = "confidence_level must be between 0 and 1"
-        raise ValueError(msg)
 
 
 def _aligned(values: object, index: pd.Index, name: str) -> npt.NDArray[np.float64]:
@@ -771,23 +766,6 @@ def _draws(draws: object, index: pd.Index) -> npt.NDArray[np.float64]:
         raise ValueError(msg)
 
     return samples
-
-
-def _percentiles(
-    samples: npt.NDArray[np.float64],
-    confidence_level: float,
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    tail = (1 - confidence_level) / 2
-    low = np.full(samples.shape[1], np.nan)
-    high = np.full(samples.shape[1], np.nan)
-
-    for j in range(samples.shape[1]):
-        column = samples[:, j][~np.isnan(samples[:, j])]
-
-        if len(column) > 0:
-            low[j], high[j] = np.quantile(column, [tail, 1 - tail])
-
-    return low, high
 
 
 def _clearly_better(

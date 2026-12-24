@@ -9,7 +9,7 @@ import numpy.typing as npt
 from scipy.special import expit
 
 from ._errors import LengthMismatchError, ScoreRangeError, WeightError
-from ._inputs import Winner
+from ._inputs import Winner, _check_non_negative
 
 SCORES_OUT_OF_RANGE = "the scores do not fit in floating-point numbers; use bradley_terry with smoothing > 0"
 """The message of the error raised when the scores overflow or vanish."""
@@ -279,10 +279,7 @@ def _check_elo(
             msg = f"{name} must be finite"
             raise ValueError(msg)
 
-    for name, value in (("win_weight", win_weight), ("tie_weight", tie_weight)):
-        if not (np.isfinite(value) and value >= 0):
-            msg = f"{name} must be finite and non-negative"
-            raise ValueError(msg)
+    _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
 
     if not (np.isfinite(base) and base > 0):
         msg = "base must be finite and positive"
@@ -324,10 +321,7 @@ def elo(
     weights = np.asarray(weights, dtype=np.float64)
     _check_elo(weights, initial, base, scale, k, win_weight, tie_weight)
 
-    if len(xs) == 0:
-        return np.ones(total) * initial
-
-    scores = np.ones(total) * initial
+    scores = np.full(total, initial, dtype=np.float64)
 
     with np.errstate(over="ignore"):
         for x, y, w, weight in zip(xs, ys, winners, weights, strict=True):
@@ -412,7 +406,7 @@ def pagerank_matrix(
 
     # Brin and Page (1998), Section 2.1.1; dangling elements spread evenly, Langville and Meyer (2006), Section 4.5.
     _matrix[_matrix.sum(axis=1) == 0] = p
-    _matrix /= _matrix.sum(axis=1).reshape(-1, 1)
+    _matrix /= _matrix.sum(axis=1, keepdims=True)
 
     return (damping * _matrix + (1 - damping) * p).T
 
