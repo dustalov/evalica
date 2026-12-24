@@ -21,6 +21,8 @@ pub enum Error {
     InvalidWeight,
     /// The weights overflow when summed.
     WeightOverflow,
+    /// The square of the sum of the weights overflows, or that of the largest weight vanishes.
+    WeightRange,
     /// The elements split into groups that never lose to the later groups, so the scores do not exist.
     Separated {
         /// The groups, each never losing to the groups after it.
@@ -47,7 +49,7 @@ impl Error {
             Self::UnknownDistance(_) => "UnknownDistanceError",
             Self::InsufficientRatings => "InsufficientRatingsError",
             Self::NoVariation => "NoVariationError",
-            Self::InvalidWeight | Self::WeightOverflow => "WeightError",
+            Self::InvalidWeight | Self::WeightOverflow | Self::WeightRange => "WeightError",
             Self::Separated { .. } => "SeparationError",
             Self::ScoreRange => "ScoreRangeError",
             Self::TiesWithoutWins => "ScoresUndefinedError",
@@ -72,6 +74,9 @@ impl fmt::Display for Error {
             ),
             Self::InvalidWeight => f.write_str("weights must be finite and non-negative"),
             Self::WeightOverflow => f.write_str("weights overflow when summed"),
+            Self::WeightRange => f.write_str(
+                "the covariance of counting overflows or vanishes with these weights; rescale them",
+            ),
             Self::Separated { groups, hint } => {
                 let listing: Vec<String> = groups.iter().map(|group| format!("{group:?}")).collect();
                 write!(

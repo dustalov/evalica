@@ -89,6 +89,33 @@ Decide in advance how many times you will look, and divide the error between the
 
 `covariance` is a sandwich estimator: correct for many comparisons, too small for few ([Kauermann and Carroll, 2001](https://doi.org/10.1198/016214501753382309)). A model with a handful of votes gets an interval that looks reasonable and means nothing; in the [WebDev Arena](case-studies/webdev-arena.ipynb) data, one model has a single vote. Count the comparisons of every model before reading its interval.
 
+The average win rate needs many comparisons of every pair, not only of every model. After two or three comparisons, a pair often has a win rate of 0 or 1, and the estimated variance of such a rate is zero. Take five models, where the i-th wins against the j-th with probability 0.5 + 0.1 · (j − i), and count how often the 95% intervals contain the true score for 3, 5, 10 and 50 comparisons of every pair:
+
+```pycon
+>>> import warnings
+>>> from itertools import combinations
+>>> from evalica import Winner, average_win_rate, covariance
+>>> rng = np.random.default_rng(0)
+>>> i, j = np.array(list(combinations(range(5), 2))).T
+>>> truth = pd.Series([0.75, 0.625, 0.5, 0.375, 0.25])
+>>> def coverage(n):
+...     inside = []
+...     for _ in range(500):
+...         winners = np.where(rng.random((n, 10)) < 0.5 + 0.1 * (j - i), Winner.X, Winner.Y).ravel()
+...         board = rank_intervals(covariance(average_win_rate, np.tile(i, n), np.tile(j, n), winners))
+...         inside.append(board.low.le(truth) & board.high.ge(truth))
+...     return round(float(np.mean(inside)), 3)
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore")
+...     {n: coverage(n) for n in [3, 5, 10, 50]}
+{3: 0.819, 5: 0.891, 10: 0.93, 50: 0.939}
+
+```
+
+`covariance` warns when the pairs that met have fewer than ten comparisons on average. This is our choice, in line with the textbook rule of at least five expected wins and losses, which [Brown et al. (2001)](https://doi.org/10.1214/ss/1009213286) quote and criticise as too lenient. The average is the harmonic mean, because the variance of a win rate falls with 1/n, and pairs with many comparisons do not make up for those with few. Below ten, use `bootstrap`: on the [WebDev Arena](case-studies/webdev-arena.ipynb) votes, with 1.8 comparisons per pair, its standard errors are 1.7 times larger.
+
+A score whose interval has no width is not certain either. When a model wins all its comparisons, its average win rate is 1 in every resample, and both `covariance` and `leaderboard` warn about it.
+
 ## Missing Results
 
 `leaderboard` averages each model over the items it has, and reports the share it lacks as `missing`. A model that ran only on the easy items then looks better than it is. Decide before ranking whether a missing result is a failure, and fill it with zero if so. The [SWE-bench](case-studies/swe-bench.ipynb) case study shows both readings.

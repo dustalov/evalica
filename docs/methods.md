@@ -7,9 +7,9 @@ All the pairwise methods take the same input: who was compared with whom, and wh
 | `bradley_terry` | P(i beats j) = s{sub}`i` / (s{sub}`i` + s{sub}`j`) | no | closed form, or bootstrap | the default |
 | `newman` | Bradley–Terry with a tie parameter | no | closed form, or bootstrap | data with many ties |
 | `elo` | ratings drift as games are played | yes | bootstrap | streams of games, where recency matters |
-| `counting` | nothing: the number of wins | no | bootstrap | a baseline |
-| `average_win_rate` | nothing: the mean win rate over the opponents met | no | bootstrap | a baseline |
-| `eigen`, `pagerank` | beating strong opponents counts more | no | bootstrap | graphs of comparisons, such as tournaments |
+| `counting` | nothing: the number of wins | no | closed form, or bootstrap | a baseline |
+| `average_win_rate` | nothing: the mean win rate over the opponents met | no | bootstrap, or closed form with many votes per pair | a baseline |
+| `eigen`, `pagerank` | beating strong opponents counts more | no | closed form, or bootstrap | graphs of comparisons, such as tournaments |
 
 ## Start with Bradley–Terry
 
@@ -36,7 +36,7 @@ Every method goes through the same three steps:
 | Step | Function |
 |---|---|
 | Score the models | `bradley_terry`, `newman`, `eigen`, `pagerank`, `elo`, `counting` or `average_win_rate` |
-| Measure how uncertain the scores are | `covariance(method, ...)`, in closed form, for `bradley_terry` and `newman`; `bootstrap(method, ...)`, by resampling, for any method |
+| Measure how uncertain the scores are | `covariance(method, ...)`, in closed form, for any method except `elo`; `bootstrap(method, ...)`, by resampling, for any method |
 | Rank the models | `rank_intervals(result)` |
 
 `covariance` and `bootstrap` score the models themselves, take the comparisons that belong together as `clusters=`, and give a result that goes into `rank_intervals` as it is:
@@ -61,5 +61,9 @@ b         2          2
 c         3          3
 
 ```
+
+For Bradley–Terry and Newman, the closed form is the sandwich covariance of a maximum-likelihood estimate. The other methods have no likelihood, so `covariance` sums how much each vote moves the scores, to first order. This is the infinitesimal jackknife, also known as the delta method ([Efron, 1981](https://doi.org/10.1093/biomet/68.3.589)), and with many votes it agrees with the bootstrap; the [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two for every method. It sums the votes within clusters as the R package [survey](https://cran.r-project.org/package=survey) does. For `eigen`, the derivatives are those of the leading eigenvector ([Fercoq, 2014](https://doi.org/10.1016/j.apnum.2012.12.006), Proposition 6), and for `pagerank`, those of its linear system ([Langville and Meyer, 2004](https://doi.org/10.1080/15427951.2004.10129091), Eq. 5.2). `average_win_rate` needs about ten votes per pair of models; see [Few Comparisons](uncertainty.md#few-comparisons). `elo` has no closed form here, as its ratings depend on the order of the votes.
+
+The scores of `counting` are sums, so a model that was shown more often has a higher score, and the uncertainty includes how often each model was shown.
 
 The ranks hold for all the models at once; see [Reading a Leaderboard](uncertainty.md). They come from the differences between the scores. Bradley–Terry and Newman compare models by the ratios of their scores, so `rank_intervals` takes the logarithms of their results, and its `score`, `low` and `high` are log-scores. When you pass your own `scores` with `cov=`, `draws=` or `stderr=`, take the logarithms yourself.

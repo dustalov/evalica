@@ -14,6 +14,9 @@ from ._inputs import Winner
 SCORES_OUT_OF_RANGE = "the scores do not fit in floating-point numbers; use bradley_terry with smoothing > 0"
 """The message of the error raised when the scores overflow or vanish."""
 
+ROUNDING = 1e-12
+"""A standard error this small, relative to the score, is a rounding error."""
+
 if TYPE_CHECKING:
     from collections.abc import Collection, Sized
 
@@ -133,12 +136,21 @@ def counting(matrix: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]:
     return scores
 
 
+def win_rates(matrix: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]:
+    """Return the share of the comparisons that the row element won against the column one, or 0 without any."""
+    largest = np.maximum(matrix, matrix.T)
+    wins = np.divide(matrix, largest, out=np.zeros(matrix.shape), where=largest > 0)
+
+    rates: npt.NDArray[np.float64] = np.divide(wins, wins + wins.T, out=np.zeros(matrix.shape), where=largest > 0)
+
+    return rates
+
+
 def average_win_rate(matrix: npt.NDArray[np.floating]) -> npt.NDArray[np.float64]:
     """Return the mean win rate of every element over its opponents."""
     # LMSYS Chatbot Arena notebook: the mean of the win fractions against every opponent met.
-    totals = matrix + matrix.T
-    played = totals > 0
-    rates = np.divide(matrix, totals, out=np.zeros_like(matrix, dtype=np.float64), where=played)
+    rates = win_rates(matrix)
+    played = rates + rates.T > 0
     opponents = played.sum(axis=1)
     scores: npt.NDArray[np.float64] = np.zeros(len(matrix))
 
@@ -421,7 +433,7 @@ def pagerank(
     return scores, iterations, converged
 
 
-def covariance(
+def sandwich(
     xs: npt.NDArray[np.int64],
     ys: npt.NDArray[np.int64],
     wins: npt.NDArray[np.float64],
@@ -432,12 +444,19 @@ def covariance(
     v: float,
     smoothing: float,
 ) -> npt.NDArray[np.float64]:
-    """Return the clustered sandwich covariance of the log-scores; `v` is the tie parameter, or 0 without ties."""
+    """
+    Return the clustered sandwich covariance of the log-scores of the Bradley-Terry and Newman methods.
+
+    The tie parameter `v` is 0 without ties.
+    """
     n = len(scores)
     codes, group = np.unique(groups, return_inverse=True)
     n_clusters = len(codes)
 
-    if n > 0 and n_clusters < 2:  # noqa: PLR2004
+    if not n:
+        return np.zeros((0, 0))
+
+    if n_clusters < 2:  # noqa: PLR2004
         msg = "the comparisons must come from at least two clusters"
         raise ValueError(msg)
 
@@ -484,11 +503,108 @@ def covariance(
         information[np.diag_indices_from(information)] += smoothing / scale * scores / scores.mean()
         bread = np.linalg.inv(information)
     else:
-        mean = np.full_like(information, 1 / max(n, 1))
+        mean = np.full_like(information, 1 / n)
         bread = np.linalg.inv(information + mean) - mean  # Gutman & Xiao (2004), doi:10.2298/BMAT0429015G
 
-    meat = n_clusters / max(n_clusters - 1, 1) * contributions.T @ contributions
-    centre = np.eye(n) - 1 / max(n, 1)
+    meat = n_clusters / (n_clusters - 1) * contributions.T @ contributions
+    centre = np.eye(n) - 1 / n
     cov: npt.NDArray[np.float64] = centre @ bread @ meat @ bread @ centre
 
     return (cov + cov.T) / 2
+
+
+def linearized(
+    method: str,
+    xs: npt.NDArray[np.int64],
+    ys: npt.NDArray[np.int64],
+    wins: npt.NDArray[np.float64],
+    losses: npt.NDArray[np.float64],
+    groups: npt.NDArray[np.int64],
+    scores: npt.NDArray[np.float64],
+    damping: float,
+) -> npt.NDArray[np.float64]:
+    """
+    Return the clustered covariance of the scores of the counting, average win rate, eigenvector, and PageRank methods.
+
+    The effect of a comparison is its weight times the derivative of the scores with respect to this weight.
+    A tie is a win for each side.
+    """
+    n = len(scores)
+    codes, group = np.unique(groups, return_inverse=True)
+    n_clusters = len(codes)
+
+    if not n:
+        return np.zeros((0, 0))
+
+    if n_clusters < 2:  # noqa: PLR2004
+        msg = "the comparisons must come from at least two clusters"
+        raise ValueError(msg)
+
+    points = np.concatenate((wins, losses))
+    won = points > 0
+    points = points[won]
+    winners, losers = np.concatenate((xs, ys))[won], np.concatenate((ys, xs))[won]
+    group = np.concatenate((group, group))[won]
+
+    if method == "counting":
+        _check_squares(points)
+
+    matrix = np.zeros((n, n))
+    np.add.at(matrix, (winners, losers), points)
+
+    effects: npt.NDArray[np.float64] = np.zeros((n_clusters, n))
+
+    if method == "counting":
+        np.add.at(effects, (group, winners), points)
+
+    elif method == "average_win_rate":
+        # The derivative of the win rate W / (W + L) with respect to W is L / (W + L)².
+        rates = win_rates(matrix)
+        opponents = np.sum(rates + rates.T > 0, axis=1)
+        effect = points / matrix[winners, losers] * rates[winners, losers] * rates[losers, winners]
+        np.add.at(effects, (group, winners), effect / opponents[winners])
+        np.add.at(effects, (group, losers), -effect / opponents[losers])
+
+    elif method == "pagerank":
+        # Langville and Meyer (2004), Eq. (5.2), doi:10.1080/15427951.2004.10129091:
+        # the scores solve (I - damping * P) scores = (1 - damping) / n, so their derivative
+        # is damping * (I - damping * P)⁻¹ dP scores.
+        totals = matrix.sum(axis=0)
+        shares = np.divide(matrix, totals, out=np.full((n, n), 1 / n), where=totals > 0)
+        effect = points / totals[losers] * scores[losers]
+        lost = np.zeros((n_clusters, n))
+        np.add.at(effects, (group, winners), effect)
+        np.add.at(lost, (group, losers), effect)
+        effects = damping * (effects - lost @ shares.T) @ np.linalg.inv(np.eye(n) - damping * shares).T
+
+    else:
+        # Fercoq (2014), Proposition 6, doi:10.1016/j.apnum.2012.12.006, after Nelson (1976):
+        # the bordered matrix is invertible because the leading eigenvalue is simple,
+        # and the scores keep the norm of 1.
+        scale = float(np.max(matrix))
+        matrix /= scale
+        eigenvalue = scores @ matrix @ scores
+        bordered = np.block([[eigenvalue * np.eye(n) - matrix, scores[:, np.newaxis]], [scores, np.zeros(1)]])
+        np.add.at(effects, (group, winners), points / scale * scores[losers])
+        effects = effects @ np.linalg.inv(bordered)[:n, :n].T
+
+    # Efron (1981), doi:10.1093/biomet/68.3.589: the infinitesimal jackknife, which is the delta method;
+    # clusters as in `svyrecvar` of the R package survey, after Binder (1983), doi:10.2307/1402588.
+    effects -= effects.mean(axis=0)
+    cov: npt.NDArray[np.float64] = n_clusters / (n_clusters - 1) * effects.T @ effects
+    constant = np.sqrt(np.diag(cov)) <= ROUNDING * np.abs(scores)
+    cov[constant, :] = cov[:, constant] = 0.0
+
+    return (cov + cov.T) / 2
+
+
+def _check_squares(points: npt.NDArray[np.float64]) -> None:
+    """Raise an error if the variance of a sum of the points does not fit in floating-point numbers."""
+    with np.errstate(over="ignore", under="ignore"):
+        # The variance of a difference of two sums is at most 8 times the square of the total.
+        largest = 8 * points.sum() ** 2
+        fits = np.isfinite(largest) and np.max(points, initial=0.0) ** 2 >= np.finfo(np.float64).tiny
+
+    if not fits:
+        msg = "the covariance of counting overflows or vanishes with these weights; rescale them"
+        raise WeightError(msg)

@@ -16,7 +16,7 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Rank intervals from bootstrap draws | ✓ | ✓ | ✓ |
 | Rank intervals from a covariance or standard errors | ✓ | ✓¹ | ✓¹ |
 | Leaderboards of per-item scores | ✓ | | |
-| Covariance of Bradley–Terry and Newman | ✓ | ✓ | ✓ |
+| Covariance of any method except Elo | ✓ | ✓ | ✓ |
 | Bootstrap of pairwise rankings | ✓ | ✓ | ✓² |
 | Tables to pairs | ✓ | | |
 | Judge check | ✓ | | |
@@ -52,7 +52,7 @@ fn main() -> Result<(), evalica::Error> {
 
 The options have the defaults of Python; set the others by name, as in `BradleyTerry { smoothing: 1.0, ..Default::default() }`. The weights of the comparisons, wins and ties are fields of `Comparisons`.
 
-`method::bootstrap` refits a method on resamples, and `covariance::covariance` gives the log-scores of Bradley–Terry or Newman with their covariance. `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::Error>`. The full API, with more examples, is on [docs.rs](https://docs.rs/evalica).
+`method::bootstrap` refits a method on resamples, and `covariance::covariance` gives the scores of any method except Elo with their covariance; for Bradley–Terry and Newman, their logarithms. `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::Error>`. The full API, with more examples, is on [docs.rs](https://docs.rs/evalica).
 
 `alpha::alpha_confidence_interval_from_factorized` gives Krippendorff's alpha with its interval; [Alpha](alpha.md#confidence-interval) shows it in every language.
 
@@ -146,7 +146,7 @@ console.log(Array.from(result.rankLow), Array.from(result.rankHigh));
 // [ 1, 2, 3 ] [ 1, 2, 3 ]
 ```
 
-`covariance(method, xs, ys, winners, total)` fits `Method.bradleyTerry()` or `Method.newman()` and returns the logarithms of its scores in `scores`, their `cov`, row-major, and `nClusters`, `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options are `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous` and `nClusters`.
+`covariance(method, xs, ys, winners, total)` fits any method except `Method.elo()` and returns its `scores`, which are logarithms for `Method.bradleyTerry()` and `Method.newman()`, their `cov`, row-major, and `nClusters`, `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options are `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous` and `nClusters`.
 
 ```javascript
 const { Method, covariance } = require("evalica");

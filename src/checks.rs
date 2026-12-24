@@ -6,6 +6,13 @@ use crate::error::Error;
 /// They give no exact limit: few means fewer than 20 to 50 clusters, and 30 lies in this range.
 pub const FEW_CLUSTERS: usize = 30;
 
+/// With fewer comparisons per pair, the covariance of the average win rate can be too small.
+///
+/// A pair with few comparisons often has a win rate of 0 or 1, whose estimated variance is zero. The textbook rule for
+/// a proportion, quoted by Brown, Cai and `DasGupta` (2001), <https://doi.org/10.1214/ss/1009213286>, needs
+/// five expected successes and failures: ten comparisons at even odds.
+pub const FEW_COMPARISONS: usize = 10;
+
 /// With fewer draws, the intervals can be too narrow.
 ///
 /// A standard error very seldom needs more than 200 draws (Efron and Tibshirani, 1993, p. 52). A percentile

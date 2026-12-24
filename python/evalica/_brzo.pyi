@@ -136,9 +136,10 @@ def covariance(
     limit: SupportsIndex | None = None,
     smoothing: SupportsFloat | SupportsIndex | None = None,
     v_init: SupportsFloat | SupportsIndex | None = None,
+    damping: SupportsFloat | SupportsIndex | None = None,
 ) -> Incomplete:
     """
-    Returns the clustered sandwich covariance of the log-scores.
+    Returns the clustered covariance of the scores, or of their logarithms for Bradley-Terry and Newman.
     """
 
 def eigen(matrix: Any, tolerance: SupportsFloat | SupportsIndex, limit: SupportsIndex) -> tuple[Incomplete, int, bool]:

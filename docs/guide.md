@@ -103,7 +103,7 @@ Name: counting, dtype: float64
 
 A name that the mapping lacks becomes NaN, which raises `UnknownWinnerError`, so no vote is lost unnoticed.
 
-When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties. For any other method, use `bootstrap(..., clusters=...)`, whose result goes into `rank_intervals` [the same way](methods.md#getting-intervals-for-any-method). The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
+When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties, and [any other method](methods.md#getting-intervals-for-any-method) except `elo`. `bootstrap(..., clusters=...)` takes `elo` too, and its result goes into `rank_intervals` the same way. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
 
 ## 5. Combine Benchmarks
 

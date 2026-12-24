@@ -26,6 +26,13 @@ pub fn counting<A: Float>(matrix: &ArrayView2<A>) -> Result<Array1<A>, ShapeErro
     }))
 }
 
+/// The share of wins among the wins and losses, whose sum can overflow, or nothing without any.
+pub(crate) fn win_rate<A: Float>(wins: A, losses: A) -> Option<A> {
+    let largest = wins.max(losses);
+
+    (largest > A::zero()).then(|| (wins / largest) / (wins / largest + losses / largest))
+}
+
 /// Averages the win rates of each item against the items it was compared with.
 ///
 /// # Arguments
@@ -57,10 +64,8 @@ pub fn average_win_rate<A: Float + AddAssign>(
             let mut opponents = A::zero();
 
             Zip::from(&row).and(&column).for_each(|&wins, &losses| {
-                let total = wins + losses;
-
-                if total > A::zero() {
-                    sum += wins / total;
+                if let Some(rate) = win_rate(wins, losses) {
+                    sum += rate;
                     opponents += A::one();
                 }
             });

@@ -108,11 +108,8 @@ fn power_method<A: Float + ScalarOperand + DivAssign>(
     ))
 }
 
-fn pagerank_matrix(matrix: &ArrayView2<f64>, damping: f64) -> Array2<f64> {
-    if matrix.shape()[0] == 0 {
-        return Array2::<f64>::zeros((0, 0));
-    }
-
+/// The shares of the losses of every column element that go to each row element.
+pub(crate) fn pagerank_shares(matrix: &ArrayView2<f64>) -> Array2<f64> {
     let p = 1.0 / matrix.shape()[0] as f64;
 
     // Brin and Page (1998), Section 2.1.1; dangling elements spread evenly, Langville and Meyer (2006), Section 4.5.
@@ -124,6 +121,17 @@ fn pagerank_matrix(matrix: &ArrayView2<f64>, damping: f64) -> Array2<f64> {
     Zip::from(&mut matrix)
         .and_broadcast(&sums)
         .for_each(|x, &sum| *x = if sum == 0.0 { uniform } else { *x / sum });
+
+    matrix
+}
+
+fn pagerank_matrix(matrix: &ArrayView2<f64>, damping: f64) -> Array2<f64> {
+    if matrix.shape()[0] == 0 {
+        return Array2::<f64>::zeros((0, 0));
+    }
+
+    let p = 1.0 / matrix.shape()[0] as f64;
+    let mut matrix = pagerank_shares(matrix);
 
     matrix *= damping;
     matrix += (1.0 - damping) * p;

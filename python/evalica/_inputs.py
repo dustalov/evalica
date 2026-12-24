@@ -43,6 +43,16 @@ Cameron and Miller (2015), Section VI: with few clusters, the intervals are too 
 few means fewer than 20 to 50 clusters, and 30 lies in this range.
 """
 
+FEW_COMPARISONS = 10
+"""
+The number of comparisons per pair below which the covariance of the average win rate gets a warning.
+
+A pair with few comparisons often has a win rate of 0 or 1, whose estimated variance is zero. The textbook rule for
+a proportion, quoted by Brown, Cai and DasGupta (2001), needs five expected successes and failures: ten comparisons
+at even odds. In the simulation of the documentation (Few Comparisons), 95% intervals cover 89% with five
+and 93% with ten.
+"""
+
 T = TypeVar("T", bound=Hashable)
 """The compared elements."""
 
@@ -255,6 +265,38 @@ def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> N
     if clustered and 0 < n_clusters < FEW_CLUSTERS:
         warnings.warn(
             f"only {n_clusters} clusters; with fewer than {FEW_CLUSTERS}, the intervals can be too narrow",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def warn_if_few_comparisons(xs: npt.NDArray[np.uintp], ys: npt.NDArray[np.uintp]) -> None:
+    """
+    Warn that the intervals can be too narrow with fewer than `FEW_COMPARISONS` comparisons per pair.
+
+    The average is the harmonic mean, as the variance of a mean of proportions grows with the mean of 1/n.
+    """
+    if not len(xs):
+        return
+
+    _, counts = np.unique(np.sort(np.column_stack((xs, ys)), axis=1), axis=0, return_counts=True)
+    average = FEW_COMPARISONS * len(counts) / np.sum(FEW_COMPARISONS / counts)
+
+    if average < FEW_COMPARISONS:
+        warnings.warn(
+            f"only {average:.1f} comparisons per pair on average; with fewer than {FEW_COMPARISONS}, "
+            "the intervals can be too narrow; use bootstrap",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
+def warn_if_constant(elements: pd.Index, reason: str) -> None:
+    """Warn that the intervals of the elements have no width, for the given reason."""
+    if len(elements) > 0:
+        warnings.warn(
+            f"the intervals of {elements.tolist()} have no width, which does not mean that their scores "
+            f"are certain: {reason}",
             UserWarning,
             stacklevel=3,
         )

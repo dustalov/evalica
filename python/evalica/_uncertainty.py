@@ -15,8 +15,17 @@ import pandas as pd
 from scipy.special import ndtr, ndtri
 
 from ._errors import ConvergenceWarning, ScoresUndefinedError
-from ._inputs import T, Winner, _clusters, _prepare, check_positive, warn_if_few_clusters
-from ._pairwise import covariance as covariance_naive
+from ._inputs import (
+    T,
+    Winner,
+    _clusters,
+    _prepare,
+    check_positive,
+    warn_if_constant,
+    warn_if_few_clusters,
+    warn_if_few_comparisons,
+)
+from ._pairwise import linearized, sandwich
 from ._rankings import (
     BradleyTerryResult,
     EigenResult,
@@ -209,24 +218,24 @@ def bootstrap(
 @dataclass(frozen=True)
 class CovarianceResult:
     """
-    The log-scores of a pairwise method with their covariance, for `rank_intervals`.
+    The scores of a pairwise method with their covariance, for `rank_intervals`.
 
     Attributes:
-        result: The result of the method, with the scores themselves.
-        scores: The logarithms of the scores, which sum to zero, best first.
-        cov: The covariance of the log-scores, with the rows and columns in the order of the scores.
+        result: The result of the method.
+        scores: The scores, best first; for Bradley-Terry and Newman, their logarithms, which sum to zero.
+        cov: The covariance of these scores, with the rows and columns in the order of the scores.
         n_clusters: The number of clusters that have comparisons; without clusters, of these comparisons.
 
     """
 
-    result: BradleyTerryResult | NewmanResult
+    result: Result
     scores: pd.Series[float]
     cov: pd.DataFrame
     n_clusters: int
 
 
 def covariance(
-    method: Callable[..., BradleyTerryResult | NewmanResult],
+    method: RankingMethod[T],
     xs: Collection[T],
     ys: Collection[T],
     winners: Collection[Winner],
@@ -240,27 +249,39 @@ def covariance(
     **kwargs: object,
 ) -> CovarianceResult:
     """
-    Estimate how uncertain the Bradley-Terry or Newman scores are, also when the comparisons come in clusters.
+    Estimate how uncertain the scores of a method are, also when the comparisons come in clusters.
 
-    Fit the method and return the logarithms of its scores with their sandwich covariance H⁻¹JH⁻¹, where J sums
-    the score contributions within each cluster. For Newman, the model of Davidson (1970), the covariance includes
-    the uncertainty of the tie parameter; without ties, it is the one of Bradley-Terry. The log-scores sum to zero;
-    with the `smoothing` of Bradley-Terry, H includes the curvature of the penalty, as in arena-rank.
-    Pass the result to `rank_intervals`:
+    Fit the method and return its scores with their covariance in closed form. Pass the result to `rank_intervals`:
 
         >>> rank_intervals(covariance(bradley_terry, xs, ys, winners, clusters=prompts))
 
-    The covariance does not change when all weights are multiplied by the same number,
-    so weights say how much each comparison counts relative to the others.
-    The other methods have no closed form here: use `bootstrap`.
+    For Bradley-Terry and Newman, the scores are the logarithms, which sum to zero, and the covariance is
+    the sandwich H⁻¹JH⁻¹, where J sums the score contributions within each cluster. For Newman, the model of
+    Davidson (1970), it includes the uncertainty of the tie parameter; without ties, it is the one of Bradley-Terry.
+    With the `smoothing` of Bradley-Terry, H includes the curvature of the penalty, as in arena-rank.
+
+    For counting, the average win rate, eigen and PageRank, the scores are those of the method, and
+    the covariance is the infinitesimal jackknife (Efron, 1981), also known as the delta method: the effect
+    of every comparison on the scores, to first order, is summed within each cluster, as in the R package survey.
+    This is what the bootstrap converges to with many comparisons. The average win rate needs many comparisons of
+    every pair, so fewer than 10 raise a warning. Elo depends on the order of the comparisons
+    and has no closed form here: use `bootstrap`.
+
+    When all weights are multiplied by the same number, the covariance does not change, so weights say how much
+    each comparison counts relative to the others. The counting scores are sums of the weights, so their
+    standard errors are multiplied by the same number.
 
     Quote:
         Davidson, R.R.: On Extending the Bradley-Terry Model to Accommodate Ties in Paired Comparison Experiments.
         Journal of the American Statistical Association. 65, 317–328 (1970).
         <https://doi.org/10.1080/01621459.1970.10481082>.
 
+        Efron, B.: Nonparametric Estimates of Standard Error: The Jackknife, the Bootstrap and Other Methods.
+        Biometrika. 68, 589–599 (1981).
+        <https://doi.org/10.1093/biomet/68.3.589>.
+
     Args:
-        method: The ranking method: bradley_terry or newman, also wrapped in functools.partial.
+        method: The ranking method: any of Evalica except elo, also wrapped in functools.partial.
         xs: The left-hand side elements.
         ys: The right-hand side elements.
         winners: The winner elements.
@@ -274,7 +295,7 @@ def covariance(
         **kwargs: The additional arguments for the ranking method, such as smoothing.
 
     Returns:
-        The log-scores with their covariance, and the result of the method.
+        The scores, or their logarithms, with their covariance, and the result of the method.
 
     """
     _check_solver(solver)
@@ -287,8 +308,8 @@ def covariance(
     }
     name, arguments = _native(method, options) or (getattr(method, "__name__", type(method).__name__), {})
 
-    if name not in {bradley_terry.__name__, newman.__name__}:
-        msg = f"covariance needs bradley_terry or newman, not {name}; use bootstrap"
+    if not arguments or name == elo.__name__:
+        msg = f"covariance has no closed form for {name}; use bootstrap"
         raise ValueError(msg)
 
     groups = _clusters(clusters, len(xs))
@@ -298,8 +319,13 @@ def covariance(
     labels = index.difference(result.absent, sort=False)
     ties = winners_array == Winner.Draw
     points = weights_array * np.where(ties, arguments["tie_weight"], arguments["win_weight"])
-    keep = (xs_indexed != ys_indexed) & (points > 0)
+    # A comparison without points still counts in a sum, as the empty clusters in `svyrecvar` of the R package survey.
+    counted = weights_array if name == counting.__name__ else points
+    keep = (xs_indexed != ys_indexed) & (counted > 0)
     warn_if_few_clusters(groups[keep], clustered=clusters is not None)
+
+    if name == average_win_rate.__name__:
+        warn_if_few_comparisons(xs_indexed[keep], ys_indexed[keep])
 
     cov: npt.NDArray[np.float64]
 
@@ -319,27 +345,36 @@ def covariance(
         scores: npt.NDArray[np.float64] = np.asarray(result.scores.reindex(labels), dtype=np.float64)
         wins, losses = points * (winners_array == Winner.X), points * (winners_array == Winner.Y)
 
-        if name == bradley_terry.__name__:
+        if name != newman.__name__:
             wins, losses = wins + points * ties, losses + points * ties
 
-        cov = covariance_naive(
-            xs=position[xs_indexed[keep]],
-            ys=position[ys_indexed[keep]],
-            wins=wins[keep],
-            losses=losses[keep],
-            ties=points[keep] * ties[keep] if name == newman.__name__ else np.zeros(keep.sum()),
-            groups=groups[keep],
-            scores=scores,
-            v=result.v if isinstance(result, NewmanResult) else 0.0,
-            smoothing=arguments.get("smoothing", 0.0),
-        )
+        votes = {
+            "xs": position[xs_indexed[keep]],
+            "ys": position[ys_indexed[keep]],
+            "wins": wins[keep],
+            "losses": losses[keep],
+            "groups": groups[keep],
+        }
+
+        if name in _RATIO_METHODS:
+            cov = sandwich(
+                **votes,
+                ties=points[keep] * ties[keep] if name == newman.__name__ else np.zeros(keep.sum()),
+                scores=scores,
+                v=result.v if isinstance(result, NewmanResult) else 0.0,
+                smoothing=arguments.get("smoothing", 0.0),
+            )
+        else:
+            cov = linearized(name, **votes, scores=scores, damping=arguments.get("damping", 0.0))
 
     order = labels.get_indexer(result.scores.index)
+    cov = cov[np.ix_(order, order)]
+    warn_if_constant(result.scores.index[np.diag(cov) == 0], "all comparisons, or clusters, change them equally")
 
     return CovarianceResult(
         result=result,
-        scores=result.scores.transform(np.log),
-        cov=pd.DataFrame(cov[np.ix_(order, order)], index=result.scores.index, columns=result.scores.index),
+        scores=result.scores.transform(np.log) if name in _RATIO_METHODS else result.scores,
+        cov=pd.DataFrame(cov, index=result.scores.index, columns=result.scores.index),
         n_clusters=len(np.unique(groups[keep])),
     )
 
@@ -347,6 +382,9 @@ def covariance(
 def _geometric_mean(scores: npt.NDArray[np.floating[Any]]) -> float:
     return float(np.exp(np.mean(np.log(scores))))
 
+
+_RATIO_METHODS = frozenset({bradley_terry.__name__, newman.__name__})
+"""The methods that compare the elements by the ratios of their scores (Bradley and Terry, 1952; Davidson, 1970)."""
 
 _SCALE_NORMS: dict[type, Callable[[npt.NDArray[np.floating[Any]]], float]] = {
     BradleyTerryResult: _geometric_mean,

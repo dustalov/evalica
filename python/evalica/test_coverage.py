@@ -133,6 +133,26 @@ def test_covariance_coverage_in_clusters() -> None:
     _covers(study, 200)
 
 
+@pytest.mark.parametrize("name", ["counting", "average_win_rate", "eigen", "pagerank"])
+def test_covariance_coverage_of_other_methods(name: str) -> None:
+    strengths = np.array([-0.5, -0.25, 0.0, 0.25, 0.5])
+    shares = expit(np.subtract.outer(strengths, strengths))
+    pairs = [(x, y) for x in range(5) for y in range(5) if x != y]
+    method = getattr(evalica, name)
+
+    # The expected number of wins of every element over every other gives the scores in the long run.
+    truth = method(*zip(*pairs, strict=True), [Winner.X] * 20, weights=[shares[pair] * 60 for pair in pairs]).scores
+
+    def study(rng: np.random.Generator) -> bool:
+        fit = evalica.covariance(method, *_votes(rng, strengths, 600))
+        board = evalica.rank_intervals(fit, simultaneous=False)
+        return bool(board.low[0] <= truth[0] <= board.high[0]) and _contains(evalica.rank_intervals(fit), strengths)
+
+    # The score interval and the rank intervals must both hold, so their errors add up.
+    hits = sum(study(np.random.default_rng(seed)) for seed in range(300))
+    assert hits / 300 >= 2 * LEVEL - 1 - 0.01 - 3 * np.sqrt(0.1 * 0.9 / 300)
+
+
 @pytest.mark.parametrize("v", [0.05, 0.5])
 def test_newman_covariance_coverage(v: float) -> None:
     strengths = np.array([-0.5, -0.25, 0.0, 0.25, 0.5])
