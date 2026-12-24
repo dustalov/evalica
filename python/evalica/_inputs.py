@@ -15,7 +15,15 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from ._errors import LengthMismatchError, SmallSampleWarning, UnknownWinnerError, WeightError, ZeroWidthWarning
+from ._errors import (
+    EvalicaWarning,
+    LengthMismatchError,
+    SelfComparisonWarning,
+    SmallSampleWarning,
+    UnknownWinnerError,
+    WeightError,
+    ZeroWidthWarning,
+)
 from ._solver import PYO3_AVAILABLE, _brzo
 
 
@@ -40,10 +48,11 @@ ROUNDING = 1e-12
 
 FEW_CLUSTERS = 30
 """
-The number of clusters below which the intervals get a warning.
+The number of effective clusters below which the intervals get a warning.
 
 Cameron and Miller (2015), Section VI: with few clusters, the intervals are too narrow. They give no exact limit:
-few means fewer than 20 to 50 clusters, and 30 lies in this range.
+few means fewer than 20 to 50 clusters, and 30 lies in this range. Without clusters, every comparison is its own.
+MacKinnon et al. (2023), Section 7: an effective number much smaller than the number of clusters is a useful warning.
 """
 
 T = TypeVar("T", bound=Hashable)
@@ -322,15 +331,74 @@ def effective_number(
     return number
 
 
-def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> None:
-    """Warn that the intervals can be too narrow with fewer than `FEW_CLUSTERS` clusters."""
-    n_clusters = len(np.unique(groups))
+def element_clusters(
+    xs: npt.NDArray[np.uintp],
+    ys: npt.NDArray[np.uintp],
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
+    groups: npt.NDArray[np.int64],
+    total: int,
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
+    """Return what `count_clusters` returns for the comparisons of every element, from the shares that it won."""
+    elements = np.concatenate((xs, ys)).astype(np.intp)
+    sizes = np.tile(weights, 2)
+    won = np.select([winners == Winner.X, winners == Winner.Y], [1.0, 0.0], 0.5)
+    return count_clusters(elements, np.tile(groups, 2), sizes, sizes * np.concatenate((won, 1.0 - won)), total)
 
-    if clustered and 0 < n_clusters < FEW_CLUSTERS:
-        warnings.warn(SmallSampleWarning(n_clusters, FEW_CLUSTERS, "clusters"), stacklevel=3)
+
+def few_clusters(
+    xs: npt.NDArray[np.uintp],
+    ys: npt.NDArray[np.uintp],
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
+    groups: npt.NDArray[np.int64],
+    index: pd.Index,
+    *,
+    clustered: bool,
+) -> SmallSampleWarning | None:
+    """
+    Return a warning when the comparisons of some elements have fewer than `FEW_CLUSTERS` effective clusters.
+
+    Take only the comparisons of two different elements that count. The number of clusters comes from the shares
+    that the elements won, not from a fit, so that it is the same for every method; the t-tests of `rank_intervals`
+    count the clusters behind every difference of two scores themselves.
+    """
+    n_clusters, effective = element_clusters(xs, ys, winners, weights, groups, len(index))
+    effective = np.minimum(effective, n_clusters)
+    few = (n_clusters > 0) & (effective < FEW_CLUSTERS)
+
+    if not few.any():
+        return None
+
+    uneven = "effective " if (effective < n_clusters)[few].any() else ""
+    unit = f"{uneven}{'clusters' if clustered else 'comparisons'}"
+    return SmallSampleWarning(int(np.min(effective[few])), FEW_CLUSTERS, unit, index[few].tolist())
+
+
+def self_comparisons(
+    xs: npt.NDArray[np.uintp],
+    ys: npt.NDArray[np.uintp],
+    weights: npt.NDArray[np.float64],
+) -> SelfComparisonWarning | None:
+    """Return a warning when elements are compared with themselves, which every method leaves out."""
+    count = int(np.sum((xs == ys) & (weights > 0)))
+    return SelfComparisonWarning(count, int(np.sum(weights > 0))) if count else None
+
+
+def warn(problem: EvalicaWarning | None) -> None:
+    """Warn about the problem, if there is one, at the line outside the package that called it, as pandas does."""
+    if problem is None:
+        return
+
+    frame, stacklevel = sys._getframe(1), 2  # noqa: SLF001
+
+    while frame.f_back is not None and frame.f_globals.get("__name__", "").startswith(f"{__package__}._"):
+        frame, stacklevel = frame.f_back, stacklevel + 1
+
+    warnings.warn(problem, stacklevel=stacklevel)
 
 
 def warn_if_constant(elements: pd.Index, reason: str) -> None:
     """Warn that the intervals of the elements have no width, for the given reason."""
     if len(elements) > 0:
-        warnings.warn(ZeroWidthWarning(reason, elements.tolist()), stacklevel=3)
+        warn(ZeroWidthWarning(reason, elements.tolist()))

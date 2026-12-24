@@ -1,11 +1,13 @@
 use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, Axis, s};
 
 use crate::Winner;
+use crate::checks::{FEW_CLUSTERS, check_elements, check_lengths};
 use crate::counting::win_rate;
 use crate::error::Error;
 use crate::leaderboard::ROUNDING;
 use crate::linalg::{inverse, pagerank_shares};
 use crate::method::{Comparisons, Fit, Method, PageRank};
+use crate::warning::Warning;
 
 /// The fit of a pairwise method with the covariance of its scores.
 #[derive(Clone, Debug, PartialEq)]
@@ -212,7 +214,10 @@ pub fn effective_clusters(
     let n = present.iter().filter(|&&present| present).count();
 
     if matches!(method, Method::Elo(_)) {
-        let own = own_clusters(&kept, n);
+        let own: Vec<usize> = own_clusters(&kept, n)
+            .into_iter()
+            .map(|(_, effective)| effective)
+            .collect();
         return Ok(Array2::from_shape_fn((n, n), |(i, j)| own[i].min(own[j])));
     }
 
@@ -291,8 +296,8 @@ impl Variance {
     }
 }
 
-/// The effective number of clusters of the comparisons of each of `n` elements, from the shares that they won.
-fn own_clusters(kept: &[Comparison], n: usize) -> Vec<usize> {
+/// The number of clusters of the comparisons of each of `n` elements, and the effective one, from the shares that they won.
+fn own_clusters(kept: &[Comparison], n: usize) -> Vec<(usize, usize)> {
     let mut largest = vec![0.0_f64; n];
 
     for &Comparison { x, y, weight, .. } in kept {
@@ -341,6 +346,7 @@ fn own_clusters(kept: &[Comparison], n: usize) -> Vec<usize> {
     }
 
     let mut variances = vec![Variance::default(); n];
+    let mut n_clusters = vec![0; n];
     let mut cluster_sums = vec![(0.0_f64, 0.0_f64, 0.0_f64); n];
 
     for cluster in order.chunk_by(|a, b| a.group == b.group) {
@@ -362,11 +368,68 @@ fn own_clusters(kept: &[Comparison], n: usize) -> Vec<usize> {
                     size.powi(2)
                 };
                 variances[element].add(apart, size.powi(2), observed);
+                n_clusters[element] += 1;
             }
         }
     }
 
-    variances.iter().map(Variance::effective_number).collect()
+    let effective = variances.iter().map(Variance::effective_number);
+    n_clusters.into_iter().zip(effective).collect()
+}
+
+/// Warns when the comparisons of some elements have fewer than [`FEW_CLUSTERS`] effective groups.
+///
+/// The number comes from the shares that the elements won, not from a fit, so that it is the same for every method;
+/// the t-tests of [`crate::leaderboard`] count the groups behind every difference of two scores themselves.
+/// Without clusters, every comparison is its own group.
+///
+/// # Errors
+///
+/// Returns an error if the inputs have mismatching lengths or an element is out of range.
+pub fn few_clusters(
+    method: &Method,
+    comparisons: &Comparisons,
+    groups: &[usize],
+    clustered: bool,
+) -> Result<Option<Warning>, Error> {
+    let Comparisons {
+        xs,
+        ys,
+        winners,
+        total,
+        ..
+    } = comparisons;
+    let n_weights = comparisons.weights().len();
+    check_lengths([xs.len(), ys.len(), winners.len(), n_weights, groups.len()])?;
+    check_elements(xs, *total)?;
+    check_elements(ys, *total)?;
+
+    let (mut kept, _) = counted(method, comparisons, groups, &vec![true; comparisons.total]);
+    kept.retain(|comparison| comparison.win + comparison.loss + comparison.tie > 0.0);
+    let clusters = own_clusters(&kept, comparisons.total);
+    let few: Vec<(usize, usize, usize)> = clusters
+        .into_iter()
+        .enumerate()
+        .map(|(element, (n, effective))| (element, n, effective.min(n)))
+        .filter(|&(_, n, effective)| n > 0 && effective < FEW_CLUSTERS)
+        .collect();
+    let uneven = few.iter().any(|&(_, n, effective)| effective < n);
+
+    Ok(few
+        .iter()
+        .map(|&(.., effective)| effective)
+        .min()
+        .map(|count| Warning::SmallSample {
+            count,
+            threshold: FEW_CLUSTERS,
+            unit: match (clustered, uneven) {
+                (true, true) => "effective clusters",
+                (true, false) => "clusters",
+                (false, true) => "effective comparisons",
+                (false, false) => "comparisons",
+            },
+            elements: few.iter().map(|&(element, ..)| element).collect(),
+        }))
 }
 
 /// The comparisons of one cluster between the same elements with the same outcome, whose effects are proportional.
@@ -1007,7 +1070,8 @@ mod tests {
     use ndarray::{ArrayView1, array};
 
     use super::{
-        CLUSTERS_AT_ONCE, Comparison, Covariance, covariance, effective_clusters, sandwich,
+        CLUSTERS_AT_ONCE, Comparison, Covariance, covariance, effective_clusters, few_clusters,
+        sandwich,
     };
     use crate::Winner;
     use crate::error::Error;
@@ -1219,6 +1283,36 @@ mod tests {
                 array![[2, 2, 2], [2, 2, 2], [2, 2, 3]]
             );
         }
+    }
+
+    #[test]
+    fn test_few_clusters() {
+        let (xs, ys) = ([0, 1].repeat(45), [1, 0].repeat(45));
+        let winners = [Winner::X, Winner::X, Winner::X, Winner::X, Winner::Draw].repeat(18);
+        let comparisons = Comparisons::new(&xs, &ys, &winners, 3);
+        let few = |comparisons: &Comparisons, groups: Vec<usize>, clustered| {
+            few_clusters(&BRADLEY_TERRY, comparisons, &groups, clustered)
+                .unwrap()
+                .map(|warning| warning.to_string())
+        };
+
+        assert_eq!(
+            few(&comparisons, (0..90).map(|i| i % 5).collect(), true).unwrap(),
+            "only 5 clusters for [0, 1]; with fewer than 30, the intervals can be too narrow"
+        );
+        let uneven = few(&comparisons, (0..90).map(|i| i.max(45)).collect(), true).unwrap();
+        assert!(uneven.contains("effective clusters for [0, 1]"));
+        assert_eq!(few(&comparisons, (0..90).collect(), false), None);
+
+        let few_votes = Comparisons::new(&xs[..20], &ys[..20], &winners[..20], 3);
+        assert_eq!(
+            few(&few_votes, (0..20).collect(), false).unwrap(),
+            "only 20 comparisons for [0, 1]; with fewer than 30, the intervals can be too narrow"
+        );
+        assert_eq!(
+            few_clusters(&BRADLEY_TERRY, &few_votes, &[0], true),
+            Err(Error::LengthMismatch)
+        );
     }
 
     #[test]

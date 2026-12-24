@@ -30,6 +30,13 @@ pub enum Warning {
         /// The pairs, each with the winner first.
         pairs: Vec<(usize, usize)>,
     },
+    /// Some comparisons are of an element with itself, which says nothing about its rank, so they are left out.
+    SelfComparison {
+        /// The number of such comparisons with a positive weight.
+        count: usize,
+        /// The number of all the comparisons with a positive weight.
+        total: usize,
+    },
     /// The data do not vary, so the interval has no width, which does not mean certainty.
     ZeroWidth {
         /// Why the interval has no width.
@@ -64,6 +71,19 @@ pub enum Warning {
     },
 }
 
+/// How many elements a warning names in its message.
+const LISTED: usize = 10;
+
+/// The first elements, and how many more there are.
+fn listing(elements: &[usize]) -> String {
+    match elements.get(LISTED..) {
+        Some(rest) if !rest.is_empty() => {
+            format!("{:?} and {} more", &elements[..LISTED], rest.len())
+        }
+        _ => format!("{elements:?}"),
+    }
+}
+
 impl Warning {
     /// The name of the warning in every binding.
     #[must_use]
@@ -72,6 +92,7 @@ impl Warning {
             Self::SmallSample { .. } => "SmallSampleWarning",
             Self::FewDisagreements { .. } => "FewDisagreementsWarning",
             Self::OneSidedPairs { .. } => "OneSidedPairsWarning",
+            Self::SelfComparison { .. } => "SelfComparisonWarning",
             Self::ZeroWidth { .. } => "ZeroWidthWarning",
             Self::FewDraws { .. } => "FewDrawsWarning",
             Self::UndefinedResamples { .. } => "UndefinedResamplesWarning",
@@ -92,7 +113,7 @@ impl fmt::Display for Warning {
                 write!(f, "only {count} {unit}")?;
 
                 if !elements.is_empty() {
-                    write!(f, " for {elements:?}")?;
+                    write!(f, " for {}", listing(elements))?;
                 }
 
                 write!(
@@ -114,13 +135,18 @@ impl fmt::Display for Warning {
                  covariance corrects this",
                 pairs.len()
             ),
+            Self::SelfComparison { count, total } => write!(
+                f,
+                "{count} of {total} comparisons are of an element with itself and are left out"
+            ),
             Self::ZeroWidth { reason, elements } if elements.is_empty() => write!(
                 f,
                 "the interval has no width, which does not mean that alpha is certain: {reason}"
             ),
             Self::ZeroWidth { reason, elements } => write!(
                 f,
-                "the intervals of {elements:?} have no width, which does not mean that their scores are certain: {reason}"
+                "the intervals of {} have no width, which does not mean that their scores are certain: {reason}",
+                listing(elements)
             ),
             Self::FewDraws {
                 count,
@@ -128,7 +154,8 @@ impl fmt::Display for Warning {
                 elements,
             } => write!(
                 f,
-                "only {count} draws for {elements:?}; with fewer than {threshold}, the intervals can be too narrow"
+                "only {count} draws for {}; with fewer than {threshold}, the intervals can be too narrow",
+                listing(elements)
             ),
             Self::UndefinedResamples {
                 count,
@@ -171,6 +198,14 @@ mod tests {
             (
                 sample(vec![0, 2]),
                 "SmallSampleWarning: only 5 clusters for [0, 2]; with fewer than 30, the intervals can be too narrow",
+            ),
+            (
+                sample((0..12).collect()),
+                "SmallSampleWarning: only 5 clusters for [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] and 2 more; with fewer than 30, the intervals can be too narrow",
+            ),
+            (
+                Warning::SelfComparison { count: 2, total: 5 },
+                "SelfComparisonWarning: 2 of 5 comparisons are of an element with itself and are left out",
             ),
             (
                 Warning::FewDisagreements {

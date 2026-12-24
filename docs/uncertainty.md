@@ -10,7 +10,7 @@ No interval is right for every kind of data. These are the assumptions, when the
 |---|---|---|---|
 | The items are a sample of the items you care about | the benchmark stands for a larger task | the intervals say nothing about other tasks | cannot see it |
 | The items, or the votes, are independent | every question was written on its own; every user voted once | pass what they share as [clusters](#dependent-items) | cannot see it; without clusters, it takes them as independent |
-| There are enough of them, and no few decide everything | hundreds of items, or 30 clusters or more | collect more | counts the [effective clusters](#dependent-items), widens the intervals, and warns when they are few |
+| There are enough of them, and no few decide everything | hundreds of items, or 30 clusters or votes per model, or more | collect more | counts the [effective clusters](#dependent-items), widens the intervals, and warns when they are few |
 | A result is missing for a reason unrelated to the score | a random part of the runs was lost | count the [failures](#missing-results) as zero | reports the share as `missing` |
 | The order of the models does not depend on who votes or what is asked | the votes come from the users and prompts you care about | rank each group on its own | the standard errors stay right, the scores are averages over the votes |
 | The pairs were not chosen by hand to flatter a model | the pairs are random, or come from `next_pairs` | use Bradley–Terry, which allows for the strength of the opponents | cannot see it |
@@ -181,7 +181,20 @@ d    3  200    3    3
 
 ```
 
-Even so, few clusters can give intervals that are too narrow, as the standard errors come out too small on average. There is no exact limit: "few" ranges from fewer than 20 to fewer than 50 clusters (Cameron and Miller, 2015, Section VI). `leaderboard`, `covariance` and `bootstrap` warn below 30, our choice within that range. Without clusters, `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, and treating them as independent understates the uncertainty, so the case study shows both intervals and says so.
+Even so, few clusters can give intervals that are too narrow, as the standard errors come out too small on average. There is no exact limit: "few" ranges from fewer than 20 to fewer than 50 clusters (Cameron and Miller, 2015, Section VI). `leaderboard`, `covariance` and `bootstrap` warn when a model has fewer than 30 effective clusters, our choice within that range; an effective number much smaller than the actual one is itself a warning sign ([MacKinnon et al., 2023](https://doi.org/10.1016/j.jeconom.2022.04.001), Section 7). Here, 40 workers voted, but one of them cast 41 of the 80 votes:
+
+```pycon
+>>> from evalica import Winner, bradley_terry, covariance
+>>> workers = [0] * 40 + list(range(40))
+>>> with warnings.catch_warnings(record=True) as caught:
+...     warnings.simplefilter("always")
+...     fit = covariance(bradley_terry, ["a", "b"] * 40, ["b", "a"] * 40, [Winner.X] * 80, clusters=workers)
+>>> print(caught[0].message)
+only 3 effective clusters for ['a', 'b']; with fewer than 30, the intervals can be too narrow
+
+```
+
+The warning counts the clusters from the shares of the votes that each model won, before any fit, so it is the same for every method; the tests count the clusters behind every difference themselves. In our simulation of 250 leaderboards, the two agreed on whether a model has fewer than 30 clusters in 99% of the cases, and in 91% for `counting`, whose scores are sums. Without clusters, every vote is its own cluster, so `covariance` and `bootstrap` also warn about a model with fewer than 30 votes, and `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, and treating them as independent understates the uncertainty, so the case study shows both intervals and says so.
 
 The units of [Krippendorff's alpha](alpha.md#related-units) can be related too, such as answers to the same question. `alpha_confidence_interval` and `alpha_bootstrap` take `clusters=`, and warn below 30 units or clusters.
 

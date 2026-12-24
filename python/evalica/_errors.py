@@ -13,6 +13,15 @@ import pandas as pd
 if TYPE_CHECKING:
     from collections.abc import Collection, Hashable, Sequence
 
+LISTED = 10
+"""How many elements a warning names in its message; its attribute has them all."""
+
+
+def _listing(elements: Sequence[Hashable]) -> str:
+    """Return the first elements, and how many more there are."""
+    rest = len(elements) - LISTED
+    return f"{elements[:LISTED]}{f' and {rest} more' if rest > 0 else ''}"
+
 
 class LengthMismatchError(ValueError):
     """The dataset dimensions mismatched."""
@@ -200,7 +209,7 @@ class SmallSampleWarning(AssumptionWarning):
 
     def __str__(self) -> str:
         """Return the message."""
-        elements = f" for {self.elements}" if self.elements else ""
+        elements = f" for {_listing(self.elements)}" if self.elements else ""
         return (
             f"only {self.count} {self.unit}{elements}; with fewer than {self.threshold}, "
             "the intervals can be too narrow"
@@ -269,6 +278,34 @@ class OneSidedPairsWarning(AssumptionWarning):
         )
 
 
+class SelfComparisonWarning(AssumptionWarning):
+    """
+    Some comparisons are of an element with itself, which says nothing about its rank, so they are left out.
+
+    Attributes:
+        count: The number of such comparisons with a positive weight.
+        total: The number of all the comparisons with a positive weight.
+
+    """
+
+    def __init__(self, count: int, total: int) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            count: The number of such comparisons with a positive weight.
+            total: The number of all the comparisons with a positive weight.
+
+        """
+        super().__init__(count, total)
+        self.count = count
+        self.total = total
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return f"{self.count} of {self.total} comparisons are of an element with itself and are left out"
+
+
 class ZeroWidthWarning(AssumptionWarning):
     """
     The data do not vary, so the interval has no width, which does not mean certainty.
@@ -296,7 +333,7 @@ class ZeroWidthWarning(AssumptionWarning):
         """Return the message."""
         if self.elements:
             return (
-                f"the intervals of {self.elements} have no width, which does not mean that their scores "
+                f"the intervals of {_listing(self.elements)} have no width, which does not mean that their scores "
                 f"are certain: {self.reason}"
             )
 
@@ -332,7 +369,7 @@ class FewDrawsWarning(EvalicaWarning):
     def __str__(self) -> str:
         """Return the message."""
         return (
-            f"only {self.count} draws for {self.elements}; with fewer than {self.threshold}, "
+            f"only {self.count} draws for {_listing(self.elements)}; with fewer than {self.threshold}, "
             "the intervals can be too narrow"
         )
 
