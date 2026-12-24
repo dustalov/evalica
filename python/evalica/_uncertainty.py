@@ -25,7 +25,6 @@ from ._inputs import (
     count_clusters,
     warn_if_constant,
     warn_if_few_clusters,
-    warn_if_few_comparisons,
 )
 from ._pairwise import linearized, sandwich
 from ._rankings import (
@@ -276,9 +275,10 @@ def covariance(
     For counting, the average win rate, eigen and PageRank, the scores are those of the method, and
     the covariance is the infinitesimal jackknife (Efron, 1981), also known as the delta method: the effect
     of every comparison on the scores, to first order, is summed within each cluster, as in the R package survey.
-    This is what the bootstrap converges to with many comparisons. The average win rate needs many comparisons of
-    every pair, so a warning names the elements with fewer than 10 per opponent. Elo depends on the order
-    of the comparisons and has no closed form here: use `bootstrap`.
+    This is what the bootstrap converges to with many comparisons. For the average win rate, two wins and
+    two losses are added to every pair (Agresti and Coull, 1998), as a pair with few comparisons often has
+    a win rate of 0 or 1, whose estimated variance would be zero. They change the covariance, not the scores.
+    Elo depends on the order of the comparisons and has no closed form here: use `bootstrap`.
 
     When all weights are multiplied by the same number, the covariance does not change, so weights say how much
     each comparison counts relative to the others. The counting scores are sums of the weights, so their
@@ -292,6 +292,10 @@ def covariance(
         Efron, B.: Nonparametric Estimates of Standard Error: The Jackknife, the Bootstrap and Other Methods.
         Biometrika. 68, 589–599 (1981).
         <https://doi.org/10.1093/biomet/68.3.589>.
+
+        Agresti, A., Coull, B.A.: Approximate Is Better than "Exact" for Interval Estimation of Binomial Proportions.
+        The American Statistician. 52, 119–126 (1998).
+        <https://doi.org/10.1080/00031305.1998.10480550>.
 
     Args:
         method: The ranking method: any of Evalica except elo, also wrapped in functools.partial.
@@ -332,9 +336,6 @@ def covariance(
     labels = index.difference(result.absent, sort=False)
     keep = (xs_indexed != ys_indexed) & (_counted(name, arguments, winners_array, weights_array) > 0)
     warn_if_few_clusters(groups[keep], clustered=clusters is not None)
-
-    if name == average_win_rate.__name__:
-        warn_if_few_comparisons(xs_indexed[keep], ys_indexed[keep], index)
 
     cov: npt.NDArray[np.float64]
 

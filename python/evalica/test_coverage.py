@@ -270,3 +270,18 @@ def test_rank_intervals_coverage_from_few_draws(n_draws: int) -> None:
         return _contains(board, np.zeros(5))
 
     _covers(study, 400)
+
+
+@pytest.mark.parametrize("n_votes", [1, 10, 50, 100])
+@pytest.mark.parametrize("n_users", [None, 5])
+def test_win_rate_coverage_of_a_new_element(n_votes: int, n_users: int | None) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        old_xs, old_ys, _ = _votes(rng, np.zeros(5), 2000)
+        xs, ys = np.r_[old_xs, [5] * n_votes], np.r_[old_ys, rng.integers(0, 5, n_votes)]
+        users = np.r_[np.arange(2000), 2000 + np.arange(n_votes) % (n_users or n_votes)]
+        tastes = rng.normal(0, 1, (len(users), 6)) if n_users else np.zeros((len(users), 6))
+        winners = np.where(rng.random(len(xs)) < expit(tastes[users, xs] - tastes[users, ys]), Winner.X, Winner.Y)
+        fit = evalica.covariance(evalica.average_win_rate, xs, ys, winners.tolist(), clusters=users)
+        return _contains(evalica.rank_intervals(fit), np.zeros(6))
+
+    _covers(study, 200)
