@@ -45,6 +45,10 @@ def _warn_unless_converged(method: str, limit: int, *, converged: bool) -> None:
         warnings.warn(ConvergenceWarning(method, limit), stacklevel=3)
 
 
+def _best_first(scores: npt.NDArray[np.float64], index: pd.Index, name: str) -> pd.Series[float]:
+    return pd.Series(scores, index=index, name=name).sort_values(ascending=False, kind="stable")
+
+
 def _compared(
     xs_indexed: npt.NDArray[np.uintp],
     ys_indexed: npt.NDArray[np.uintp],
@@ -297,10 +301,7 @@ def counting(
     scores = _brzo.counting(matrix=matrix) if solver == "pyo3" else counting_naive(matrix)
 
     return CountingResult(
-        scores=pd.Series(scores, index=index[present], name=counting.__name__).sort_values(
-            ascending=False,
-            kind="stable",
-        ),
+        scores=_best_first(scores, index[present], counting.__name__),
         index=index,
         absent=index[~present],
         win_weight=win_weight,
@@ -384,10 +385,7 @@ def average_win_rate(
     scores = _brzo.average_win_rate(matrix=matrix) if solver == "pyo3" else average_win_rate_naive(matrix)
 
     return AverageWinRateResult(
-        scores=pd.Series(scores, index=index[present], name=average_win_rate.__name__).sort_values(
-            ascending=False,
-            kind="stable",
-        ),
+        scores=_best_first(scores, index[present], average_win_rate.__name__),
         index=index,
         absent=index[~present],
         win_weight=win_weight,
@@ -515,10 +513,7 @@ def bradley_terry(
     _warn_unless_converged(bradley_terry.__name__, limit, converged=converged)
 
     return BradleyTerryResult(
-        scores=pd.Series(scores, index=index[present], name=bradley_terry.__name__).sort_values(
-            ascending=False,
-            kind="stable",
-        ),
+        scores=_best_first(scores, index[present], bradley_terry.__name__),
         index=index,
         absent=index[~present],
         win_weight=win_weight,
@@ -651,10 +646,7 @@ def newman(
     _warn_unless_converged(newman.__name__, limit, converged=converged)
 
     return NewmanResult(
-        scores=pd.Series(scores, index=index[present], name=newman.__name__).sort_values(
-            ascending=False,
-            kind="stable",
-        ),
+        scores=_best_first(scores, index[present], newman.__name__),
         index=index,
         absent=index[~present],
         v=v,
@@ -777,10 +769,7 @@ def elo(
     present[ys_indexed[played]] = True
 
     return EloResult(
-        scores=pd.Series(scores[present], index=index[present], name=elo.__name__).sort_values(
-            ascending=False,
-            kind="stable",
-        ),
+        scores=_best_first(scores[present], index[present], elo.__name__),
         index=index,
         absent=index[~present],
         initial=initial,
@@ -890,10 +879,7 @@ def eigen(
     _warn_unless_converged(eigen.__name__, limit, converged=converged)
 
     return EigenResult(
-        scores=pd.Series(scores, index=index[present], name=eigen.__name__).sort_values(
-            ascending=False,
-            kind="stable",
-        ),
+        scores=_best_first(scores, index[present], eigen.__name__),
         index=index,
         absent=index[~present],
         win_weight=win_weight,
@@ -1018,10 +1004,7 @@ def pagerank(
     _warn_unless_converged(pagerank.__name__, limit, converged=converged)
 
     return PageRankResult(
-        scores=pd.Series(scores, index=index[present], name=pagerank.__name__).sort_values(
-            ascending=False,
-            kind="stable",
-        ),
+        scores=_best_first(scores, index[present], pagerank.__name__),
         index=index,
         absent=index[~present],
         damping=damping,

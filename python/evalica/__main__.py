@@ -73,11 +73,9 @@ def read_alpha_csv(f: IO[str]) -> pd.DataFrame:
 
 def write_csv(f: IO[str], scores: pd.Series[float]) -> pd.DataFrame:
     """Write the items with their scores and ranks, best first."""
-    df_output = pd.DataFrame(scores.rename("score"))
-    df_output.index.name = "item"
-    df_output = df_output.sort_values(by="score", ascending=False)
+    df_output = scores.to_frame("score").rename_axis("item").sort_values(by="score", ascending=False)
     df_output["rank"] = df_output["score"].rank(method="min", na_option="bottom", ascending=False).astype(int)
-    df_output[["score", "rank"]].to_csv(f, lineterminator="\n")
+    df_output.to_csv(f, lineterminator="\n")
     return df_output
 
 

@@ -1,10 +1,7 @@
-use std::ops::DivAssign;
+use std::ops::{AddAssign, DivAssign};
 
 use ndarray::linalg::general_mat_vec_mul;
-use ndarray::{
-    Array1, Array2, ArrayView2, ArrayViewMut1, Axis, ErrorKind, ScalarOperand, ShapeError, Zip,
-    concatenate, s,
-};
+use ndarray::{Array1, Array2, ArrayView2, Axis, ScalarOperand, Zip, concatenate, s};
 use num_traits::Float;
 
 use crate::Convergence;
@@ -30,7 +27,7 @@ use crate::error::Error;
 /// # Errors
 ///
 /// Returns an error if the tolerance is invalid or the matrix is not square.
-pub fn eigen<A: Float + ScalarOperand + DivAssign>(
+pub fn eigen<A: Float + ScalarOperand + AddAssign + DivAssign>(
     matrix: &ArrayView2<A>,
     tolerance: A,
     limit: usize,
@@ -40,7 +37,7 @@ pub fn eigen<A: Float + ScalarOperand + DivAssign>(
     power_method(matrix, tolerance, limit, true)
 }
 
-fn power_method<A: Float + ScalarOperand + DivAssign>(
+fn power_method<A: Float + ScalarOperand + AddAssign + DivAssign>(
     matrix: &ArrayView2<A>,
     tolerance: A,
     limit: usize,
@@ -49,7 +46,7 @@ fn power_method<A: Float + ScalarOperand + DivAssign>(
     check_tolerance(tolerance)?;
 
     if !matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
+        return Err(Error::LengthMismatch);
     }
 
     let n = matrix.shape()[0];
@@ -79,9 +76,7 @@ fn power_method<A: Float + ScalarOperand + DivAssign>(
         general_mat_vec_mul(A::one(), matrix, &scores, A::zero(), &mut scores_new);
 
         if shift {
-            Zip::from(&mut scores_new)
-                .and(&scores)
-                .for_each(|new, &old| *new = *new + old);
+            scores_new += &scores;
         }
 
         let norm = scores_new.dot(&scores_new).sqrt();
@@ -91,9 +86,9 @@ fn power_method<A: Float + ScalarOperand + DivAssign>(
         }
 
         Zip::from(&mut diff)
-            .and(&mut scores_new)
+            .and(&scores_new)
             .and(&scores)
-            .for_each(|d, &mut new, &old| *d = new - old);
+            .for_each(|d, &new, &old| *d = new - old);
         converged = diff.dot(&diff).sqrt() < tolerance;
 
         std::mem::swap(&mut scores, &mut scores_new);
@@ -116,11 +111,9 @@ pub(crate) fn pagerank_shares(matrix: &ArrayView2<f64>) -> Array2<f64> {
     let sums = matrix.sum_axis(Axis(0));
     let mut matrix = matrix.to_owned();
 
-    let uniform = p / (0..matrix.shape()[0]).fold(0.0, |sum, _| sum + p);
-
     Zip::from(&mut matrix)
         .and_broadcast(&sums)
-        .for_each(|x, &sum| *x = if sum == 0.0 { uniform } else { *x / sum });
+        .for_each(|x, &sum| *x = if sum == 0.0 { p } else { *x / sum });
 
     matrix
 }
@@ -168,18 +161,16 @@ pub fn pagerank(
     check_tolerance(tolerance)?;
 
     if !matrix.is_square() {
-        return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
+        return Err(Error::LengthMismatch);
     }
 
     let pagerank_matrix = pagerank_matrix(matrix, damping);
 
     // Langville and Meyer (2006), Section 4.5: the Google matrix is primitive when damping < 1.
-    let result = power_method(&pagerank_matrix.view(), tolerance, limit, false);
+    let (mut scores, convergence) = power_method(&pagerank_matrix.view(), tolerance, limit, false)?;
+    scores /= scores.sum();
 
-    result.map(|(mut scores, convergence)| {
-        scores /= scores.sum();
-        (scores, convergence)
-    })
+    Ok((scores, convergence))
 }
 
 /// Inverts a square matrix by Gauss–Jordan elimination with partial pivoting, as LAPACK's `getrf` and `getri` do.
@@ -190,7 +181,6 @@ pub fn pagerank(
 ///
 /// Returns an error if the matrix is not square, or [`Error::ScoreRange`] if it is singular,
 /// which happens when the scores are so far apart that the comparisons carry no information.
-#[allow(clippy::suboptimal_flops)]
 pub fn inverse(matrix: &ArrayView2<f64>) -> Result<Array2<f64>, Error> {
     let n = matrix.nrows();
 
@@ -234,82 +224,28 @@ pub fn inverse(matrix: &ArrayView2<f64>) -> Result<Array2<f64>, Error> {
     Ok(augmented.slice_move(s![.., n..]))
 }
 
-/// Applies the plane rotation by the cosine `c` and the sine `s` to the pair of vectors `x` and `y`.
-#[allow(clippy::suboptimal_flops)]
-fn rotate(x: ArrayViewMut1<f64>, y: ArrayViewMut1<f64>, c: f64, s: f64) {
-    Zip::from(x)
-        .and(y)
-        .for_each(|x, y| (*x, *y) = (c * *x - s * *y, s * *x + c * *y));
-}
-
-/// The eigenvalues and eigenvectors (columns) of a symmetric matrix by the cyclic Jacobi method.
+/// Whether a symmetric matrix is positive definite, which is when it has a Cholesky factorization.
 ///
-/// Golub, G.H., Van Loan, C.F.: Matrix Computations. 4th edn. Johns Hopkins University Press (2013), Section 8.5.
-/// The rotation is skipped once the off-diagonal entry vanishes next to the diagonal, as in
-/// Press, W.H., Teukolsky, S.A., Vetterling, W.T., Flannery, B.P.: Numerical Recipes. 3rd edn.
-/// Cambridge University Press (2007), Section 11.1.
-///
-/// # Errors
-///
-/// Returns an error if the matrix is not square.
-#[allow(clippy::float_cmp, clippy::many_single_char_names)]
-pub fn symmetric_eigen(matrix: &ArrayView2<f64>) -> Result<(Array1<f64>, Array2<f64>), Error> {
-    const SWEEPS: usize = 100;
+/// Golub, G.H., Van Loan, C.F.: Matrix Computations. 4th edn. Johns Hopkins University Press (2013), Section 4.2.
+pub(crate) fn is_positive_definite(matrix: &ArrayView2<f64>) -> bool {
+    let mut factor = matrix.to_owned();
 
-    let n = matrix.nrows();
+    for i in 0..factor.nrows() {
+        for j in 0..=i {
+            let known = factor.slice(s![i, ..j]).dot(&factor.slice(s![j, ..j]));
+            let rest = factor[[i, j]] - known;
 
-    if matrix.ncols() != n {
-        return Err(Error::LengthMismatch);
-    }
-
-    let scale = matrix
-        .iter()
-        .fold(0.0_f64, |largest, value| largest.max(value.abs()));
-
-    if scale == 0.0 {
-        return Ok((Array1::zeros(n), Array2::eye(n)));
-    }
-
-    let mut a = matrix.mapv(|value| value / scale);
-    let mut vectors = Array2::eye(n);
-
-    for _ in 0..SWEEPS {
-        let mut rotated = false;
-
-        for p in 0..n {
-            for q in (p + 1)..n {
-                let apq = a[[p, q]];
-                let small = 100.0 * apq.abs();
-
-                if a[[p, p]].abs() + small == a[[p, p]].abs()
-                    && a[[q, q]].abs() + small == a[[q, q]].abs()
-                {
-                    a[[p, q]] = 0.0;
-                    a[[q, p]] = 0.0;
-                    continue;
-                }
-
-                rotated = true;
-                let theta = (a[[q, q]] - a[[p, p]]) / (2.0 * apq);
-                let t = theta.signum() / (theta.abs() + theta.hypot(1.0));
-                let c = 1.0 / t.hypot(1.0);
-                let s = t * c;
-
-                let (x, y) = a.multi_slice_mut((s![.., p], s![.., q]));
-                rotate(x, y, c, s);
-                let (x, y) = a.multi_slice_mut((s![p, ..], s![q, ..]));
-                rotate(x, y, c, s);
-                let (x, y) = vectors.multi_slice_mut((s![.., p], s![.., q]));
-                rotate(x, y, c, s);
+            if i != j {
+                factor[[i, j]] = rest / factor[[j, j]];
+            } else if rest > 0.0 {
+                factor[[i, i]] = rest.sqrt();
+            } else {
+                return false;
             }
         }
-
-        if !rotated {
-            break;
-        }
     }
 
-    Ok((a.diag().mapv(|value| value * scale), vectors))
+    true
 }
 
 #[cfg(test)]
@@ -323,27 +259,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_symmetric_eigen() {
-        let matrix = array![[4.0, 1.0, 0.5], [1.0, 3.0, -0.25], [0.5, -0.25, 2.0]];
-        let (values, vectors) = symmetric_eigen(&matrix.view()).unwrap();
-        let rebuilt = vectors.dot(&Array2::from_diag(&values)).dot(&vectors.t());
+    fn test_is_positive_definite() {
+        let definite = array![[4.0, 1.0, 0.5], [1.0, 3.0, -0.25], [0.5, -0.25, 2.0]];
+        assert!(is_positive_definite(&definite.view()));
 
-        for (expected, actual) in matrix.iter().zip(rebuilt.iter()) {
-            assert_relative_eq!(*expected, *actual, epsilon = 1e-12);
+        // The eigenvalues are 1 plus and minus the correlation.
+        for (correlation, expected) in [(0.999, true), (1.001, false), (-1.001, false)] {
+            let matrix = array![[1.0, correlation], [correlation, 1.0]];
+            assert_eq!(is_positive_definite(&matrix.view()), expected);
         }
 
-        let mut sorted = values.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        assert_relative_eq!(sorted.iter().sum::<f64>(), 9.0, epsilon = 1e-12);
-
-        let huge = array![[1e300, -1e300], [-1e300, 1e300]];
-        let (values, _) = symmetric_eigen(&huge.view()).unwrap();
-        assert!(values.iter().all(|value| value.is_finite()));
-
-        let (values, vectors) = symmetric_eigen(&Array2::<f64>::zeros((2, 2)).view()).unwrap();
-        assert_eq!(values, array![0.0, 0.0]);
-        assert_eq!(vectors, Array2::<f64>::eye(2));
-        assert!(symmetric_eigen(&Array2::<f64>::zeros((2, 3)).view()).is_err());
+        assert!(!is_positive_definite(&Array2::zeros((2, 2)).view()));
+        assert!(is_positive_definite(&Array2::zeros((0, 0)).view()));
     }
 
     #[test]

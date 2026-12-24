@@ -24,22 +24,8 @@ __license__ = "Apache 2.0"
 import argparse
 from typing import TYPE_CHECKING, Protocol
 
-try:
-    import gradio as gr
-except ModuleNotFoundError:
-    # ModuleNotFoundError: No module named 'pyaudioop'
-    import importlib.util
-    import sys
-    from pathlib import Path
-
-    if (pydub_spec := importlib.util.find_spec("pydub")) is not None and (
-        pydub_origin := pydub_spec.origin
-    ) is not None:
-        sys.path.append(str(Path(pydub_origin).parent))
-
-    import gradio as gr
-
 import evalica
+import gradio as gr
 import pandas as pd
 import plotly.express as px
 from evalica import Result, Winner
@@ -116,7 +102,7 @@ def handler(
     except ValueError as e:
         raise gr.Error(f"Parsing error: {e}") from e  # noqa: EM102, TRY003
 
-    if not pd.Series(["left", "right", "winner"]).isin(df_pairs.columns).all():
+    if not {"left", "right", "winner"} <= set(df_pairs.columns):
         raise gr.Error("Columns must exist: left, right, winner")  # noqa: EM101, TRY003
 
     df_pairs["winner"] = df_pairs["winner"].str.lower().map(WINNERS)
@@ -130,22 +116,8 @@ def handler(
     except ValueError as e:
         raise gr.Error(f"Computation error: {e}") from e  # noqa: EM102, TRY003
 
-    df_result = scores.to_frame(name="score")
-    df_result.index.name = "item"
-
-    df_result["pairs"] = (
-        pd.Series(0, dtype=int, index=scores.index)
-        .add(
-            df_pairs.groupby("left")["left"].count(),
-            fill_value=0,
-        )
-        .add(
-            df_pairs.groupby("right")["right"].count(),
-            fill_value=0,
-        )
-        .astype(int)
-    )
-
+    df_result = scores.to_frame("score").rename_axis("item")
+    df_result["pairs"] = pd.concat([df_pairs["left"], df_pairs["right"]]).value_counts()
     df_result["rank"] = df_result["score"].rank(method="min", na_option="bottom", ascending=False).astype(int)
 
     if truncate:

@@ -4,36 +4,12 @@ use std::f64::consts::{FRAC_2_PI, FRAC_PI_2};
 use std::hash::Hash;
 use std::ops::AddAssign;
 
-use ndarray::{Array2, Array3, ArrayView1, ArrayView2, Axis, ErrorKind, ShapeError, Zip};
+use ndarray::{Array2, Array3, ArrayView1, ArrayView2, Axis, Zip};
 use num_traits::{Float, Num};
 
 use crate::Winner;
-use crate::checks::{check_non_negative, is_non_negative};
+use crate::checks::{check_elements, check_lengths, check_non_negative, is_non_negative};
 use crate::error::Error;
-
-/// Checks if all the given arrays have the same length.
-#[macro_export]
-macro_rules! check_lengths {
-    ($first:expr, $($rest:expr),+) => {
-        $(
-            if $first != $rest {
-                return Err(ShapeError::from_kind(ErrorKind::IncompatibleShape).into());
-            }
-        )*
-    };
-}
-
-/// Checks if the total number of items is consistent with the maximum value in the given arrays.
-#[macro_export]
-macro_rules! check_total {
-    ($total:expr, $($xs:expr),+ $(,)?) => {{
-        $(
-            if $xs.iter().any(|&x| x >= $total) {
-                return Err(ShapeError::from_kind(ErrorKind::OutOfBounds).into());
-            }
-        )+
-    }};
-}
 
 /// Creates a mapping from unique items to integer indices.
 ///
@@ -45,7 +21,6 @@ macro_rules! check_total {
 /// # Returns
 ///
 /// A `HashMap` where keys are the unique items and values are their assigned indices.
-#[allow(dead_code)]
 #[must_use]
 pub fn index<I: Eq + Hash + Clone>(xs: &ArrayView1<I>, ys: &ArrayView1<I>) -> HashMap<I, usize> {
     let mut index: HashMap<I, usize> = HashMap::new();
@@ -83,17 +58,13 @@ pub fn matrices<A>(
     winners: &ArrayView1<Winner>,
     weights: &ArrayView1<A>,
     total: usize,
-) -> Result<(Array2<A>, Array2<A>), ShapeError>
+) -> Result<(Array2<A>, Array2<A>), Error>
 where
     A: Num + Copy + AddAssign,
 {
-    check_lengths!(xs.len(), ys.len(), winners.len(), weights.len());
-
-    if xs.is_empty() {
-        return Ok((Array2::zeros((total, total)), Array2::zeros((total, total))));
-    }
-
-    check_total!(total, xs, ys);
+    check_lengths([xs.len(), ys.len(), winners.len(), weights.len()])?;
+    check_elements(xs, total)?;
+    check_elements(ys, total)?;
 
     let mut outcomes = Array3::zeros((3, total, total));
 
@@ -102,10 +73,10 @@ where
         .and(winners)
         .and(weights)
         .for_each(|&x, &y, &winner, &weight| {
-            outcomes[[usize::from(u8::from(winner)), x, y]] += weight;
+            outcomes[[winner as usize, x, y]] += weight;
         });
 
-    let outcome = |winner: Winner| outcomes.index_axis(Axis(0), usize::from(u8::from(winner)));
+    let outcome = |winner: Winner| outcomes.index_axis(Axis(0), winner as usize);
     let wins = &outcome(Winner::X) + &outcome(Winner::Y).t();
     let ties = &outcome(Winner::Draw) + &outcome(Winner::Draw).t();
 
@@ -189,7 +160,6 @@ pub struct Compared {
 /// # Errors
 ///
 /// Returns an error if the inputs mismatch, a weight is negative or not finite, or the weights overflow when summed.
-#[allow(clippy::too_many_arguments)]
 pub fn compared(
     xs: &ArrayView1<usize>,
     ys: &ArrayView1<usize>,
@@ -284,7 +254,7 @@ pub fn separation(matrix: &ArrayView2<f64>) -> Vec<Vec<usize>> {
 /// Shewchuk, J.R.: Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates.
 /// Discrete & Computational Geometry 18(3), 305--363 (1997). <https://doi.org/10.1007/PL00009321>
 #[must_use]
-#[allow(clippy::float_cmp)]
+#[expect(clippy::float_cmp)]
 pub fn fsum(values: impl IntoIterator<Item = f64>) -> f64 {
     let mut partials: Vec<f64> = Vec::new();
 
@@ -343,23 +313,6 @@ pub fn fsum(values: impl IntoIterator<Item = f64>) -> f64 {
     hi
 }
 
-/// The sample standard deviation, or 0 for fewer than two values.
-#[must_use]
-pub fn standard_deviation(values: &[f64]) -> f64 {
-    if values.len() < 2 {
-        return 0.0;
-    }
-
-    let n = values.len() as f64;
-    let mean = values.iter().sum::<f64>() / n;
-    (values
-        .iter()
-        .map(|value| (value - mean).powi(2))
-        .sum::<f64>()
-        / (n - 1.0))
-        .sqrt()
-}
-
 /// The `q`-quantile of sorted values, as `numpy.quantile` computes it, interpolating from the nearer end.
 ///
 /// Hyndman, R.J., Fan, Y.: Sample Quantiles in Statistical Packages.
@@ -369,11 +322,7 @@ pub fn standard_deviation(values: &[f64]) -> f64 {
 ///
 /// Panics if `sorted` is empty.
 #[must_use]
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::suboptimal_flops
-)]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn quantile(sorted: &[f64], q: f64) -> f64 {
     let index = (sorted.len() - 1) as f64 * q;
     let lo = (index.floor() as usize).min(sorted.len() - 1);
@@ -398,7 +347,6 @@ pub fn quantile(sorted: &[f64], q: f64) -> f64 {
 /// so from 1,000 of them the quantile comes from its expansion around the normal one, Equation 26.7.5, whose
 /// first omitted term is then below 1e-11 of the quantile up to a normal one of 6, a probability of 1 - 2e-9.
 #[must_use]
-#[allow(clippy::suboptimal_flops)]
 pub fn student_quantile(degrees: usize, probability: f64) -> f64 {
     if degrees >= 1_000 {
         let z = ndtri(0.5 + probability / 2.0);
@@ -438,7 +386,6 @@ pub fn student_quantile(degrees: usize, probability: f64) -> f64 {
     }
 }
 
-#[allow(clippy::suboptimal_flops)]
 fn polynomial(coefficients: &[f64], x: f64) -> f64 {
     coefficients
         .iter()
@@ -452,11 +399,7 @@ fn polynomial(coefficients: &[f64], x: f64) -> f64 {
 /// Journal of the Royal Statistical Society. Series C (Applied Statistics) 37(3), 477--484 (1988).
 /// <https://doi.org/10.2307/2347330>
 #[must_use]
-#[allow(
-    clippy::unreadable_literal,
-    clippy::excessive_precision,
-    clippy::suboptimal_flops
-)]
+#[expect(clippy::excessive_precision)]
 pub fn ndtri(p: f64) -> f64 {
     const A: [f64; 8] = [
         3.3871328727963666080e0,

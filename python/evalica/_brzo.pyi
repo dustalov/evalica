@@ -4,7 +4,7 @@ The Rust core of Evalica.
 
 from typing import Any, Final, SupportsFloat, SupportsIndex
 
-from _typeshed import Incomplete
+from _typeshed import Incomplete, SupportsGetItem
 
 __all__ = [
     "__version__",
@@ -35,49 +35,49 @@ __version__: Final[str]
 The version of the Rust core.
 """
 
-def alpha(codes: Any, unique_values: Any, distance: Any) -> tuple[float, float, float]:
+def alpha(codes: Incomplete, unique_values: Incomplete, distance: str | Incomplete) -> tuple[float, float, float]:
     """
     Returns Krippendorff's alpha with its observed and expected disagreement.
     """
 
 def alpha_bootstrap(
-    codes: Any,
-    unique_values: Any,
-    distance: Any,
-    groups: Any,
-    counts: Any,
+    codes: Incomplete,
+    unique_values: Incomplete,
+    distance: str | Incomplete,
+    groups: Incomplete,
+    counts: Incomplete,
 ) -> tuple[float, float, float, Incomplete]:
     """
     Returns alpha, its observed and expected disagreement, and the alpha of every resample.
     """
 
 def alpha_confidence_interval(
-    codes: Any,
-    unique_values: Any,
-    distance: Any,
-    clusters: Any,
+    codes: Incomplete,
+    unique_values: Incomplete,
+    distance: str | Incomplete,
+    clusters: Incomplete,
     confidence_level: SupportsFloat | SupportsIndex,
 ) -> tuple[float, float, float, float, float, float]:
     """
     Returns alpha, its observed and expected disagreement, its standard error, and its lower and upper bound.
     """
 
-def average_win_rate(matrix: Any) -> Incomplete:
+def average_win_rate(matrix: Incomplete) -> Incomplete:
     """
     Returns the mean win rate of every element over its opponents.
     """
 
 def bootstrap(
     method: str,
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
+    xs: Incomplete,
+    ys: Incomplete,
+    winners: Incomplete,
+    weights: Incomplete,
     total: SupportsIndex,
     win_weight: SupportsFloat | SupportsIndex,
     tie_weight: SupportsFloat | SupportsIndex,
-    groups: Any,
-    counts: Any,
+    groups: Incomplete,
+    counts: Incomplete,
     *,
     tolerance: SupportsFloat | SupportsIndex | None = None,
     limit: SupportsIndex | None = None,
@@ -94,7 +94,7 @@ def bootstrap(
     """
 
 def bradley_terry(
-    matrix: Any,
+    matrix: Incomplete,
     smoothing: SupportsFloat | SupportsIndex,
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
@@ -104,10 +104,10 @@ def bradley_terry(
     """
 
 def compared(
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
+    xs: Incomplete,
+    ys: Incomplete,
+    winners: Incomplete,
+    weights: Incomplete,
     total: SupportsIndex,
     win_weight: SupportsFloat | SupportsIndex,
     tie_weight: SupportsFloat | SupportsIndex,
@@ -116,21 +116,21 @@ def compared(
     Returns the weighted wins and ties of the elements that were compared, and which elements those are.
     """
 
-def counting(matrix: Any) -> Incomplete:
+def counting(matrix: Incomplete) -> Incomplete:
     """
     Returns the sum of the wins of every element.
     """
 
 def covariance(
     method: str,
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
+    xs: Incomplete,
+    ys: Incomplete,
+    winners: Incomplete,
+    weights: Incomplete,
     total: SupportsIndex,
     win_weight: SupportsFloat | SupportsIndex,
     tie_weight: SupportsFloat | SupportsIndex,
-    groups: Any,
+    groups: Incomplete,
     *,
     tolerance: SupportsFloat | SupportsIndex | None = None,
     limit: SupportsIndex | None = None,
@@ -142,16 +142,20 @@ def covariance(
     Returns the clustered covariance of the scores, or of their logarithms for Bradley-Terry and Newman.
     """
 
-def eigen(matrix: Any, tolerance: SupportsFloat | SupportsIndex, limit: SupportsIndex) -> tuple[Incomplete, int, bool]:
+def eigen(
+    matrix: Incomplete,
+    tolerance: SupportsFloat | SupportsIndex,
+    limit: SupportsIndex,
+) -> tuple[Incomplete, int, bool]:
     """
     Returns the eigenvector scores, the number of iterations, and whether they converged.
     """
 
 def elo(
-    xs: Any,
-    ys: Any,
-    winners: Any,
-    weights: Any,
+    xs: Incomplete,
+    ys: Incomplete,
+    winners: Incomplete,
+    weights: Incomplete,
     total: SupportsIndex,
     initial: SupportsFloat | SupportsIndex,
     base: SupportsFloat | SupportsIndex,
@@ -169,14 +173,20 @@ def indices(indices: Any, total: SupportsIndex) -> Incomplete:
     Converts the indices to an array and checks that they are below `total`.
     """
 
-def matrices(xs: Any, ys: Any, winners: Any, weights: Any, total: SupportsIndex) -> tuple[Incomplete, Incomplete]:
+def matrices(
+    xs: Incomplete,
+    ys: Incomplete,
+    winners: Incomplete,
+    weights: Incomplete,
+    total: SupportsIndex,
+) -> tuple[Incomplete, Incomplete]:
     """
     Returns the matrices of wins and of ties.
     """
 
 def newman(
-    win_matrix: Any,
-    tie_matrix: Any,
+    win_matrix: Incomplete,
+    tie_matrix: Incomplete,
     v_init: SupportsFloat | SupportsIndex,
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
@@ -187,18 +197,18 @@ def newman(
 
 def next_pairs(
     total: SupportsIndex,
-    present: Any,
-    rank_low: Any,
-    rank_high: Any,
+    present: Incomplete,
+    rank_low: Incomplete,
+    rank_high: Incomplete,
     top: SupportsIndex,
-    uniforms: Any,
+    uniforms: Incomplete,
 ) -> tuple[Incomplete, Incomplete]:
     """
     Returns the pairs of elements to compare next.
     """
 
 def pagerank(
-    matrix: Any,
+    matrix: Incomplete,
     damping: SupportsFloat | SupportsIndex,
     tolerance: SupportsFloat | SupportsIndex,
     limit: SupportsIndex,
@@ -207,15 +217,15 @@ def pagerank(
     Returns the `PageRank` scores, the number of iterations, and whether they converged.
     """
 
-def pairwise_scores(scores: Any) -> Incomplete:
+def pairwise_scores(scores: Incomplete) -> Incomplete:
     """
     Returns the probability that the row element beats the column element, for every pair of scores.
     """
 
 def rank_covariance(
-    scores: Any,
-    cov: Any,
-    n_clusters: Any | None,
+    scores: Incomplete,
+    cov: Incomplete,
+    n_clusters: SupportsGetItem[int, SupportsIndex] | None,
     confidence_level: SupportsFloat | SupportsIndex,
     simultaneous: bool,
 ) -> tuple[tuple[Incomplete, Incomplete, Incomplete], Incomplete, Incomplete]:
@@ -225,9 +235,9 @@ def rank_covariance(
     """
 
 def rank_draws(
-    scores: Any,
-    draws: Any,
-    n_clusters: Any | None,
+    scores: Incomplete,
+    draws: Incomplete,
+    n_clusters: SupportsGetItem[int, SupportsIndex] | None,
     confidence_level: SupportsFloat | SupportsIndex,
     simultaneous: bool,
 ) -> tuple[tuple[Incomplete, Incomplete, Incomplete], Incomplete, Incomplete, Incomplete]:
@@ -235,7 +245,7 @@ def rank_draws(
     Returns the ranks as `rank_covariance` does, the lower and upper bounds, and the share of missing draws.
     """
 
-def separation(matrix: Any) -> list[list[int]]:
+def separation(matrix: Incomplete) -> list[list[int]]:
     """
     Returns the groups of elements that never lose to the groups after them; the scores exist with one group.
     """

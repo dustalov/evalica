@@ -252,7 +252,6 @@ fn correction(n_clusters: usize) -> f64 {
 }
 
 /// The log-scores of Bradley–Terry or Newman with their sandwich covariance.
-#[allow(clippy::suboptimal_flops)]
 fn sandwich(
     fit: &Fit,
     kept: &[Comparison],
@@ -356,7 +355,6 @@ fn sandwich(
 /// with clusters as in `svyrecvar` of the R package survey, after Binder (1983), <https://doi.org/10.2307/1402588>.
 ///
 /// The effect of a comparison is its weight times the derivative of the scores with respect to this weight.
-#[allow(clippy::suboptimal_flops)]
 fn linearized(
     method: &Method,
     scores: &Array1<f64>,
