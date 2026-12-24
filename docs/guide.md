@@ -76,9 +76,9 @@ Arena-style data has no per-item scores, only which of two models won. `covarian
 >>> fit = evalica.covariance(evalica.bradley_terry, xs, ys, w)
 >>> evalica.rank_intervals(fit).to_frame().round(3)
    score    low   high  rank_low  rank_high  tied_with_leader  missing
-a  0.962  0.656  1.268         1          1              True      0.0
+a  0.962  0.655  1.269         1          1              True      0.0
 b -0.265 -0.399 -0.130         2          2             False      0.0
-c -0.697 -0.984 -0.411         3          3             False      0.0
+c -0.697 -0.985 -0.410         3          3             False      0.0
 
 ```
 
