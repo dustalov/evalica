@@ -1,6 +1,7 @@
 //! Evalica ranks elements from pairwise comparisons and measures the agreement of annotators.
 //!
-//! Elements are indices from `0` to `total - 1`. Three experts compared pizza, burger and sushi:
+//! Elements are indices from `0` to `total - 1`; [`utils::indexing`] numbers names. Three experts compared pizza,
+//! burger and sushi:
 //!
 //! ```
 //! use evalica::{Comparisons, Elo, Method, Winner};

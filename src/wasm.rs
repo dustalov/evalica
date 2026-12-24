@@ -16,7 +16,7 @@ use crate::method::{
     interval, resamples,
 };
 use crate::warning::Warning;
-use js_sys::{Array, BigInt, Float64Array, Object};
+use js_sys::{Array, BigInt, Float64Array, Map, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
@@ -49,6 +49,27 @@ fn warn_about(warnings: impl IntoIterator<Item = Option<Warning>>) {
 
 #[wasm_bindgen(typescript_custom_section)]
 const OPTIONS: &str = r#"/// <reference lib="esnext.disposable" />
+
+/** The elements of the comparisons as numbers from 0. */
+export interface Indexing<T> {
+    /** The numbers of the first elements. */
+    xs: number[];
+    /** The numbers of the second elements. */
+    ys: number[];
+    /** The elements by their numbers. */
+    index: T[];
+}
+
+/**
+ * Numbers the elements from 0, as `evalica.indexing` in Python.
+ *
+ * Throws a `ValueError` when an element is missing, or the index has an element twice or lacks one.
+ *
+ * @param xs The first element of each comparison.
+ * @param ys The second element of each comparison.
+ * @param index All the elements that may be compared; by default, those of `xs` and then `ys` as they appear.
+ */
+export function indexing<T>(xs: ArrayLike<T>, ys: ArrayLike<T>, index?: ArrayLike<T>): Indexing<T>;
 
 /** The options of every function that takes comparisons. */
 export interface ComparisonOptions {
@@ -792,6 +813,65 @@ fn read_elo(options: &mut Options) -> Result<Method, Error> {
         scale: options.number("scale")?.unwrap_or(SCALE),
         k: options.number("k")?.unwrap_or(K),
     }))
+}
+
+/// Numbers the elements from 0, as `evalica.indexing` in Python.
+///
+/// # Errors
+///
+/// Throws a `ValueError` when an element is missing, or the index has an element twice or lacks one.
+#[wasm_bindgen(js_name = "indexing", skip_typescript)]
+#[expect(clippy::needless_pass_by_value)]
+pub fn indexing_wasm(
+    xs: Vec<JsValue>,
+    ys: Vec<JsValue>,
+    index: Option<Vec<JsValue>>,
+) -> Result<Object, Error> {
+    let numbers = Map::new();
+    let labels = Array::new();
+
+    for label in index
+        .as_ref()
+        .map_or_else(|| xs.iter().chain(&ys), |index| index.iter().chain(&[]))
+    {
+        if label.is_undefined() || label.is_null() || label.as_f64().is_some_and(f64::is_nan) {
+            return Err(Error::Value(
+                "elements must not be missing; leave out the comparisons without both elements"
+                    .to_owned(),
+            ));
+        }
+
+        if !numbers.has(label) {
+            numbers.set(label, &labels.length().into());
+            labels.push(label);
+        } else if index.is_some() {
+            return Err(Error::Value("index must have unique labels".to_owned()));
+        }
+    }
+
+    let numbered = |elements: &[JsValue]| {
+        elements
+            .iter()
+            .map(|label| {
+                let number = numbers.get(label);
+
+                if number.is_undefined() {
+                    let name = label
+                        .as_string()
+                        .map_or_else(|| format!("{label:?}"), |name| format!("{name:?}"));
+                    Err(Error::Value(format!("index has no {name}")))
+                } else {
+                    Ok(number)
+                }
+            })
+            .collect::<Result<Array, _>>()
+    };
+
+    let result = Object::new();
+    set(&result, "xs", &numbered(&xs)?.into());
+    set(&result, "ys", &numbered(&ys)?.into());
+    set(&result, "index", &labels);
+    Ok(result)
 }
 
 /// Counts the wins of every element, as `evalica.counting` in Python.
@@ -1687,6 +1767,39 @@ mod tests {
         assert_eq!(result.scores, vec![1.0, 1.0, 1.0]);
         assert_eq!(result.elements, vec![0, 1, 2]);
         assert_eq!(result.absent, Vec::<usize>::new());
+    }
+
+    #[wasm_bindgen_test]
+    fn test_indexing() {
+        let labels = |names: &[&str]| -> Vec<JsValue> { names.iter().map(|&s| s.into()).collect() };
+        let (xs, ys) = (labels(&["b", "a", "b"]), labels(&["a", "c", "b"]));
+        let json = |index: Option<&[&str]>| {
+            indexing_wasm(xs.clone(), ys.clone(), index.map(labels))
+                .map(|result| String::from(js_sys::JSON::stringify(&result).unwrap()))
+        };
+
+        assert_eq!(
+            json(None),
+            Ok(r#"{"xs":[0,1,0],"ys":[1,2,0],"index":["b","a","c"]}"#.to_owned())
+        );
+        assert_eq!(
+            json(Some(&["a", "b", "c", "d"])),
+            Ok(r#"{"xs":[1,0,1],"ys":[0,2,1],"index":["a","b","c","d"]}"#.to_owned())
+        );
+        assert_eq!(
+            json(Some(&["a", "b", "a"])),
+            Err(value("index must have unique labels"))
+        );
+        assert_eq!(json(Some(&["a", "b"])), Err(value(r#"index has no "c""#)));
+
+        for missing in [JsValue::UNDEFINED, JsValue::NULL, f64::NAN.into()] {
+            assert_eq!(
+                indexing_wasm(vec![missing], vec![1.into()], None),
+                Err(value(
+                    "elements must not be missing; leave out the comparisons without both elements"
+                ))
+            );
+        }
     }
 
     #[wasm_bindgen_test]

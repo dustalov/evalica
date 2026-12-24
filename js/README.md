@@ -1,6 +1,6 @@
 # Evalica
 
-Rankings, leaderboards and inter-rater reliability from [Evalica](https://github.com/dustalov/evalica), compiled from Rust to WebAssembly. The functions take items as indices from 0, and the options as an object. The package has TypeScript types.
+Rankings, leaderboards and inter-rater reliability from [Evalica](https://github.com/dustalov/evalica), compiled from Rust to WebAssembly. The functions take items as indices from 0, which `indexing` makes of names, and the options as an object. The package has TypeScript types.
 
 ```console
 $ npm install evalica
@@ -9,15 +9,13 @@ $ npm install evalica
 In Node.js:
 
 ```javascript
-const { Winner, bradleyTerry } = require("evalica");
+const { Winner, bradleyTerry, indexing } = require("evalica");
 
-const items = ["pizza", "burger", "sushi"];
-const xs = [0, 1, 0, 1];
-const ys = [1, 2, 2, 0];
+const { xs, ys, index } = indexing(["pizza", "burger", "pizza", "burger"], ["burger", "sushi", "sushi", "pizza"]);
 const winners = [Winner.X, Winner.Y, Winner.Draw, Winner.X];
-const result = bradleyTerry(xs, ys, winners, items.length, { tieWeight: 0.5 });
+const result = bradleyTerry(xs, ys, winners, index.length, { tieWeight: 0.5 });
 
-result.elements.forEach((element, i) => console.log(items[element], result.scores[i].toFixed(3)));
+result.elements.forEach((element, i) => console.log(index[element], result.scores[i].toFixed(3)));
 // pizza 0.855
 // burger 0.558
 // sushi 2.096
