@@ -28,6 +28,7 @@ __all__ = [
     "rank_covariance",
     "rank_draws",
     "separation",
+    "weakly_linked",
 ]
 
 __version__: Final[str]
@@ -248,4 +249,9 @@ def rank_draws(
 def separation(matrix: Incomplete) -> list[list[int]]:
     """
     Returns the groups of elements that never lose to the groups after them; the scores exist with one group.
+    """
+
+def weakly_linked(matrix: Incomplete, smoothing: SupportsFloat | SupportsIndex) -> list[list[int]]:
+    """
+    Returns the groups of elements that were hardly compared with each other; the scores can be found with one group.
     """

@@ -18,7 +18,9 @@ import evalica
 from conftest import convergence_warnings
 from evalica import WINNERS, SolverName, Winner
 from evalica._pairwise import compared as compared_naive
+from evalica._pairwise import sandwich
 from evalica._pairwise import separation as separation_naive
+from evalica._pairwise import weakly_linked as weakly_linked_naive
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -483,6 +485,86 @@ def test_covariance_solver_parity(data: Games, name: str, seed: int) -> None:
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", ["bradley_terry", "newman"])
+@given(data=connected_games(), tiny=st.sampled_from([1e-20, 1e-60, 1e-120]))
+def test_covariance_with_tiny_weights(data: Games, name: str, tiny: float, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    first, second = data.xs[:2]
+
+    # The votes of a new element hardly move the others, so how small their weights are does not matter.
+    def with_new(factor: float) -> pd.DataFrame:
+        votes = [(first, "new", 2.0), ("new", first, 1.0), (second, "new", 1.0), ("new", second, 3.0)]
+        extended = Games(
+            data.xs + [x for x, _, _ in votes],
+            data.ys + [y for _, y, _ in votes],
+            data.winners + [Winner.X] * len(votes),
+            data.weights + [factor * weight for _, _, weight in votes],
+        )
+        return _covariance(extended, name, solver).cov
+
+    _assert_same_covariance(with_new(tiny), with_new(1e-14), atol=1e-6)
+
+
+@pytest.mark.parametrize("scores", [[1.0, 1.0, 1e10, 1e10], [1.0, 1.0, 1e200, 1e200], [1e-200, 1e200, 1e200, 1e200]])
+def test_covariance_needs_information(scores: list[float]) -> None:
+    xs, ys, ones = np.array([0, 2, 1, 3]), np.array([1, 3, 2, 0]), np.ones(4)
+
+    with pytest.raises(evalica.ScoreRangeError):
+        sandwich(xs, ys, ones, ones, 0 * ones, np.arange(4), np.array(scores), 0.0, 0.0)
+
+
+TWO_GROUPS = Games(list("abcdac"), list("badcca"), [Winner.X] * 6, [2.0, 1.0, 1.0, 3.0, 2.0, 1.0])
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", ["bradley_terry", "newman"])
+@pytest.mark.parametrize("link", 10.0 ** np.arange(-12, 0))
+def test_weak_links_do_not_stop_the_iterations_early(link: float, name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    weights = np.array(TWO_GROUPS.weights) * [1, 1, 1, 1, link, link]
+    fit = partial(_method(name), TWO_GROUPS.xs, TWO_GROUPS.ys, TWO_GROUPS.winners, weights=weights, solver=solver)
+
+    if link <= 1e-5:
+        with pytest.raises(evalica.ScoresUndefinedError, match=r"hardly compared .*: \['a', 'b'\], \['c', 'd'\]"):
+            fit()
+        return
+
+    scores = np.log(fit(limit=10**6).scores)
+
+    # Every cut of this cycle has one link, so the scores follow from the odds of each pair.
+    assert scores["a"] - scores["b"] == pytest.approx(np.log(2), abs=0.05)
+    assert scores["d"] - scores["c"] == pytest.approx(np.log(3), abs=0.05)
+    assert scores["a"] - scores["c"] == pytest.approx(np.log(2), abs=0.05)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_smoothing_links_the_groups(solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    fit = partial(evalica.bradley_terry, list("abcd"), list("badc"), [Winner.X] * 4, solver=solver)
+
+    np.testing.assert_allclose(fit(smoothing=1.0).scores, 1.0, atol=1e-5)
+
+    with pytest.raises(evalica.ScoresUndefinedError, match="hardly compared"):
+        fit(smoothing=1e-9)
+
+
+@given(data=games(), exponents=st.lists(st.integers(-9, 0), min_size=30, max_size=30))
+def test_weakly_linked_solver_parity(data: Games, exponents: list[int]) -> None:
+    _skip_unavailable("pyo3")
+
+    from evalica import _brzo  # noqa: PLC0415
+
+    xs, ys, index = evalica.indexing(data.xs, data.ys)
+    matrix = np.zeros((len(index), len(index)))
+    np.add.at(matrix, (xs, ys), 10.0 ** np.array(exponents[: len(xs)]))
+
+    for smoothing in (0.0, 1e-6, 1.0):
+        groups = weakly_linked_naive(matrix, smoothing)
+        assert _brzo.weakly_linked(matrix, smoothing) == groups
+        assert sorted(element for group in groups for element in group) == list(range(len(index)))
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
 def test_covariance_takes_a_partial(solver: SolverName) -> None:
     _skip_unavailable(solver)
     xs, ys, winners = ["a", "b", "a"], ["b", "a", "b"], [Winner.X, Winner.X, Winner.Draw]
@@ -906,6 +988,16 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         partial(evalica.bradley_terry, ["a"], ["b"], [Winner.X]),
         evalica.SeparationError,
         "never lost to a later one",
+    ),
+    "weak links": (
+        partial(evalica.bradley_terry, [*"abcdac"], [*"badcca"], [Winner.X] * 6, weights=[1.0] * 4 + [1e-6] * 2),
+        evalica.ScoresUndefinedError,
+        r"these groups were hardly compared with each other: \['a', 'b'\], \['c', 'd'\]; add comparisons",
+    ),
+    "weak links of newman": (
+        partial(evalica.newman, [*"abcdac"], [*"badcca"], [Winner.X] * 6, weights=[1.0] * 4 + [1e-6] * 2),
+        evalica.ScoresUndefinedError,
+        r"these groups were hardly compared with each other: \['a', 'b'\], \['c', 'd'\]; add comparisons",
     ),
     "zero base": (partial(evalica.elo, *X2, base=0.0), ValueError, "base must be finite and positive"),
     "zero scale": (partial(evalica.elo, *X2, scale=0.0), ValueError, "scale must be finite and non-zero"),
