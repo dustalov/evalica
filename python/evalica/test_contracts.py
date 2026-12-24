@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
+import pickle
 import warnings
 from functools import partial
 from itertools import combinations
@@ -587,7 +588,7 @@ def test_few_clusters_warn(solver: SolverName) -> None:
     ]
 
     for call in calls:
-        with pytest.warns(UserWarning, match="only 5 clusters; with fewer than 30"):
+        with pytest.warns(evalica.SmallSampleWarning, match="only 5 clusters; with fewer than 30"):
             call(clusters=[i // 3 % 5 for i in range(90)])
 
         with warnings.catch_warnings():
@@ -651,7 +652,7 @@ def test_covariance_of_win_rates_approaches_the_jackknife(data: Games, solver: S
 def test_covariance_of_constant_scores_warns(name: str, winners: list[Winner], solver: SolverName) -> None:
     _skip_unavailable(solver)
 
-    with pytest.warns(UserWarning, match=r"the intervals of \['a', 'b'\] have no width, which does not mean"):
+    with pytest.warns(evalica.ZeroWidthWarning, match=r"the intervals of \['a', 'b'\] have no width, which does not"):
         fit = evalica.covariance(_method(name), ["a"] * 12, ["b"] * 12, winners, solver=solver)
 
     assert (fit.cov == 0).all(axis=None)
@@ -678,7 +679,7 @@ def test_covariance_of_nothing_and_of_one_cluster(name: str, solver: SolverName)
 
     cycle = Games(["a", "b"], ["b", "a"], [Winner.X, Winner.X], [1.0, 1.0])
 
-    with pytest.raises(ValueError, match="the comparisons must come from at least two clusters"):
+    with pytest.raises(evalica.InsufficientDataError, match="the comparisons must come from at least two clusters"):
         _covariance(cycle, name, solver, clusters=["p", "p"])
 
 
@@ -693,7 +694,7 @@ def test_covariance_needs_existing_scores_and_clusters(solver: SolverName) -> No
     cov = evalica.covariance(evalica.bradley_terry, xs, ys, winners, smoothing=1.0, solver=solver).cov
     assert np.isfinite(cov.to_numpy()).all()
 
-    with pytest.raises(ValueError, match="at least two clusters"):
+    with pytest.raises(evalica.InsufficientDataError, match="at least two clusters"):
         evalica.covariance(evalica.bradley_terry, xs, ys, winners, smoothing=1.0, clusters=["p", "p"], solver=solver)
 
     with pytest.raises(evalica.LengthMismatchError):
@@ -1137,12 +1138,12 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     ),
     "one unit to resample": (
         partial(evalica.alpha_bootstrap, pd.DataFrame([[1.0], [2.0]])),
-        ValueError,
+        evalica.InsufficientDataError,
         "at least two units with two or more ratings",
     ),
     "one cluster to resample": (
         partial(evalica.alpha_bootstrap, pd.DataFrame([[1.0, 1.0], [2.0, 1.0]]), clusters=["a", "a"]),
-        ValueError,
+        evalica.InsufficientDataError,
         "at least two units with two or more ratings, or two clusters",
     ),
     "cluster length to resample": (
@@ -1166,12 +1167,12 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     ),
     "interval of one unit": (
         partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [2.0, None]])),
-        ValueError,
+        evalica.InsufficientDataError,
         "at least two units with two or more ratings, or two clusters",
     ),
     "interval of one cluster": (
         partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [2.0, 1.0]]), clusters=["a", "a"]),
-        ValueError,
+        evalica.InsufficientDataError,
         "at least two units with two or more ratings, or two clusters",
     ),
     "interval cluster length": (
@@ -1295,6 +1296,62 @@ def test_errors_are_named_in_both_solvers(case: str, solver: SolverName) -> None
             function(solver=solver)
 
     assert type(info.value) is error
+
+
+PROBLEMS: dict[type[Exception], Exception] = {
+    type(problem): problem
+    for problem in (
+        evalica.AssumptionWarning("message"),
+        evalica.ConvergenceWarning("newman", 100),
+        evalica.EvalicaWarning("message"),
+        evalica.FewDisagreementsWarning(3, 10, "units"),
+        evalica.FewDrawsWarning(50, 200, ["a"]),
+        evalica.InsufficientDataError("message"),
+        evalica.InsufficientRatingsError(),
+        evalica.LengthMismatchError("message"),
+        evalica.NoVariationError(),
+        evalica.NonNumericRatingsError("interval", "good"),
+        evalica.OneSidedPairsWarning([("a", "b")]),
+        evalica.RustExtensionWarning("message"),
+        evalica.ScoreDimensionError(2),
+        evalica.ScoreRangeError("message"),
+        evalica.ScoresUndefinedError("message"),
+        evalica.SeparationError([["a"], ["b"]], "set smoothing > 0"),
+        evalica.SmallSampleWarning(5, 30, "clusters", ["a", "b"]),
+        evalica.SolverError("rust"),
+        evalica.UndefinedResamplesWarning(3, 100, "scores"),
+        evalica.UnknownDistanceError("cosine"),
+        evalica.UnknownWinnerError("message"),
+        evalica.WeightError("message"),
+        evalica.ZeroWidthWarning("the raters never disagree"),
+    )
+}
+
+
+def _public_problems() -> list[type[Exception]]:
+    public = [getattr(evalica, name) for name in evalica.__all__]
+    return [item for item in public if isinstance(item, type) and issubclass(item, Exception)]
+
+
+@pytest.mark.parametrize("problem", _public_problems())
+def test_problems_survive_pickling(problem: type[Exception]) -> None:
+    original = PROBLEMS[problem]
+    restored = pickle.loads(pickle.dumps(original))  # noqa: S301
+
+    assert type(restored) is problem
+    assert str(restored) == str(original)
+    assert str(vars(restored)) == str(vars(original))
+
+
+def test_warnings_have_one_base() -> None:
+    kinds = [problem for problem in _public_problems() if issubclass(problem, Warning)]
+
+    assert kinds
+    assert all(issubclass(kind, evalica.EvalicaWarning) for kind in kinds)
+    # The filters written for the untyped warnings keep working.
+    assert issubclass(evalica.EvalicaWarning, UserWarning)
+    assert issubclass(evalica.ConvergenceWarning, RuntimeWarning)
+    assert issubclass(evalica.RustExtensionWarning, RuntimeWarning)
 
 
 @pytest.mark.parametrize(

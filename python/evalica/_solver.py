@@ -51,7 +51,12 @@ class SolverError(RuntimeError):
             solver: The solver name.
 
         """
-        super().__init__(f"The '{solver}' solver is not available; use {' or '.join(map(repr, _available_solvers()))}")
+        super().__init__(solver)
+        self.solver = solver
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return f"The '{self.solver}' solver is not available; use {' or '.join(map(repr, _available_solvers()))}"
 
 
 def _available_solvers() -> list[SolverName]:

@@ -607,9 +607,8 @@ pub fn alpha_bootstrap_from_factorized<S: Data<Elem = f64>>(
         .collect();
 
     if present.len() < 2 {
-        return Err(Error::Value(
-            "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
-                .to_owned(),
+        return Err(Error::InsufficientData(
+            "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them",
         ));
     }
 
@@ -691,9 +690,8 @@ pub fn alpha_confidence_interval_from_factorized(
     let n_clusters = influence.len();
 
     if n_clusters < 2 {
-        return Err(Error::Value(
-            "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
-                .to_owned(),
+        return Err(Error::InsufficientData(
+            "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them",
         ));
     }
 
@@ -1045,9 +1043,8 @@ mod tests {
                 &[0, 1],
                 [array![1.0, 1.0]],
             ),
-            Err(Error::Value(
+            Err(Error::InsufficientData(
                 "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
-                    .to_owned()
             ))
         );
     }

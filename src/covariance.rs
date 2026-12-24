@@ -604,8 +604,8 @@ pub fn covariance(
     let (kept, n_clusters) = counted(method, comparisons, groups, &fit.present);
 
     if !fit.scores.is_empty() && n_clusters < 2 {
-        return Err(Error::Value(
-            "the comparisons must come from at least two clusters".to_owned(),
+        return Err(Error::InsufficientData(
+            "the comparisons must come from at least two clusters",
         ));
     }
 
@@ -1281,7 +1281,7 @@ mod tests {
         let winners = [X; 6];
         assert_eq!(
             covariance_of(&BRADLEY_TERRY, &winners, &[0; 6]).unwrap_err(),
-            Error::Value("the comparisons must come from at least two clusters".to_owned())
+            Error::InsufficientData("the comparisons must come from at least two clusters")
         );
         assert_eq!(
             covariance_of(&BRADLEY_TERRY, &winners, &[0, 1]).unwrap_err(),

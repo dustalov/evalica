@@ -13,6 +13,7 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import stdtrit
 
+from ._errors import FewDrawsWarning, InsufficientDataError, SmallSampleWarning
 from ._inputs import (
     FEW_CLUSTERS,
     ROUNDING,
@@ -548,7 +549,7 @@ def leaderboard(
     if len(single) > 0:
         kind = "scores" if human is None else "human scores"
         msg = f"every model needs {kind} in at least two clusters: {single.tolist()}"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     _warn_if_few(per_model, effective, models, clustered="cluster" in scores.columns, human=human is not None)
 
@@ -637,7 +638,7 @@ def _ratio(
 
     if len(few) > 0:
         msg = f"every model needs scores on at least two items: {few.tolist()}"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     numerator = np.where(present, numerator, 0.0)
     denominator = np.where(present, denominator, 0.0)
@@ -716,7 +717,7 @@ def _corrected(judge: pd.DataFrame, human: pd.DataFrame) -> list[_Ratio]:
 
     if len(few) > 0:
         msg = f"every model needs human scores on at least two items: {few.tolist()}"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     unlabelled = ~np.isnan(f) & ~labelled
     weight = np.array([_judge_weight(y[m, labelled[m]], f[m, labelled[m]], f[m, unlabelled[m]]) for m in range(len(f))])
@@ -1045,7 +1046,7 @@ def _score_table(scores: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, npt.
 
     if np.max(codes, initial=-1) < 1:
         msg = "scores need at least two items, or two clusters"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     means = data.pivot_table(index="model", columns="item", values=columns, aggfunc="mean", dropna=False)
     rows = means.index.union(models)
@@ -1097,11 +1098,9 @@ def _warn_if_few(
 
     if few.any():
         uneven = "effective " if (effective < per_model)[few].any() else ""
+        counted = f"{uneven}{unit}{' with human scores' if human else ''}"
         warnings.warn(
-            f"only {np.min(effective[few])} {uneven}{unit}{' with human scores' if human else ''} "
-            f"for {models[few].tolist()}; "
-            f"with fewer than {threshold}, the intervals can be too narrow",
-            UserWarning,
+            SmallSampleWarning(int(np.min(effective[few])), threshold, counted, models[few].tolist()),
             stacklevel=3,
         )
 
@@ -1114,9 +1113,4 @@ def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confid
     few = present < threshold
 
     if few.any():
-        warnings.warn(
-            f"only {np.min(present[few])} draws for {index[few].tolist()}; with fewer than {threshold}, "
-            "the intervals can be too narrow",
-            UserWarning,
-            stacklevel=3,
-        )
+        warnings.warn(FewDrawsWarning(int(np.min(present[few])), threshold, index[few].tolist()), stacklevel=3)

@@ -828,7 +828,7 @@ def test_bootstrap_error(comparison: Comparison, method: evalica.RankingMethod[s
         winners=[evalica.Winner.Draw] * len(comparison.xs[:1]),
     )
 
-    with pytest.raises(ValueError, match="at least two comparisons"):
+    with pytest.raises(evalica.InsufficientDataError, match="at least two comparisons"):
         evalica.bootstrap(
             method,
             error_comparison.xs,
@@ -897,7 +897,7 @@ def test_bootstrap_missing_draws(bootstrap_method: Literal["percentile", "basic"
     ys = ["b", "c", "a", "b", "c"]
     winners = [evalica.Winner.X, evalica.Winner.X, evalica.Winner.X, evalica.Winner.Y, evalica.Winner.Y]
 
-    with pytest.warns(UserWarning, match="resamples have no scores and are left out"):
+    with pytest.warns(evalica.UndefinedResamplesWarning, match="resamples have no scores and are left out"):
         result = evalica.bootstrap(
             evalica.bradley_terry,
             xs,
@@ -923,15 +923,18 @@ def test_bootstrap_of_one_sided_pairs(solver: SolverName) -> None:
     X, Y, draw = evalica.Winner.X, evalica.Winner.Y, evalica.Winner.Draw  # noqa: N806
     one_sided, mixed = [X, Y, X, draw] * 10, [X, Y, X, Y, Y, X, Y, X] * 5
 
-    def bootstrap(method: evalica.RankingMethod[str], winners: list[evalica.Winner]) -> list[str]:
+    def bootstrap(
+        method: evalica.RankingMethod[str], winners: list[evalica.Winner]
+    ) -> list[evalica.OneSidedPairsWarning]:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             evalica.bootstrap(method, xs, ys, winners, solver=solver, n_resamples=20, random_state=0)
 
-        return [str(warning.message) for warning in caught if "win rate of 0 or 1" in str(warning.message)]
+        return [item.message for item in caught if isinstance(item.message, evalica.OneSidedPairsWarning)]
 
-    (message,) = bootstrap(evalica.average_win_rate, one_sided)
-    assert message.startswith("2 pairs have a win rate of 0 or 1 that no resample changes")
+    (warning,) = bootstrap(evalica.average_win_rate, one_sided)
+    assert str(warning).startswith("2 pairs have a win rate of 0 or 1 that no resample changes")
+    assert warning.pairs == [("b", "c"), ("c", "a")]
     assert not bootstrap(evalica.average_win_rate, mixed)
     assert not bootstrap(evalica.counting, one_sided)
 
@@ -942,7 +945,7 @@ def test_bootstrap_bca_undefined() -> None:
     winners = [evalica.Winner.X, evalica.Winner.X, evalica.Winner.X, evalica.Winner.Y, evalica.Winner.Y]
 
     with (
-        pytest.warns(UserWarning, match="resamples have no scores"),
+        pytest.warns(evalica.UndefinedResamplesWarning, match="resamples have no scores"),
         pytest.raises(ValueError, match="a leave-one-out fit has no score"),
     ):
         evalica.bootstrap(evalica.bradley_terry, xs, ys, winners, n_resamples=200, bootstrap_method="BCa")
@@ -1016,7 +1019,7 @@ def test_bootstrap_clusters() -> None:
     with pytest.raises(evalica.LengthMismatchError):
         evalica.bootstrap(evalica.counting, xs, ys, winners, clusters=clusters[:-1])
 
-    with pytest.raises(ValueError, match="at least two comparisons, or two clusters"):
+    with pytest.raises(evalica.InsufficientDataError, match="at least two comparisons, or two clusters"):
         evalica.bootstrap(evalica.counting, xs, ys, winners, clusters=["p"] * 6)
 
     with pytest.raises(ValueError, match="clusters must not be missing"):
@@ -1043,7 +1046,7 @@ def test_bootstrap_errors(kwargs: dict[str, Any], error: type[Exception], match:
 
 def test_bootstrap_no_scores() -> None:
     with (
-        pytest.warns(UserWarning, match="1 of 1 resamples have no scores"),
+        pytest.warns(evalica.UndefinedResamplesWarning, match="1 of 1 resamples have no scores"),
         pytest.raises(
             evalica.ScoresUndefinedError,
             match="no resample has a score for 'a'",
@@ -1068,7 +1071,7 @@ def test_bootstrap_weights_error(comparison: Comparison) -> None:
         weights=comparison.weights[:1] if comparison.weights is not None else None,
     )
 
-    with pytest.raises(ValueError, match="at least two comparisons"):
+    with pytest.raises(evalica.InsufficientDataError, match="at least two comparisons"):
         evalica.bootstrap(
             evalica.counting,
             error_comparison.xs,

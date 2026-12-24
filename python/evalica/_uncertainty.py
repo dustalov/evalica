@@ -15,7 +15,15 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import ndtr, ndtri
 
-from ._errors import ConvergenceWarning, ScoreRangeError, ScoresUndefinedError, WeightError
+from ._errors import (
+    ConvergenceWarning,
+    InsufficientDataError,
+    OneSidedPairsWarning,
+    ScoreRangeError,
+    ScoresUndefinedError,
+    UndefinedResamplesWarning,
+    WeightError,
+)
 from ._inputs import (
     T,
     Winner,
@@ -196,15 +204,11 @@ def bootstrap(
     warn_if_few_clusters(groups, clustered=clusters is not None)
 
     if undefined:
-        warnings.warn(
-            f"{undefined} of {n_resamples} resamples have no scores and are left out, which can narrow the intervals",
-            UserWarning,
-            stacklevel=2,
-        )
+        warnings.warn(UndefinedResamplesWarning(undefined, n_resamples, "scores"), stacklevel=2)
 
     if known is not None and known[0] == average_win_rate.__name__:
         points = _points(known[1], winners_array, weights_array)
-        _warn_if_one_sided(xs_indexed[keep], ys_indexed[keep], winners_array[keep], points[keep], len(index))
+        _warn_if_one_sided(xs_indexed[keep], ys_indexed[keep], winners_array[keep], points[keep], index)
 
     jackknife = draws_of(_leave_one_out(n_groups)) if bootstrap_method == "BCa" else np.empty((n_groups, len(labels)))
 
@@ -442,21 +446,17 @@ def _warn_if_one_sided(
     ys: npt.NDArray[np.uintp],
     winners: npt.NDArray[np.uint8],
     points: npt.NDArray[np.float64],
-    total: int,
+    index: pd.Index,
 ) -> None:
     """Warn that no resample changes the win rate of the pairs where one element won every comparison."""
-    matrix = np.zeros((total, total))
+    matrix = np.zeros((len(index), len(index)))
     np.add.at(matrix, (xs, ys), points * (winners != Winner.Y))
     np.add.at(matrix, (ys, xs), points * (winners != Winner.X))
-    one_sided = int(np.sum(win_rates(matrix) == 1.0))
+    better, worse = np.nonzero(win_rates(matrix) == 1.0)
 
-    if one_sided:
-        warnings.warn(
-            f"{one_sided} pairs have a win rate of 0 or 1 that no resample changes, so the intervals can be "
-            "too narrow; covariance corrects this",
-            UserWarning,
-            stacklevel=3,
-        )
+    if len(better) > 0:
+        pairs = list(zip(index[better].tolist(), index[worse].tolist(), strict=True))
+        warnings.warn(OneSidedPairsWarning(pairs), stacklevel=3)
 
 
 def _points(
@@ -618,7 +618,7 @@ def _check_bootstrap(
     """Reject the bootstrap settings that cannot give an interval."""
     if n_groups < 2:  # noqa: PLR2004
         msg = "bootstrap needs at least two comparisons, or two clusters"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     check_positive("n_resamples", n_resamples)
     _check_confidence_level(confidence_level)

@@ -23,7 +23,14 @@ from ._alpha import (
     _custom_distance,
     _disagreeing,
 )
-from ._errors import NonNumericRatingsError
+from ._errors import (
+    FewDisagreementsWarning,
+    InsufficientDataError,
+    NonNumericRatingsError,
+    SmallSampleWarning,
+    UndefinedResamplesWarning,
+    ZeroWidthWarning,
+)
 from ._inputs import FEW_CLUSTERS, _check_confidence_level, _clusters, check_positive, warn_if_few_clusters
 from ._resampling import _resamples
 from ._solver import SOLVER, SolverName, _brzo, _check_solver
@@ -208,34 +215,21 @@ def _alpha_inputs(
 
 def _warn_if_no_width(alpha: float, stderr: float) -> None:
     if stderr <= EQUAL_INFLUENCE * (1.0 - alpha):
-        warnings.warn(
-            "the interval has no width, which does not mean that alpha is certain: "
-            "the raters never disagree, or every unit changes alpha equally",
-            UserWarning,
-            stacklevel=3,
-        )
+        reason = "every unit changes alpha equally" if alpha < 1.0 else "the raters never disagree"
+        warnings.warn(ZeroWidthWarning(reason), stacklevel=3)
 
 
 def _warn_if_few_units(n_units: int) -> None:
     if n_units < FEW_CLUSTERS:
-        warnings.warn(
-            f"only {n_units} units with two or more ratings; with fewer than {FEW_CLUSTERS}, "
-            "the interval can be too narrow",
-            UserWarning,
-            stacklevel=3,
-        )
+        warnings.warn(SmallSampleWarning(n_units, FEW_CLUSTERS, "units with two or more ratings"), stacklevel=3)
 
 
 def _warn_if_few_disagreements(codes: npt.NDArray[np.int64], groups: npt.NDArray[np.int64], *, clustered: bool) -> None:
     disagreeing = len(np.unique(groups[_disagreeing(codes)]))
 
     if 0 < disagreeing < FEW_DISAGREEMENTS:
-        warnings.warn(
-            f"the raters disagree in only {disagreeing} {'clusters' if clustered else 'units'}; "
-            f"with fewer than {FEW_DISAGREEMENTS}, the interval can be too narrow",
-            UserWarning,
-            stacklevel=3,
-        )
+        unit = "clusters" if clustered else "units"
+        warnings.warn(FewDisagreementsWarning(disagreeing, FEW_DISAGREEMENTS, unit), stacklevel=3)
 
 
 def alpha(
@@ -416,7 +410,7 @@ def alpha_bootstrap(
 
     if n_groups < 2:  # noqa: PLR2004
         msg = "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     chunks = []
 
@@ -442,12 +436,7 @@ def alpha_bootstrap(
         raise ValueError(msg)
 
     if len(defined) < n_resamples:
-        warnings.warn(
-            f"{n_resamples - len(defined)} of {n_resamples} resamples have no alpha and are left out, "
-            "which can narrow the interval",
-            UserWarning,
-            stacklevel=2,
-        )
+        warnings.warn(UndefinedResamplesWarning(n_resamples - len(defined), n_resamples, "alpha"), stacklevel=2)
 
     stderr = float(defined.std(ddof=1)) if len(defined) > 1 else 0.0
     _warn_if_no_width(point.alpha, stderr)

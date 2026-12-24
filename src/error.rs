@@ -13,6 +13,8 @@ pub enum Error {
     UnknownWinner(String),
     /// The distance is not a known distance.
     UnknownDistance(String),
+    /// There are too few units, comparisons, or clusters of them to compute anything.
+    InsufficientData(&'static str),
     /// No unit has at least two ratings.
     InsufficientRatings,
     /// The ratings do not vary, so alpha is undefined.
@@ -52,6 +54,7 @@ impl Error {
             Self::IndexOutOfRange => "IndexError",
             Self::UnknownWinner(_) => "UnknownWinnerError",
             Self::UnknownDistance(_) => "UnknownDistanceError",
+            Self::InsufficientData(_) => "InsufficientDataError",
             Self::InsufficientRatings => "InsufficientRatingsError",
             Self::NoVariation => "NoVariationError",
             Self::InvalidWeight | Self::WeightOverflow | Self::WeightRange => "WeightError",
@@ -73,6 +76,7 @@ impl fmt::Display for Error {
                 "invalid winner value {code}; use 1 when X won, 2 when Y won, or 0 for a draw"
             ),
             Self::UnknownDistance(distance) => write!(f, "Unknown distance '{distance}'"),
+            Self::InsufficientData(message) => f.write_str(message),
             Self::InsufficientRatings => f.write_str("No units have at least 2 ratings."),
             Self::NoVariation => f.write_str(
                 "alpha is undefined because the expected disagreement is zero: the ratings do not vary",

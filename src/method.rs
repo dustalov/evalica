@@ -710,8 +710,8 @@ pub fn check_bootstrap(
     confidence_level: f64,
 ) -> Result<(), Error> {
     if n_groups < 2 {
-        return Err(Error::Value(
-            "bootstrap needs at least two comparisons, or two clusters".to_owned(),
+        return Err(Error::InsufficientData(
+            "bootstrap needs at least two comparisons, or two clusters",
         ));
     }
 

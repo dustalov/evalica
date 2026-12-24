@@ -78,15 +78,16 @@ pub fn average_win_rate<A: Float + AddAssign>(matrix: &ArrayView2<A>) -> Result<
     Ok(scores)
 }
 
-/// Counts the pairs where one item won every comparison, so that no resample changes their win rate.
+/// Finds the pairs, winner first, where one item won every comparison, so that no resample changes their win rate.
 ///
 /// `matrix[[i, j]]` is the weighted number of wins and ties of `i` over `j`.
 #[must_use]
-pub fn one_sided_pairs(matrix: &ArrayView2<f64>) -> usize {
+pub fn one_sided_pairs(matrix: &ArrayView2<f64>) -> Vec<(usize, usize)> {
     matrix
         .indexed_iter()
         .filter(|&((i, j), &wins)| win_rate(wins, matrix[[j, i]]).is_some_and(|rate| rate >= 1.0))
-        .count()
+        .map(|(pair, _)| pair)
+        .collect()
 }
 
 #[cfg(test)]
@@ -134,7 +135,7 @@ mod tests {
             [1.0, 0.0, 0.0, 0.0],
         ];
 
-        assert_eq!(one_sided_pairs(&matrix.view()), 2);
+        assert_eq!(one_sided_pairs(&matrix.view()), [(0, 1), (0, 3)]);
     }
 
     #[test]
