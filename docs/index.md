@@ -122,7 +122,7 @@ Every function and option is shown on public data. The case studies use data fro
 | What if the items or votes are related? | the `cluster` column, `clusters` | [SWE-bench](case-studies/swe-bench.ipynb) (2026), [Agent Arena](case-studies/agent-arena.ipynb) (2026), [Puzzling-Bench](case-studies/puzzling-bench.ipynb) (2026), [AlpacaEval 2.0](case-studies/alpaca-eval.ipynb) (2024) | 12 repositories, users with many votes, answers to the same puzzle, and 5 sources, too few for clustering |
 | How do I score a ratio of sums, such as a cost per solved issue? | the `numerator` and `denominator` columns | [SWE-bench](case-studies/swe-bench.ipynb) (2026) | the results include costs |
 | How do I rank models across several benchmarks or signals? | `table_pairs` with `weights` | [Agent Arena](case-studies/agent-arena.ipynb) (2026), [Open LLM Leaderboard](case-studies/open-llm-leaderboard.ipynb) (2025) | nine signals of one arena; 450 models on six benchmarks whose scores spread very differently |
-| Can my data support a ranking at all? | `lint` | [Check Your Data](lint.md) | |
+| Can my data support a ranking at all? | `lint`, `clusters` | [Enough Data?](case-studies/enough-data.ipynb) (2020–2025) | 30 problems answered four times each, 11,044 votes of 30 people, and a dataset that passes |
 | Do my annotators agree beyond chance? | `alpha`, `alpha_confidence_interval`, `alpha_bootstrap`, the four distances | [Same Words](case-studies/same-words.ipynb) (2026), [Puzzling-Bench](case-studies/puzzling-bench.ipynb) (2026), [MT-Bench](case-studies/mt-bench.ipynb) (2023), [Alpha](alpha.md) | crowd workers and experts; three LLM judges and four people on the same answers; Krippendorff's own example gives all four distances |
 | Can an LLM judge replace the annotators? | `judge_check` with `epsilon` | [Same Words](case-studies/same-words.ipynb) (2026), [Puzzling-Bench](case-studies/puzzling-bench.ipynb) (2026), [MT-Bench](case-studies/mt-bench.ipynb) (2023) | crowd workers, `epsilon=0.1`, and experts, `epsilon=0.2`; three judges tested on one human audit |
 | How do I correct a judge with a few human labels? | `leaderboard(..., human=...)` | [Same Words](case-studies/same-words.ipynb) (2026), [MT-Bench](case-studies/mt-bench.ipynb) (2023) | one quantity with a biased judge; six models judged by GPT-4 and by people, where GPT-4 favours itself |
@@ -172,6 +172,7 @@ case-studies/mt-bench
 case-studies/alpaca-eval
 case-studies/style-control
 case-studies/next-pairs
+case-studies/enough-data
 case-studies/open-llm-leaderboard
 ```
 
