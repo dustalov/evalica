@@ -13,7 +13,7 @@
 >>> import pandas as pd
 >>> from evalica import rank_intervals
 >>> scores = pd.Series({"model-a": 0.81, "model-b": 0.80, "model-c": 0.62})
->>> board = rank_intervals(scores, stderr=[0.01, 0.01, 0.02], random_state=0)
+>>> board = rank_intervals(scores, stderr=[0.01, 0.01, 0.02])
 >>> board.to_frame()[["score", "rank_low", "rank_high", "tied_with_leader"]]
          score  rank_low  rank_high  tied_with_leader
 model-a   0.81         1          2              True

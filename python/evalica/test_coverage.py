@@ -112,7 +112,7 @@ def test_covariance_coverage(strengths: npt.NDArray[np.float64]) -> None:
     def study(rng: np.random.Generator) -> bool:
         votes = _votes(rng, strengths, 600)
         fit = evalica.covariance(evalica.bradley_terry, *votes)
-        board = evalica.rank_intervals(fit, n_simulations=1000, random_state=rng)
+        board = evalica.rank_intervals(fit)
         return _contains(board, strengths)
 
     _covers(study, 200)
@@ -127,7 +127,7 @@ def test_covariance_coverage_in_clusters() -> None:
         wins = rng.random(600) < expit(tastes[users, xs] - tastes[users, ys])
         votes = xs.tolist(), ys.tolist(), np.where(wins, Winner.X, Winner.Y).tolist()
         fit = evalica.covariance(evalica.bradley_terry, *votes, clusters=users.tolist())
-        board = evalica.rank_intervals(fit, n_simulations=1000, random_state=rng)
+        board = evalica.rank_intervals(fit)
         return _contains(board, np.zeros(4))
 
     _covers(study, 200)
@@ -145,7 +145,7 @@ def test_newman_covariance_coverage(v: float) -> None:
         draw = rng.random(600) * (won + lost + tied)
         winners = np.select([draw < won, draw < won + lost], [Winner.X, Winner.Y], Winner.Draw).tolist()
         fit = evalica.covariance(evalica.newman, xs.tolist(), ys.tolist(), winners)
-        board = evalica.rank_intervals(fit, n_simulations=1000, random_state=rng)
+        board = evalica.rank_intervals(fit)
         return _contains(board, strengths)
 
     _covers(study, 200)
@@ -173,16 +173,29 @@ def test_leaderboard_coverage(*, clustered: bool) -> None:
         if clustered:
             table["cluster"] = table["item"] // 5
 
-        board = evalica.leaderboard(table, n_simulations=1000, random_state=rng)
+        board = evalica.leaderboard(table)
         return _contains(board, np.zeros(5))
 
     _covers(study, 150)
 
 
-def test_rank_intervals_coverage_from_few_draws() -> None:
+@pytest.mark.parametrize("n_models", [5, 20])
+def test_leaderboard_coverage_in_few_clusters(n_models: int) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        effects = np.repeat(rng.normal(size=(12, n_models)), 5, axis=0) + rng.normal(size=(60, n_models))
+        table = pd.DataFrame(effects).rename_axis("item").reset_index()
+        table = table.melt("item", var_name="model", value_name="score")
+        board = evalica.leaderboard(table.assign(cluster=table["item"] // 5))
+        return _contains(board, np.zeros(n_models))
+
+    _covers(study, 400)
+
+
+@pytest.mark.parametrize("n_draws", [10, 200])
+def test_rank_intervals_coverage_from_few_draws(n_draws: int) -> None:
     def study(rng: np.random.Generator) -> bool:
         scores = rng.normal(size=5)
-        board = evalica.rank_intervals(pd.Series(scores), draws=scores + rng.normal(size=(200, 5)))
+        board = evalica.rank_intervals(pd.Series(scores), draws=scores + rng.normal(size=(n_draws, 5)))
         return _contains(board, np.zeros(5))
 
     _covers(study, 400)

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from scipy.special import ndtri
+from scipy.special import stdtrit
 
 from ._inputs import FEW_CLUSTERS, check_positive
 from ._rankings import BradleyTerryResult, NewmanResult
@@ -19,7 +19,7 @@ from ._solver import SOLVER, _brzo, _check_solver
 from ._uncertainty import BootstrapResult, CovarianceResult
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Hashable, Iterator
+    from collections.abc import Collection, Hashable
 
     from ._solver import SolverName
 
@@ -35,13 +35,10 @@ Bowyer et al. (2025), arXiv:2503.01747: no normal intervals in LLM evaluation wi
 
 FEW_DRAWS = 200
 """
-The number of draws below which the ranks get a warning.
+The number of draws below which the intervals get a warning.
 
 Efron and Tibshirani (1993, p. 52): a standard error very seldom needs more than 200 draws.
 """
-
-CHUNK = 1 << 22
-"""The numbers held in memory at once when the draws are processed in blocks."""
 
 ROUNDING = 1e-12
 """A standard error this small, relative to the score, is a rounding error."""
@@ -112,8 +109,14 @@ def _estimate(
     cov: pd.DataFrame | npt.ArrayLike | None,
     draws: pd.DataFrame | npt.ArrayLike | None,
     stderr: pd.Series[float] | npt.ArrayLike | None,
-) -> tuple[pd.Series[float], pd.DataFrame | npt.ArrayLike | None, pd.DataFrame | npt.ArrayLike | None]:
-    """Return the scores to subtract from each other, with their covariance or draws."""
+    n_clusters: int | pd.Series[int] | npt.ArrayLike | None,
+) -> tuple[
+    pd.Series[float],
+    pd.DataFrame | npt.ArrayLike | None,
+    pd.DataFrame | npt.ArrayLike | None,
+    int | pd.Series[int] | npt.ArrayLike | None,
+]:
+    """Return the scores to subtract from each other, with their covariance or draws and the number of clusters."""
     given = sum(value is not None for value in (cov, draws, stderr))
 
     if not isinstance(scores, (BootstrapResult, CovarianceResult)):
@@ -121,20 +124,20 @@ def _estimate(
             msg = "pass exactly one of cov, draws, or stderr"
             raise ValueError(msg)
 
-        return scores, cov, draws
+        return scores, cov, draws, n_clusters
 
-    if given:
-        msg = "the result has its own uncertainty; pass no cov, draws, or stderr with it"
+    if given or n_clusters is not None:
+        msg = "the result has its own uncertainty; pass no cov, draws, stderr, or n_clusters with it"
         raise ValueError(msg)
 
     if isinstance(scores, CovarianceResult):
-        return scores.scores, scores.cov, None
+        return scores.scores, scores.cov, None, scores.n_clusters
 
     if isinstance(scores.result, (BradleyTerryResult, NewmanResult)):
         # Bradley and Terry (1952), Davidson (1970): the probabilities depend only on the ratios of the scores.
-        return scores.result.scores.transform(np.log), None, scores.distribution.transform(np.log)
+        return scores.result.scores.transform(np.log), None, scores.distribution.transform(np.log), scores.n_clusters
 
-    return scores.result.scores, None, scores.distribution
+    return scores.result.scores, None, scores.distribution, scores.n_clusters
 
 
 def rank_intervals(
@@ -143,10 +146,9 @@ def rank_intervals(
     cov: pd.DataFrame | npt.ArrayLike | None = None,
     draws: pd.DataFrame | npt.ArrayLike | None = None,
     stderr: pd.Series[float] | npt.ArrayLike | None = None,
+    n_clusters: int | pd.Series[int] | npt.ArrayLike | None = None,
     confidence_level: float = 0.95,
     simultaneous: bool = True,
-    n_simulations: int = 10_000,
-    random_state: int | np.random.Generator | None = None,
     solver: SolverName = SOLVER,
 ) -> Leaderboard:
     """
@@ -156,20 +158,38 @@ def rank_intervals(
 
         >>> rank_intervals(covariance(bradley_terry, xs, ys, winners))
         >>> rank_intervals(bootstrap(pagerank, xs, ys, winners))
-        >>> rank_intervals(scores, stderr=stderr)
+        >>> rank_intervals(scores, stderr=stderr, n_clusters=n_items)
 
-    An element is clearly better than another when their difference stays positive in simultaneous
-    confidence intervals for all the differences, refined step by step (Mogstad et al., 2024).
-    Then rank_low is 1 plus the number of clearly better elements, and rank_high is the number
-    of elements minus the number of clearly worse ones. Only differences matter,
-    so the scores may have any location, as Elo scores do. Bradley-Terry and Newman compare the elements
-    by the ratios of their scores, so the results of these methods are ranked and shown as logarithms;
-    pass logarithms too when passing the scores yourself.
+    Every ordered pair of elements gets a one-sided t-test of whether the first is better than the second,
+    and the correction of Holm (1979) keeps the probability of any false claim among all the pairs below
+    1 - confidence_level, whatever the dependence between the tests. Then rank_low is 1 plus the number of
+    clearly better elements, and rank_high is the number of elements minus the number of clearly worse ones
+    (Mogstad et al., 2024); Bazylik et al. (2024) prove that this holds for any tests with that property,
+    and recommend Holm's.
+
+    The t-test of two elements has the smaller of their numbers of clusters minus 1 degrees of freedom,
+    as Cameron and Miller (2015) advise for clustered standard errors; `covariance`, `bootstrap`
+    and `leaderboard` count the clusters, where every item or comparison without a cluster is its own.
+    Draws give at most their number minus 1 degrees of freedom.
+
+    Only differences matter, so the scores may have any location, as Elo scores do. Bradley-Terry and Newman
+    compare the elements by the ratios of their scores, so the results of these methods are ranked and shown
+    as logarithms; pass logarithms too when passing the scores yourself.
 
     Quote:
+        Holm, S.: A Simple Sequentially Rejective Multiple Test Procedure.
+        Scandinavian Journal of Statistics 6(2), 65--70 (1979). https://www.jstor.org/stable/4615733
+
         Mogstad, M., Romano, J.P., Shaikh, A.M., Wilhelm, D.: Inference for Ranks with Applications
         to Mobility across Neighbourhoods and Academic Achievement across Countries.
         The Review of Economic Studies 91(1), 476--518 (2024). https://doi.org/10.1093/restud/rdad006
+
+        Bazylik, S., Mogstad, M., Romano, J.P., Shaikh, A.M., Wilhelm, D.: Finite- and Large-Sample Inference
+        for Ranks using Multinomial Data with an Application to Ranking Political Parties (2024).
+        https://arxiv.org/abs/2402.00192
+
+        Cameron, A.C., Miller, D.L.: A Practitioner's Guide to Cluster-Robust Inference.
+        Journal of Human Resources 50(2), 317--372 (2015). https://doi.org/10.3368/jhr.50.2.317
 
     Args:
         scores: The result of `covariance` or `bootstrap`, or the point estimates, one per element.
@@ -178,24 +198,27 @@ def rank_intervals(
             NaN is a missing draw, and a pair is compared only on the draws where both are present;
             every element needs at least two draws, and a warning names those with too few to be reliable.
         stderr: The standard errors of the scores, taken as independent; positive.
+        n_clusters: The number of independent clusters behind cov, draws, or stderr, or of items when they are
+            independent: one for all the elements, or one per element. By default, it is taken as large,
+            and the t-tests become normal.
         confidence_level: The confidence level.
         simultaneous: Whether the ranks hold for all the elements at once (default),
             or for each element alone.
-        n_simulations: The number of normal draws for cov and stderr.
-        random_state: The random state for cov and stderr.
         solver: The solver.
 
     Returns:
         The leaderboard.
 
     """
-    scores, cov, draws = _estimate(scores, cov, draws, stderr)
+    scores, cov, draws, n_clusters = _estimate(scores, cov, draws, stderr, n_clusters)
     scores = _scores(scores)
     _check_level(confidence_level)
 
     _check_solver(solver)
 
     point = scores.to_numpy().astype(np.float64)
+    counts = _cluster_counts(n_clusters, scores.index)
+    native_counts = None if n_clusters is None else counts.astype(np.uintp).tolist()
     basis: Basis
 
     if draws is None:
@@ -206,30 +229,28 @@ def rank_intervals(
             covariance = np.diag(_stderr(stderr, scores.index) ** 2)
             basis = "summaries"
 
-        check_positive("n_simulations", n_simulations)
-
-        rng = np.random.default_rng(random_state)
-        by_score = np.argsort(-point, kind="stable")
-        deviations: npt.NDArray[np.float64] = np.empty((n_simulations, len(point)))
-        deviations[:, by_score] = rng.multivariate_normal(
-            np.zeros(len(point)),
-            covariance[np.ix_(by_score, by_score)],
-            size=n_simulations,
-            method="eigh",
-        )
-        margin = ndtri((1 + confidence_level) / 2) * np.sqrt(np.diag(covariance))
-        variance = np.diag(covariance)
-        pair_variance = variance[:, np.newaxis] + variance[np.newaxis, :] - 2 * covariance
-        low, high = point - margin, point + margin
         missing = np.zeros(len(point))
-        better, n_better, n_worse = _clearly_better(
-            point,
-            deviations,
-            pair_variance,
-            confidence_level,
-            simultaneous=simultaneous,
-            solver=solver,
-        )
+
+        if solver == "pyo3":
+            (better, n_better, n_worse), low, high = _brzo.rank_covariance(
+                point,
+                covariance,
+                native_counts,
+                confidence_level,
+                simultaneous,
+            )
+        else:
+            variance = np.diag(covariance)
+            # Cameron and Miller (2015), Section VI: Student's t with C - 1 degrees of freedom.
+            margin = -stdtrit(counts - 1, (1 - confidence_level) / 2) * np.sqrt(np.clip(variance, 0.0, None))
+            low, high = point - margin, point + margin
+            better, n_better, n_worse = _clearly_better(
+                point,
+                np.sqrt(np.clip(variance[:, np.newaxis] + variance[np.newaxis, :] - 2 * covariance, 0.0, None)),
+                np.minimum.outer(counts, counts) - 1,
+                confidence_level,
+                simultaneous=simultaneous,
+            )
     else:
         samples = _draws(draws, scores.index)
         basis = "draws"
@@ -239,20 +260,22 @@ def rank_intervals(
             (better, n_better, n_worse), low, high, missing = _brzo.rank_draws(
                 point,
                 samples,
+                native_counts,
                 confidence_level,
                 simultaneous,
             )
-            n_better, n_worse = n_better.astype(np.int64), n_worse.astype(np.int64)
         else:
             low, high = _percentiles(samples, confidence_level)
             missing = np.isnan(samples).mean(axis=0)
+            present = (~np.isnan(samples)).astype(np.float64)
+            # Lumley's survey::degf: the rank of the matrix of resampling weights, here at most the smaller
+            # of the numbers of draws and clusters, minus 1.
             better, n_better, n_worse = _clearly_better(
                 point,
-                samples - point,
-                None,
+                _pair_stderr(samples - point),
+                np.minimum(np.minimum.outer(counts, counts), present.T @ present) - 1,
                 confidence_level,
                 simultaneous=simultaneous,
-                solver=solver,
             )
 
     rank_low = 1 + n_better
@@ -266,8 +289,8 @@ def rank_intervals(
         scores=series(point, "score"),
         low=series(low, "low"),
         high=series(high, "high"),
-        rank_low=series(rank_low, "rank_low"),
-        rank_high=series(len(point) - n_worse, "rank_high"),
+        rank_low=series(rank_low.astype(np.int64), "rank_low"),
+        rank_high=series(len(point) - n_worse.astype(np.int64), "rank_high"),
         tied_with_leader=series(rank_low == 1, "tied_with_leader"),
         missing=series(missing, "missing"),
         better=pd.DataFrame(better[np.ix_(order, order)], index=index, columns=index),
@@ -299,13 +322,21 @@ def next_pairs(
     a uniformly random other element. With no undecided elements, the top is found and no pairs
     come back. Which element is x is random.
 
-        >>> board = rank_intervals(covariance(bradley_terry, xs, ys, winners))
+    The rank intervals hold for one look at the comparisons, and every round of this rule is another look
+    (Armitage et al., 1969). To keep the error over at most K rounds, by the inequality of Bonferroni, rank
+    with `confidence_level=1 - 0.05 / K`:
+
+        >>> board = rank_intervals(covariance(bradley_terry, xs, ys, winners), confidence_level=1 - 0.05 / 20)
         >>> next_pairs(board, top=5, index=models, size=10)
 
     Quote:
         Busa-Fekete, R., Szörényi, B., Cheng, W., Weng, P., Hüllermeier, E.: Top-k Selection based on
         Adaptive Sampling of Noisy Preferences. Proceedings of ICML, 1094--1102 (2013).
         https://proceedings.mlr.press/v28/busa-fekete13.html
+
+        Armitage, P., McPherson, C.K., Rowe, B.C.: Repeated Significance Tests on Accumulating Data.
+        Journal of the Royal Statistical Society. Series A 132(2), 235--244 (1969).
+        https://doi.org/10.2307/2343787
 
     Args:
         board: The leaderboard with the rank intervals, such as from `rank_intervals`.
@@ -406,8 +437,6 @@ def leaderboard(
     human: pd.DataFrame | None = None,
     confidence_level: float = 0.95,
     simultaneous: bool = True,
-    n_simulations: int = 10_000,
-    random_state: int | np.random.Generator | None = None,
     solver: SolverName = SOLVER,
 ) -> Leaderboard:
     """
@@ -427,7 +456,8 @@ def leaderboard(
     clusters C, as Stata's `mean, vce(cluster)` and Inspect do for one model. The covariance of
     two models is corrected by the geometric mean of their two corrections, which keeps the matrix
     positive semidefinite; we know of no reference that handles models with different numbers of
-    clusters, so treat the intervals of such differences with care.
+    clusters, so treat the intervals of such differences with care. The degrees of freedom of the t-tests
+    in `rank_intervals` come from the same numbers of clusters.
 
     When the scores come from a judge, such as an LLM, pass the human scores of a subset of the
     items as `human` to correct the judge with PPI++ (Angelopoulos et al., 2023): the bias of any
@@ -445,8 +475,6 @@ def leaderboard(
         human: The long table of human scores on a subset of the items, with the columns model, item, and score.
         confidence_level: The confidence level.
         simultaneous: Whether the ranks hold for all the models at once (default), or for each model alone.
-        n_simulations: The number of normal draws for the rank intervals.
-        random_state: The random state.
         solver: The solver.
 
     Returns:
@@ -502,10 +530,9 @@ def leaderboard(
     board = rank_intervals(
         pd.Series(point, index=models, name="score"),
         cov=pd.DataFrame(covariance, index=models, columns=models),
+        n_clusters=per_model,
         confidence_level=confidence_level,
         simultaneous=simultaneous,
-        n_simulations=n_simulations,
-        random_state=random_state,
         solver=solver,
     )
 
@@ -716,6 +743,24 @@ def _stderr(stderr: object, index: pd.Index) -> npt.NDArray[np.float64]:
     return values
 
 
+def _cluster_counts(n_clusters: object, index: pd.Index) -> npt.NDArray[np.float64]:
+    """Return the number of clusters of every element, infinite when it is not known."""
+    if n_clusters is None:
+        return np.full(len(index), np.inf)
+
+    counts = _aligned(n_clusters, index, "n_clusters")
+
+    if counts.shape not in {(), (len(index),)}:
+        msg = f"n_clusters must be one number or have {len(index)} values, not {counts.shape}"
+        raise ValueError(msg)
+
+    if not (np.isfinite(counts) & (counts >= 2) & (counts == np.floor(counts))).all():  # noqa: PLR2004
+        msg = "n_clusters must be whole numbers of at least 2"
+        raise ValueError(msg)
+
+    return np.broadcast_to(counts, (len(index),)).copy()
+
+
 def _draws(draws: object, index: pd.Index) -> npt.NDArray[np.float64]:
     samples = _aligned(draws, index, "draws")
 
@@ -755,116 +800,89 @@ def _percentiles(
 
 def _clearly_better(
     point: npt.NDArray[np.float64],
-    deviations: npt.NDArray[np.float64],
-    pair_variance: npt.NDArray[np.float64] | None,
+    stderr: npt.NDArray[np.float64],
+    degrees: npt.NDArray[np.float64],
     confidence_level: float,
     *,
     simultaneous: bool,
-    solver: SolverName,
 ) -> tuple[npt.NDArray[np.bool_], npt.NDArray[np.int64], npt.NDArray[np.int64]]:
-    """Return which element is clearly better than which, and for each element the numbers of better and worse."""
-    if solver == "pyo3":
-        better, n_better, n_worse = _brzo.clearly_better(
-            point,
-            deviations,
-            pair_variance,
-            confidence_level,
-            simultaneous,
-        )
-        return better, n_better.astype(np.int64), n_worse.astype(np.int64)
+    """
+    Return which element is clearly better than which, and for each element the numbers of better and worse.
 
-    n = len(point)
-    rows, cols = np.nonzero(~np.eye(n, dtype=np.bool_))
-    delta = point[rows] - point[cols]
-
-    if pair_variance is None:
-        se = _pair_stderr(deviations, rows, cols)
-    else:
-        se = np.sqrt(np.clip(pair_variance[rows, cols], 0.0, None))
+    The standard errors and the degrees of freedom are those of the pairwise differences.
+    """
+    delta = point[:, np.newaxis] - point[np.newaxis, :]
+    pairs = ~np.eye(len(point), dtype=np.bool_)
 
     if simultaneous:
-        better = np.zeros((n, n), dtype=np.bool_)
-        rejected = _stepdown(deviations, rows, cols, delta, se, confidence_level)
-        better[rows[rejected], cols[rejected]] = True
+        # Mogstad et al. (2024), Section 3.3: all the ordered pairs form one family for all the ranks at once.
+        better = _holm(delta, stderr, degrees, pairs, confidence_level)
         return better, better.sum(axis=0), better.sum(axis=1)
 
-    votes = np.zeros((n, n), dtype=np.int64)
-    n_better = np.zeros(n, dtype=np.int64)
-    n_worse = np.zeros(n, dtype=np.int64)
+    votes = np.zeros_like(pairs, dtype=np.int64)
+    n_better = np.zeros(len(point), dtype=np.int64)
+    n_worse = np.zeros(len(point), dtype=np.int64)
 
-    for k in range(n):
-        mine = (rows == k) | (cols == k)
-        rejected = _stepdown(deviations, rows[mine], cols[mine], delta[mine], se[mine], confidence_level)
-        winners, losers = rows[mine][rejected], cols[mine][rejected]
-        votes[winners, losers] += 1
-        n_better[k] = np.sum(losers == k)
-        n_worse[k] = np.sum(winners == k)
+    for k in range(len(point)):
+        # Mogstad et al. (2024), Section 3.2: the ordered pairs of one element form the family for its rank.
+        mine = np.zeros_like(pairs)
+        mine[k, :], mine[:, k] = pairs[k, :], pairs[:, k]
+        rejected = _holm(delta, stderr, degrees, mine, confidence_level)
+        votes += rejected
+        n_better[k], n_worse[k] = rejected[:, k].sum(), rejected[k, :].sum()
 
     return votes == 2, n_better, n_worse  # noqa: PLR2004
 
 
-def _differences(
-    deviations: npt.NDArray[np.float64],
-    rows: npt.NDArray[np.intp],
-    cols: npt.NDArray[np.intp],
-) -> Iterator[npt.NDArray[np.float64]]:
-    step = max(1, CHUNK // max(1, len(rows)))
-
-    for start in range(0, len(deviations), step):
-        block = deviations[start : start + step]
-        yield block[:, rows] - block[:, cols]
-
-
-def _pair_stderr(
-    deviations: npt.NDArray[np.float64],
-    rows: npt.NDArray[np.intp],
-    cols: npt.NDArray[np.intp],
-) -> npt.NDArray[np.float64]:
+def _pair_stderr(deviations: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     """
     Return the standard deviation of every pairwise difference over the draws with both elements.
 
     The sums are exactly rounded (Shewchuk, 1997), as in the Rust core, so that both decide alike;
     a difference that never varies has the standard deviation 0 exactly, whatever the rounding of its mean.
     """
-    se = np.full(len(rows), np.nan)
+    n = deviations.shape[1]
+    stderr = np.zeros((n, n))
 
-    for p, (row, col) in enumerate(zip(rows, cols, strict=True)):
-        difference = deviations[:, row] - deviations[:, col]
-        difference = difference[~np.isnan(difference)]
+    for i in range(n):
+        for j in range(i):
+            difference = deviations[:, i] - deviations[:, j]
+            difference = difference[~np.isnan(difference)]
 
-        if len(difference) < 2:  # noqa: PLR2004
-            continue
+            if len(difference) < 2:  # noqa: PLR2004
+                stderr[i, j] = np.nan
+            elif difference.min() < difference.max():
+                mean = math.fsum(difference) / len(difference)
+                stderr[i, j] = math.sqrt(math.fsum((difference - mean) ** 2) / (len(difference) - 1))
 
-        if difference.min() == difference.max():
-            se[p] = 0.0
-            continue
+            stderr[j, i] = stderr[i, j]
 
-        mean = math.fsum(difference) / len(difference)
-        se[p] = math.sqrt(math.fsum((difference - mean) ** 2) / (len(difference) - 1))
-
-    return se
+    return stderr
 
 
-def _stepdown(
-    deviations: npt.NDArray[np.float64],
-    rows: npt.NDArray[np.intp],
-    cols: npt.NDArray[np.intp],
+def _holm(
     delta: npt.NDArray[np.float64],
-    se: npt.NDArray[np.float64],
+    stderr: npt.NDArray[np.float64],
+    degrees: npt.NDArray[np.float64],
+    pairs: npt.NDArray[np.bool_],
     confidence_level: float,
 ) -> npt.NDArray[np.bool_]:
     """
-    Decide which ordered pairs (row better than column) are clearly apart.
+    Decide in which of the ordered pairs (row better than column) the difference is clearly positive.
 
-    A rejected pair leaves the next critical value, but its reverse stays, as it is a hypothesis of its own.
+    A rejected pair leaves the next steps, but its reverse stays, as it is a hypothesis of its own.
+    A difference with a standard error of 0 needs no test, and one without a standard error cannot have it.
     """
-    rejected: npt.NDArray[np.bool_] = (se == 0) & (delta > 0)
-    active = se > 0
+    rejected: npt.NDArray[np.bool_] = pairs & (stderr == 0) & (delta > 0)
+    active = pairs & (stderr > 0)
 
-    # Mogstad et al. (2024): the largest studentised difference gives the critical value, step by step.
     while active.any():
-        critical = _critical_value(deviations, rows[active], cols[active], se[active], confidence_level)
-        new = active & (delta > critical * se)
+        # Holm (1979): with m hypotheses left, each of them is tested at the level alpha / m.
+        level = (1 - confidence_level) / active.sum()
+        new = np.zeros_like(active)
+        new[active] = delta[active] > -stdtrit(degrees[active], level) * stderr[active]
+        # A level above 1/2 would accept a negative difference, but such a difference is no evidence.
+        new &= delta > 0
 
         if not new.any():
             break
@@ -873,26 +891,6 @@ def _stepdown(
         active &= ~new
 
     return rejected
-
-
-def _critical_value(
-    deviations: npt.NDArray[np.float64],
-    rows: npt.NDArray[np.intp],
-    cols: npt.NDArray[np.intp],
-    se: npt.NDArray[np.float64],
-    confidence_level: float,
-) -> float:
-    """Return the quantile of the largest standardised deviation of the ordered differences across the draws."""
-    maxima = []
-
-    for block in _differences(deviations, rows, cols):
-        standardised = block / se
-        maxima.append(np.where(np.isnan(standardised), -np.inf, standardised).max(axis=1))
-
-    largest = np.concatenate(maxima)
-    largest = largest[np.isfinite(largest)]
-
-    return float(np.quantile(largest, confidence_level))
 
 
 def _score_table(scores: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, npt.NDArray[np.intp]]:
@@ -987,14 +985,15 @@ def _warn_if_few(per_model: npt.NDArray[np.intp], models: pd.Index, *, clustered
 
 def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confidence_level: float) -> None:
     present = (~np.isnan(samples)).sum(axis=0)
-    # The critical value is a quantile of the draws, so about ten of them must lie beyond it.
+    # A percentile interval from B perfect draws covers (B - 1) / (B + 1) of its level on average,
+    # so with ten draws beyond the level, it misses at most a fifth more often than it should.
     threshold = max(FEW_DRAWS, math.ceil(round(10 / (1 - confidence_level), 6)))
     few = present < threshold
 
     if few.any():
         warnings.warn(
             f"only {np.min(present[few])} draws for {index[few].tolist()}; with fewer than {threshold}, "
-            "elements can look clearly better by chance",
+            "the intervals can be too narrow",
             UserWarning,
             stacklevel=3,
         )

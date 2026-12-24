@@ -13,7 +13,7 @@ use crate::counting::{average_win_rate, counting};
 use crate::covariance::covariance;
 use crate::elo::elo;
 use crate::error::Error;
-use crate::leaderboard::{Ranks, clearly_better, next_pairs, rank_draws};
+use crate::leaderboard::{Ranks, next_pairs, rank_checked_covariance, rank_draws};
 use crate::linalg::{eigen, pagerank};
 use crate::method::{
     BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, INITIAL, K, LIMIT, Method, Newman,
@@ -492,40 +492,44 @@ fn ranks_py(py: Python<'_>, ranks: Ranks) -> RanksPy {
     )
 }
 
-/// Returns which elements are clearly better than which, and how many are better and worse than each.
-#[pyfunction(name = "clearly_better")]
-#[pyo3(signature = (scores, deviations, pair_variance, confidence_level, simultaneous))]
-fn clearly_better_pyo3<'py>(
+/// Returns the ranks, as which elements are clearly better than which and how many are better and worse
+/// than each, and the lower and upper bounds.
+#[pyfunction(name = "rank_covariance")]
+#[pyo3(signature = (scores, cov, n_clusters, confidence_level, simultaneous))]
+fn rank_covariance_pyo3<'py>(
     py: Python<'py>,
     scores: &Bound<'py, PyAny>,
-    deviations: &Bound<'py, PyAny>,
-    pair_variance: Option<&Bound<'py, PyAny>>,
+    cov: &Bound<'py, PyAny>,
+    n_clusters: Option<&Bound<'py, PyAny>>,
     confidence_level: f64,
     simultaneous: bool,
-) -> PyResult<RanksPy> {
+) -> PyResult<(RanksPy, Py<PyArray1<f64>>, Py<PyArray1<f64>>)> {
     let scores: PyArrayLike1<'py, f64> = scores.extract()?;
-    let deviations: PyArrayLike2<'py, f64> = deviations.extract()?;
-    let pair_variance: Option<PyArrayLike2<'py, f64>> =
-        pair_variance.map(PyAnyMethods::extract).transpose()?;
-    let pair_variance = pair_variance.as_ref().map(|matrix| matrix.as_array());
-
-    let ranks = clearly_better(
+    let cov: PyArrayLike2<'py, f64> = cov.extract()?;
+    let n_clusters: Option<Vec<usize>> = n_clusters.map(PyAnyMethods::extract).transpose()?;
+    let result = rank_checked_covariance(
         &scores.as_array(),
-        &deviations.as_array(),
-        pair_variance.as_ref(),
+        &cov.as_array(),
+        n_clusters.as_deref(),
         confidence_level,
         simultaneous,
     )?;
 
-    Ok(ranks_py(py, ranks))
+    Ok((
+        ranks_py(py, result.ranks),
+        result.low.into_pyarray(py).unbind(),
+        result.high.into_pyarray(py).unbind(),
+    ))
 }
 
-/// Returns the ranks as `clearly_better` does, the lower and upper bounds, and the share of missing draws.
+/// Returns the ranks as `rank_covariance` does, the lower and upper bounds, and the share of missing draws.
 #[pyfunction(name = "rank_draws")]
+#[pyo3(signature = (scores, draws, n_clusters, confidence_level, simultaneous))]
 fn rank_draws_pyo3<'py>(
     py: Python<'py>,
     scores: &Bound<'py, PyAny>,
     draws: &Bound<'py, PyAny>,
+    n_clusters: Option<&Bound<'py, PyAny>>,
     confidence_level: f64,
     simultaneous: bool,
 ) -> PyResult<(
@@ -536,9 +540,11 @@ fn rank_draws_pyo3<'py>(
 )> {
     let scores: PyArrayLike1<'py, f64> = scores.extract()?;
     let draws: PyArrayLike2<'py, f64> = draws.extract()?;
+    let n_clusters: Option<Vec<usize>> = n_clusters.map(PyAnyMethods::extract).transpose()?;
     let result = rank_draws(
         &scores.as_array(),
         &draws.as_array(),
+        n_clusters.as_deref(),
         confidence_level,
         simultaneous,
     )?;
@@ -740,9 +746,9 @@ mod brzo {
     #[pymodule_export]
     use super::{
         alpha_bootstrap_pyo3, alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3,
-        bradley_terry_pyo3, clearly_better_pyo3, compared_pyo3, counting_pyo3, covariance_pyo3,
-        eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3, next_pairs_pyo3,
-        pagerank_pyo3, pairwise_scores_pyo3, rank_draws_pyo3, separation_pyo3,
+        bradley_terry_pyo3, compared_pyo3, counting_pyo3, covariance_pyo3, eigen_pyo3, elo_pyo3,
+        indices_pyo3, matrices_pyo3, newman_pyo3, next_pairs_pyo3, pagerank_pyo3,
+        pairwise_scores_pyo3, rank_covariance_pyo3, rank_draws_pyo3, separation_pyo3,
     };
 
     /// The version of the Rust core.

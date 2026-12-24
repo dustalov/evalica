@@ -343,7 +343,7 @@ def test_covariance_is_centred_covariance(data: Games, name: str, solver: Solver
 
     pd.testing.assert_series_equal(fit.scores, fit.result.scores.transform(np.log))
     assert fit.scores.sum() == pytest.approx(0, abs=1e-9)
-    evalica.rank_intervals(fit, n_simulations=100)
+    evalica.rank_intervals(fit)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -938,6 +938,16 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ),
         ValueError,
         "confidence_level must be between 0 and 1",
+    ),
+    "too few clusters": (
+        partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0], n_clusters=1),
+        ValueError,
+        "n_clusters must be whole numbers of at least 2",
+    ),
+    "ragged clusters": (
+        partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), cov=np.eye(2), n_clusters=[2, 2, 2]),
+        ValueError,
+        r"n_clusters must be one number or have 2 values, not \(3,\)",
     ),
     "pair size": (
         partial(evalica.next_pairs, BOARD, top=1, size=0),

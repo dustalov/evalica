@@ -1,13 +1,11 @@
-use std::f64::consts::TAU;
+use std::collections::HashMap;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Zip};
-use rand::rngs::StdRng;
-use rand::{RngExt, SeedableRng};
 
 use crate::checks::check_confidence_level;
 use crate::error::Error;
 use crate::linalg::symmetric_eigen;
-use crate::utils::{fsum, ndtri, quantile};
+use crate::utils::{fsum, ndtri, quantile, student_quantile};
 
 /// Which element is clearly better than which.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,12 +33,12 @@ pub struct DrawRanks {
 
 /// The rank intervals from a covariance of the scores.
 #[derive(Clone, Debug, PartialEq)]
-pub struct NormalRanks {
+pub struct CovarianceRanks {
     /// Which element is clearly better than which.
     pub ranks: Ranks,
-    /// The lower bounds of the per-element normal intervals.
+    /// The lower bounds of the per-element intervals.
     pub low: Array1<f64>,
-    /// The upper bounds of the per-element normal intervals.
+    /// The upper bounds of the per-element intervals.
     pub high: Array1<f64>,
 }
 
@@ -54,6 +52,30 @@ fn check_scores(scores: &ArrayView1<f64>) -> Result<(), Error> {
     }
 
     Ok(())
+}
+
+/// The number of clusters of every element from one number for all or one per element, infinite when not known.
+fn cluster_counts(n_clusters: Option<&[usize]>, n: usize) -> Result<Array1<f64>, Error> {
+    let Some(counts) = n_clusters else {
+        return Ok(Array1::from_elem(n, f64::INFINITY));
+    };
+
+    if counts.len() != 1 && counts.len() != n {
+        return Err(Error::Value(format!(
+            "n_clusters must be one number or have {n} values, not ({},)",
+            counts.len()
+        )));
+    }
+
+    if counts.iter().any(|&count| count < 2) {
+        return Err(Error::Value(
+            "n_clusters must be whole numbers of at least 2".to_owned(),
+        ));
+    }
+
+    Ok(Array1::from_shape_fn(n, |i| {
+        counts[i % counts.len()] as f64
+    }))
 }
 
 /// Checks bootstrap draws (resamples × elements) against the scores.
@@ -95,15 +117,23 @@ pub fn check_draws(scores: &ArrayView1<f64>, draws: &ArrayView2<f64>) -> Result<
 
 /// Finds the rank intervals from bootstrap draws (resamples × elements), with NaN for a missing draw.
 ///
-/// A pair is compared only on the draws where both elements are present.
+/// A pair is compared only on the draws where both elements are present. `n_clusters` is the number of clusters,
+/// or of comparisons without clusters, that the resamples draw from, as in [`rank_covariance`].
+///
+/// The t-test of a pair has the smallest of the numbers of draws and clusters minus 1 degrees of freedom,
+/// after `degf` of the R package survey: the rank of the matrix of resampling weights minus 1.
+///
+/// Lumley, T.: Analysis of Complex Survey Samples. Journal of Statistical Software 9(8), 1--19 (2004).
+/// <https://doi.org/10.18637/jss.v009.i08>
 ///
 /// # Errors
 ///
 /// Returns an error if the scores are empty or not finite, the confidence level is outside (0, 1),
-/// or the draws fail [`check_draws`].
+/// the draws fail [`check_draws`], or `n_clusters` has a number below 2 or the wrong length.
 pub fn rank_draws(
     scores: &ArrayView1<f64>,
     draws: &ArrayView2<f64>,
+    n_clusters: Option<&[usize]>,
     confidence_level: f64,
     simultaneous: bool,
 ) -> Result<DrawRanks, Error> {
@@ -111,14 +141,13 @@ pub fn rank_draws(
     check_confidence_level(confidence_level)?;
     check_draws(scores, draws)?;
 
+    let counts = cluster_counts(n_clusters, scores.len())?;
     let deviations = draws - scores;
-    let ranks = clearly_better(
-        scores,
-        &deviations.view(),
-        None,
-        confidence_level,
-        simultaneous,
-    )?;
+    let (stderr, common) = pair_stderr(&deviations.t().as_standard_layout().view());
+    let degrees = Array2::from_shape_fn(common.dim(), |(i, j)| {
+        counts[i].min(counts[j]).min(common[[i, j]]) - 1.0
+    });
+    let ranks = clearly_better(scores, &stderr, &degrees, confidence_level, simultaneous);
     let tail = (1.0 - confidence_level) / 2.0;
     let mut low = Array1::zeros(scores.len());
     let mut high = Array1::zeros(scores.len());
@@ -188,154 +217,117 @@ pub fn check_covariance(scores: &ArrayView1<f64>, cov: &ArrayView2<f64>) -> Resu
     Ok(())
 }
 
-/// Finds the rank intervals from a covariance of the scores, simulating normal deviations,
-/// as `evalica.rank_intervals(scores, cov=...)` in Python, which draws from another generator.
+/// Finds the rank intervals from a covariance of the scores, as `evalica.rank_intervals(scores, cov=...)` in Python.
 ///
-/// The deviations are drawn in the order of the scores, best first, so that the order of the input
-/// does not change them; the square root of the covariance comes from its eigendecomposition, as
-/// `numpy.random.Generator.multivariate_normal(method="eigh")` takes it, and the normal draws
-/// from the Box--Muller transform.
+/// `n_clusters` is the number of independent clusters behind the covariance, one for all the elements or one
+/// per element, such as `n_clusters` of [`crate::covariance::Covariance`]; every item or comparison without
+/// a cluster is its own. The t-test of a pair has the smaller of its two numbers minus 1 degrees of freedom,
+/// and without the numbers, it is normal.
 ///
-/// Box, G.E.P., Muller, M.E.: A Note on the Generation of Random Normal Deviates.
-/// The Annals of Mathematical Statistics 29(2), 610--611 (1958). <https://doi.org/10.1214/aoms/1177706645>
+/// Every ordered pair of elements gets a one-sided t-test of whether the first is better than the second, and
+/// the correction of Holm (1979) keeps the probability of any false claim below `1 - confidence_level`, whatever
+/// the dependence between the tests. Mogstad et al. (2024) turn such claims into rank intervals, and Bazylik
+/// et al. (2024, Theorem 2.1 and Algorithm 2.1) prove that any tests with that property give valid ones.
+/// With `simultaneous`, the ranks hold for all the elements at once; otherwise the pairs of each element are
+/// corrected alone, and a pair counts as better only when the tests of both elements agree.
+///
+/// Holm, S.: A Simple Sequentially Rejective Multiple Test Procedure.
+/// Scandinavian Journal of Statistics 6(2), 65--70 (1979). <https://www.jstor.org/stable/4615733>
+///
+/// Mogstad, M., Romano, J.P., Shaikh, A.M., Wilhelm, D.: Inference for Ranks with Applications
+/// to Mobility across Neighbourhoods and Academic Achievement across Countries.
+/// The Review of Economic Studies 91(1), 476--518 (2024). <https://doi.org/10.1093/restud/rdad006>
+///
+/// Bazylik, S., Mogstad, M., Romano, J.P., Shaikh, A.M., Wilhelm, D.: Finite- and Large-Sample Inference
+/// for Ranks using Multinomial Data with an Application to Ranking Political Parties (2024).
+/// <https://arxiv.org/abs/2402.00192>
+///
+/// Cameron, A.C., Miller, D.L.: A Practitioner's Guide to Cluster-Robust Inference.
+/// Journal of Human Resources 50(2), 317--372 (2015). <https://doi.org/10.3368/jhr.50.2.317>
 ///
 /// # Errors
 ///
 /// Returns an error if the scores are empty or not finite, the confidence level is outside (0, 1),
-/// the covariance fails [`check_covariance`], or `n_simulations` is zero.
-#[allow(clippy::suboptimal_flops, clippy::manual_midpoint)]
+/// the covariance fails [`check_covariance`], or `n_clusters` has a number below 2 or the wrong length.
 pub fn rank_covariance(
     scores: &ArrayView1<f64>,
     cov: &ArrayView2<f64>,
+    n_clusters: Option<&[usize]>,
     confidence_level: f64,
     simultaneous: bool,
-    n_simulations: usize,
-    seed: Option<u64>,
-) -> Result<NormalRanks, Error> {
+) -> Result<CovarianceRanks, Error> {
     check_scores(scores)?;
     check_confidence_level(confidence_level)?;
     check_covariance(scores, cov)?;
+    rank_checked_covariance(scores, cov, n_clusters, confidence_level, simultaneous)
+}
 
-    if n_simulations == 0 {
-        return Err(Error::Value(
-            "n_simulations must be a positive integer".to_owned(),
-        ));
-    }
-
+/// Finds the rank intervals as [`rank_covariance`], but leaves the scores, the covariance and the level unchecked:
+/// Python has already checked them, and the check of the covariance costs more than all the rest.
+#[allow(clippy::suboptimal_flops)]
+pub(crate) fn rank_checked_covariance(
+    scores: &ArrayView1<f64>,
+    cov: &ArrayView2<f64>,
+    n_clusters: Option<&[usize]>,
+    confidence_level: f64,
+    simultaneous: bool,
+) -> Result<CovarianceRanks, Error> {
     let n = scores.len();
-    let mut by_score: Vec<usize> = (0..n).collect();
-    by_score.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
-
-    let sorted = Array2::from_shape_fn((n, n), |(i, j)| cov[[by_score[i], by_score[j]]]);
-    let (values, vectors) = symmetric_eigen(&sorted.view())?;
-    let roots = values.mapv(|value| value.abs().sqrt());
-    let factor = &vectors * &roots;
-
-    let mut rng: StdRng =
-        seed.map_or_else(|| StdRng::from_rng(&mut rand::rng()), StdRng::seed_from_u64);
-    let mut normal = Array1::zeros(n);
-    let mut deviations = Array2::zeros((n_simulations, n));
-
-    for mut draw in deviations.rows_mut() {
-        for value in &mut normal {
-            let radius = (-2.0 * (1.0 - rng.random::<f64>()).ln()).sqrt();
-            *value = radius * (TAU * rng.random::<f64>()).cos();
-        }
-
-        let sample = factor.dot(&normal);
-
-        for (position, &element) in by_score.iter().enumerate() {
-            draw[element] = sample[position];
-        }
-    }
-
+    let counts = cluster_counts(n_clusters, n)?;
     let variance = cov.diag();
-    let pair_variance = Array2::from_shape_fn((n, n), |(i, j)| {
-        variance[i] + variance[j] - 2.0 * cov[[i, j]]
+    let stderr = Array2::from_shape_fn((n, n), |(i, j)| {
+        (variance[i] + variance[j] - 2.0 * cov[[i, j]])
+            .max(0.0)
+            .sqrt()
     });
-    let ranks = clearly_better(
-        scores,
-        &deviations.view(),
-        Some(&pair_variance.view()),
-        confidence_level,
-        simultaneous,
-    )?;
-    let margin = variance.mapv(|value| ndtri((1.0 + confidence_level) / 2.0) * value.sqrt());
+    let degrees = Array2::from_shape_fn((n, n), |(i, j)| counts[i].min(counts[j]) - 1.0);
+    let ranks = clearly_better(scores, &stderr, &degrees, confidence_level, simultaneous);
+    // Cameron and Miller (2015), Section VI: Student's t with C - 1 degrees of freedom.
+    let margin = Zip::from(&counts).and(&variance).map_collect(|&count, &v| {
+        critical_value(count - 1.0, (1.0 - confidence_level) / 2.0) * v.max(0.0).sqrt()
+    });
 
-    Ok(NormalRanks {
+    Ok(CovarianceRanks {
         ranks,
         low: scores - &margin,
         high: scores + &margin,
     })
 }
 
-/// Decides which element is clearly better than which.
-///
-/// Element `i` is clearly better than `j` when `scores[i] - scores[j]` stays positive in simultaneous
-/// confidence intervals for all the differences, refined step by step. The deviations of the scores
-/// (draws × elements, NaN for missing) give the joint distribution of the differences; `pair_variance`,
-/// when given, gives their variances, and otherwise they come from the deviations.
-/// With `simultaneous`, the ranks hold for all the elements at once; otherwise each element is tested
-/// alone, and a pair counts as better only when the tests of both elements agree.
-///
-/// Mogstad, M., Romano, J.P., Shaikh, A.M., Wilhelm, D.: Inference for Ranks with Applications
-/// to Mobility across Neighbourhoods and Academic Achievement across Countries.
-/// The Review of Economic Studies 91(1), 476--518 (2024). <https://doi.org/10.1093/restud/rdad006>
-///
-/// # Errors
-///
-/// Returns an error if the scores are empty or not finite, the shapes do not match,
-/// or the confidence level is outside (0, 1).
-pub fn clearly_better(
+/// Decides which element is clearly better than which from the standard errors and the degrees of freedom
+/// of the pairwise differences.
+fn clearly_better(
     scores: &ArrayView1<f64>,
-    deviations: &ArrayView2<f64>,
-    pair_variance: Option<&ArrayView2<f64>>,
+    stderr: &Array2<f64>,
+    degrees: &Array2<f64>,
     confidence_level: f64,
     simultaneous: bool,
-) -> Result<Ranks, Error> {
-    check_scores(scores)?;
-    check_confidence_level(confidence_level)?;
-
+) -> Ranks {
     let n = scores.len();
-
-    if deviations.ncols() != n || pair_variance.is_some_and(|matrix| matrix.dim() != (n, n)) {
-        return Err(Error::LengthMismatch);
-    }
-
-    let columns = deviations.t();
-    let columns = columns.as_standard_layout();
-    let columns = columns.view();
-    let pairs: Vec<(usize, usize)> = (0..n)
-        .flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)))
-        .collect();
-    let delta: Vec<f64> = pairs.iter().map(|&(i, j)| scores[i] - scores[j]).collect();
-    let se = pair_variance.map_or_else(
-        || pair_stderr(&columns, &pairs),
-        |matrix| {
-            pairs
-                .iter()
-                .map(|&(i, j)| matrix[(i, j)].max(0.0).sqrt())
-                .collect()
-        },
-    );
-
     let mut better = Array2::from_elem((n, n), false);
+    let tests = Tests {
+        scores,
+        stderr,
+        degrees,
+        confidence_level,
+    };
 
     if simultaneous {
-        let all: Vec<usize> = (0..pairs.len()).collect();
+        // Mogstad et al. (2024), Section 3.3: all the ordered pairs form one family for all the ranks at once.
+        let pairs = (0..n).flat_map(|i| (0..n).filter(move |&j| j != i).map(move |j| (i, j)));
 
-        for p in stepdown(&columns, &pairs, &all, &delta, &se, confidence_level) {
-            better[pairs[p]] = true;
+        for pair in tests.holm(pairs) {
+            better[pair] = true;
         }
 
         let n_better = better.map_axis(Axis(0), |column| column.iter().filter(|&&b| b).count());
         let n_worse = better.map_axis(Axis(1), |row| row.iter().filter(|&&b| b).count());
 
-        return Ok(Ranks {
+        return Ranks {
             better,
             n_better,
             n_worse,
-        });
+        };
     }
 
     let mut votes = Array2::<u8>::zeros((n, n));
@@ -343,12 +335,12 @@ pub fn clearly_better(
     let mut n_worse = Array1::zeros(n);
 
     for k in 0..n {
-        let mine: Vec<usize> = (0..pairs.len())
-            .filter(|&p| pairs[p].0 == k || pairs[p].1 == k)
-            .collect();
+        // Mogstad et al. (2024), Section 3.2: the ordered pairs of one element form the family for its rank.
+        let pairs = (0..n)
+            .filter(|&other| other != k)
+            .flat_map(|other| [(k, other), (other, k)]);
 
-        for p in stepdown(&columns, &pairs, &mine, &delta, &se, confidence_level) {
-            let (winner, loser) = pairs[p];
+        for (winner, loser) in tests.holm(pairs) {
             votes[[winner, loser]] += 1;
             n_better[k] += usize::from(loser == k);
             n_worse[k] += usize::from(winner == k);
@@ -357,36 +349,99 @@ pub fn clearly_better(
 
     better.zip_mut_with(&votes, |b, &v| *b = v == 2);
 
-    Ok(Ranks {
+    Ranks {
         better,
         n_better,
         n_worse,
-    })
+    }
 }
 
-/// The standard deviation of every pairwise difference, which is the same in both directions.
+/// The value that Student's t with the given degrees of freedom exceeds with the probability `level`,
+/// as `-scipy.special.stdtrit(degrees, level)`; infinite degrees of freedom mean the normal distribution.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn critical_value(degrees: f64, level: f64) -> f64 {
+    if degrees.is_infinite() {
+        -ndtri(level)
+    } else {
+        student_quantile(degrees as usize, 2.0f64.mul_add(-level, 1.0))
+    }
+}
+
+/// The one-sided t-tests of the ordered pairs of elements.
+struct Tests<'a> {
+    scores: &'a ArrayView1<'a, f64>,
+    stderr: &'a Array2<f64>,
+    degrees: &'a Array2<f64>,
+    confidence_level: f64,
+}
+
+impl Tests<'_> {
+    /// Finds the pairs (row better than column) of the family whose difference is clearly positive.
+    ///
+    /// A rejected pair leaves the next steps, but its reverse stays, as it is a hypothesis of its own.
+    /// A difference with a standard error of 0 needs no test, and one without a standard error cannot have it.
+    fn holm(&self, pairs: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
+        let delta = |(i, j): (usize, usize)| self.scores[i] - self.scores[j];
+        let (certain, tested): (Vec<_>, Vec<_>) = pairs
+            .filter(|&pair| self.stderr[pair] >= 0.0)
+            .partition(|&pair| self.stderr[pair] == 0.0);
+        let mut active: Vec<(usize, usize)> = tested;
+        let mut rejected: Vec<(usize, usize)> = certain;
+        rejected.retain(|&pair| delta(pair) > 0.0);
+
+        while !active.is_empty() {
+            // Holm (1979): with m hypotheses left, each of them is tested at the level alpha / m.
+            let level = (1.0 - self.confidence_level) / active.len() as f64;
+            let mut critical = HashMap::new();
+            // A level above 1/2 would accept a negative difference, but such a difference is no evidence.
+            let (new, rest): (Vec<_>, Vec<_>) = active.iter().partition(|&&pair| {
+                let degrees = self.degrees[pair];
+                let critical = *critical
+                    .entry(degrees.to_bits())
+                    .or_insert_with(|| critical_value(degrees, level));
+                delta(pair) > critical * self.stderr[pair] && delta(pair) > 0.0
+            });
+
+            if new.is_empty() {
+                break;
+            }
+
+            rejected.extend(new);
+            active = rest;
+        }
+
+        rejected
+    }
+}
+
+/// The standard deviation of every pairwise difference, which is the same in both directions,
+/// and the number of draws with both elements.
 ///
 /// The rows of `columns` are the deviations of one element across the draws.
-fn pair_stderr(columns: &ArrayView2<f64>, pairs: &[(usize, usize)]) -> Vec<f64> {
+fn pair_stderr(columns: &ArrayView2<f64>) -> (Array2<f64>, Array2<f64>) {
     let n = columns.nrows();
     let mut stderr = Array2::zeros((n, n));
+    let mut common = Array2::zeros((n, n));
 
     for i in 0..n {
         for j in 0..i {
-            stderr[[i, j]] = difference_stderr(&columns.row(i), &columns.row(j));
-            stderr[[j, i]] = stderr[[i, j]];
+            let (deviation, count) = difference_stderr(&columns.row(i), &columns.row(j));
+            stderr[[i, j]] = deviation;
+            stderr[[j, i]] = deviation;
+            common[[i, j]] = count;
+            common[[j, i]] = count;
         }
     }
 
-    pairs.iter().map(|&pair| stderr[pair]).collect()
+    (stderr, common)
 }
 
-/// The standard deviation of the difference of two elements over the draws where both are present.
+/// The standard deviation of the difference of two elements over the draws where both are present, and their number.
 ///
 /// The sums are exactly rounded, as in the Python reference, so that both decide alike;
 /// a difference that never varies has the standard deviation 0 exactly, whatever the rounding of its mean.
 #[allow(clippy::float_cmp)]
-fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>) -> f64 {
+fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>) -> (f64, f64) {
     let difference: Vec<f64> = x
         .iter()
         .zip(y)
@@ -394,92 +449,22 @@ fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>) -> f64 {
         .filter(|difference| !difference.is_nan())
         .collect();
 
+    let count = difference.len() as f64;
+
     if difference.len() < 2 {
-        return f64::NAN;
+        return (f64::NAN, count);
     }
 
     let lowest = difference.iter().copied().fold(f64::INFINITY, f64::min);
     let highest = difference.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
     if lowest == highest {
-        return 0.0;
+        return (0.0, count);
     }
 
-    let count = difference.len() as f64;
     let mean = fsum(difference.iter().copied()) / count;
-    (fsum(difference.iter().map(|value| (value - mean).powi(2))) / (count - 1.0)).sqrt()
-}
-
-/// The ordered pairs among `candidates` (row better than column) that are clearly apart.
-///
-/// A rejected pair leaves the next critical value, but its reverse stays, as it is a hypothesis of its own.
-fn stepdown(
-    columns: &ArrayView2<f64>,
-    pairs: &[(usize, usize)],
-    candidates: &[usize],
-    delta: &[f64],
-    se: &[f64],
-    confidence_level: f64,
-) -> Vec<usize> {
-    let mut rejected: Vec<usize> = candidates
-        .iter()
-        .copied()
-        .filter(|&p| se[p] == 0.0 && delta[p] > 0.0)
-        .collect();
-    let mut active: Vec<usize> = candidates
-        .iter()
-        .copied()
-        .filter(|&p| se[p] > 0.0)
-        .collect();
-
-    while !active.is_empty() {
-        let critical = critical_value(columns, pairs, &active, se, confidence_level);
-        let (new, rest): (Vec<usize>, Vec<usize>) =
-            active.iter().partition(|&&p| delta[p] > critical * se[p]);
-
-        if new.is_empty() {
-            break;
-        }
-
-        rejected.extend(new);
-        active = rest;
-    }
-
-    rejected.sort_unstable();
-    rejected
-}
-
-/// The quantile of the largest standardised deviation of the active differences across the draws.
-fn critical_value(
-    columns: &ArrayView2<f64>,
-    pairs: &[(usize, usize)],
-    active: &[usize],
-    se: &[f64],
-    confidence_level: f64,
-) -> f64 {
-    let mut largest = Array1::from_elem(columns.ncols(), f64::NEG_INFINITY);
-
-    for &p in active {
-        let (x, y) = pairs[p];
-        let stderr = se[p];
-
-        Zip::from(&mut largest)
-            .and(columns.row(x))
-            .and(columns.row(y))
-            .for_each(|largest, a, b| *largest = largest.max((a - b) / stderr));
-    }
-
-    let mut largest: Vec<f64> = largest
-        .into_iter()
-        .filter(|maximum| maximum.is_finite())
-        .collect();
-
-    if largest.is_empty() {
-        return f64::NAN;
-    }
-
-    largest.sort_unstable_by(f64::total_cmp);
-    quantile(&largest, confidence_level)
+    let squares = fsum(difference.iter().map(|value| (value - mean).powi(2)));
+    ((squares / (count - 1.0)).sqrt(), count)
 }
 
 /// Chooses the pairs to compare next, as `evalica.next_pairs` in Python.
@@ -490,6 +475,13 @@ fn critical_value(
 /// and `top + 1`. Each row of `uniforms` gives a pair of two different undecided elements, the
 /// first picking `x` and the second `y`; a single undecided element meets a random other element,
 /// and the first uniform decides which of them is `x`. Without undecided elements, there are no pairs.
+///
+/// The rank intervals hold for one look at the comparisons, and every round of this rule is another look
+/// (Armitage et al., 1969). To keep the error over at most K rounds, by the inequality of Bonferroni,
+/// rank at the confidence level `1 - 0.05 / K`.
+///
+/// Armitage, P., `McPherson`, C.K., Rowe, B.C.: Repeated Significance Tests on Accumulating Data.
+/// Journal of the Royal Statistical Society. Series A 132(2), 235--244 (1969). <https://doi.org/10.2307/2343787>
 ///
 /// Busa-Fekete, R., Szörényi, B., Cheng, W., Weng, P., Hüllermeier, E.: Top-k Selection based on
 /// Adaptive Sampling of Noisy Preferences. Proceedings of ICML, 1094--1102 (2013).
@@ -605,41 +597,17 @@ mod tests {
         ];
 
         for simultaneous in [true, false] {
-            let result = rank_covariance(
-                &scores.view(),
-                &cov.view(),
-                0.95,
-                simultaneous,
-                10_000,
-                Some(0),
-            )
-            .unwrap();
+            let result =
+                rank_covariance(&scores.view(), &cov.view(), None, 0.95, simultaneous).unwrap();
             assert_eq!(result.ranks.n_better, array![0, 0, 2, 3, 3]);
             assert_eq!(result.ranks.n_worse, array![3, 3, 2, 0, 0]);
             assert!((result.low[0] - 2.608_007_203_091_989).abs() < 1e-12);
             assert!((result.high[4] - 0.191_992_796_908_010_8).abs() < 1e-12);
         }
 
-        let reversed = scores.slice(ndarray::s![..;-1]).to_owned();
-        let flipped = cov.slice(ndarray::s![..;-1, ..;-1]).to_owned();
-        let a = rank_covariance(&scores.view(), &cov.view(), 0.95, true, 100, Some(7)).unwrap();
-        let b =
-            rank_covariance(&reversed.view(), &flipped.view(), 0.95, true, 100, Some(7)).unwrap();
-        assert_eq!(
-            a.ranks.n_better.to_vec(),
-            b.ranks.n_better.iter().rev().copied().collect::<Vec<_>>()
-        );
-
         let check = |cov: Array2<f64>, message: &str| {
-            let error = rank_covariance(
-                &array![1.0, 0.0].view(),
-                &cov.view(),
-                0.95,
-                true,
-                10,
-                Some(0),
-            )
-            .unwrap_err();
+            let scores = array![1.0, 0.0];
+            let error = rank_covariance(&scores.view(), &cov.view(), None, 0.95, true).unwrap_err();
             assert_eq!(error, Error::Value(message.to_owned()));
         };
         check(Array2::zeros((2, 3)), "cov must be 2 x 2, not (2, 3)");
@@ -649,73 +617,98 @@ mod tests {
             array![[1.0, 2.0], [2.0, 1.0]],
             "cov must be positive semi-definite",
         );
+    }
+
+    #[test]
+    fn test_holm() {
+        let ranks = |scores: Array1<f64>, n_clusters| {
+            let cov = Array2::eye(scores.len()) * 0.5;
+            rank_covariance(&scores.view(), &cov.view(), n_clusters, 0.95, true)
+                .unwrap()
+                .ranks
+        };
+
+        // With 2 hypotheses, the level is 0.025: the normal needs a difference of 1.960, t(3) one of 3.182.
+        let better =
+            |difference: f64, n_clusters| ranks(array![difference, 0.0], n_clusters).better[[0, 1]];
+        assert!(better(1.961, None) && !better(1.959, None));
+        assert!(better(3.183, Some(&[4][..])) && !better(3.181, Some(&[4])));
+        assert!(better(3.183, Some(&[4, 100])) && !better(3.181, Some(&[4, 100])));
+
+        // With 6, the first step needs 2.394 (0.05 / 6), and the second, with 4 left after two rejections, 2.241.
         assert_eq!(
-            rank_covariance(
-                &array![1.0, 0.0].view(),
-                &Array2::eye(2).view(),
-                0.95,
-                true,
-                0,
-                None
-            )
-            .unwrap_err(),
-            Error::Value("n_simulations must be a positive integer".to_owned())
+            ranks(array![4.75, 2.25, 0.0], None).n_better,
+            array![0, 1, 2]
+        );
+        assert_eq!(
+            ranks(array![2.25, 2.25, 0.0], None).n_better,
+            array![0, 0, 0]
         );
     }
 
     #[test]
-    fn test_far_apart_scores_are_ordered() {
-        let scores = array![3.0, 0.0, -3.0];
-        let deviations = array![
-            [0.1, -0.1, 0.0],
-            [-0.1, 0.1, 0.1],
-            [0.0, 0.0, -0.1],
-            [0.05, -0.05, 0.05]
-        ];
-
-        for simultaneous in [true, false] {
-            let ranks =
-                clearly_better(&scores.view(), &deviations.view(), None, 0.95, simultaneous)
-                    .unwrap();
-
-            assert_eq!(ranks.n_better, array![0, 1, 2]);
-            assert_eq!(ranks.n_worse, array![2, 1, 0]);
-            assert!(ranks.better[[0, 2]] && !ranks.better[[2, 0]]);
-        }
-    }
-
-    #[test]
-    fn test_overlapping_scores_are_tied() {
-        let scores = array![0.1, 0.0];
-        let deviations = array![[1.0, -1.0], [-1.0, 1.0], [0.5, 0.0], [0.0, 0.5]];
-        let ranks = clearly_better(&scores.view(), &deviations.view(), None, 0.95, true).unwrap();
-
-        assert_eq!(ranks.n_better, array![0, 0]);
-        assert_eq!(ranks.n_worse, array![0, 0]);
-    }
-
-    #[test]
-    fn test_pair_variance() {
-        let scores = array![1.0, 0.0];
-        let deviations = array![[0.01, 0.0], [-0.01, 0.0], [0.0, 0.01]];
-        let variance = array![[1e-4, 0.0], [0.0, 1e-4]];
-        let ranks = clearly_better(
-            &scores.view(),
-            &deviations.view(),
-            Some(&variance.view()),
-            0.95,
+    fn test_low_confidence_keeps_the_order() {
+        let ranks = rank_covariance(
+            &array![1.0, 0.0].view(),
+            &Array2::eye(2).view(),
+            Some(&[3]),
+            0.01,
             true,
         )
-        .unwrap();
+        .unwrap()
+        .ranks;
 
-        assert!(ranks.better[[0, 1]]);
+        assert!(ranks.better[[0, 1]] && !ranks.better[[1, 0]]);
+    }
+
+    #[test]
+    fn test_n_clusters_checks() {
+        let error = |n_clusters: &[usize]| {
+            rank_covariance(
+                &array![1.0, 0.0, 0.5].view(),
+                &Array2::eye(3).view(),
+                Some(n_clusters),
+                0.95,
+                true,
+            )
+            .unwrap_err()
+        };
+
+        assert_eq!(
+            error(&[2, 1, 2]),
+            Error::Value("n_clusters must be whole numbers of at least 2".to_owned())
+        );
+        assert_eq!(
+            error(&[2, 2]),
+            Error::Value("n_clusters must be one number or have 3 values, not (2,)".to_owned())
+        );
+    }
+
+    #[test]
+    fn test_missing_draws_lower_the_degrees_of_freedom() {
+        let scores = array![1.0, 0.0];
+        let draws = Array2::from_shape_fn((100, 2), |(draw, element)| match (element, draw % 2) {
+            (1, _) if draw >= 3 => f64::NAN,
+            (0, 0) => 1.25,
+            (0, _) => 1.0,
+            (_, remainder) => [0.0, 0.25][remainder],
+        });
+        let better = |draws: &Array2<f64>| {
+            rank_draws(&scores.view(), &draws.view(), None, 0.95, true)
+                .unwrap()
+                .ranks
+                .better[[0, 1]]
+        };
+
+        // The difference is 1 with a standard error of about 0.29: enough for the normal, too little for t(2).
+        assert!(!better(&draws));
     }
 
     #[test]
     fn test_draws() {
         let scores = array![1.0, 0.0];
         let draws = array![[1.1, f64::NAN], [0.9, 0.1], [1.0, -0.1], [1.05, 0.0]];
-        let result = rank_draws(&scores.view(), &draws.view(), 0.95, true).unwrap();
+        let result = rank_draws(&scores.view(), &draws.view(), None, 0.95, true).unwrap();
 
         assert_eq!(result.missing, array![0.0, 0.25]);
         assert!(result.low[0] < 1.0 && 1.0 < result.high[0]);
@@ -728,13 +721,21 @@ mod tests {
         let value = |message: &str| Error::Value(message.to_owned());
 
         assert_eq!(
-            rank_draws(&scores.view(), &array![[1.0, 0.0, 0.0]].view(), 0.95, true).unwrap_err(),
+            rank_draws(
+                &scores.view(),
+                &array![[1.0, 0.0, 0.0]].view(),
+                None,
+                0.95,
+                true
+            )
+            .unwrap_err(),
             value("draws must be resamples x 2 elements, not (1, 3)")
         );
         assert_eq!(
             rank_draws(
                 &scores.view(),
                 &array![[1.0, f64::INFINITY], [1.0, 0.0]].view(),
+                None,
                 0.95,
                 true
             )
@@ -745,6 +746,7 @@ mod tests {
             rank_draws(
                 &scores.view(),
                 &array![[1.0, f64::NAN], [1.0, 0.0]].view(),
+                None,
                 0.95,
                 true
             )
@@ -755,6 +757,7 @@ mod tests {
             rank_draws(
                 &array![f64::NAN].view(),
                 &array![[1.0], [1.0]].view(),
+                None,
                 0.95,
                 true
             )
@@ -765,6 +768,7 @@ mod tests {
             rank_draws(
                 &scores.view(),
                 &array![[1.0, 0.0], [1.0, 0.0]].view(),
+                None,
                 1.0,
                 true
             )
