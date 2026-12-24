@@ -135,7 +135,7 @@ def test_covariance_coverage_in_clusters() -> None:
 
 @pytest.mark.parametrize("name", ["counting", "average_win_rate", "eigen", "pagerank"])
 def test_covariance_coverage_of_other_methods(name: str) -> None:
-    strengths = np.linspace(-0.5, 0.5, 5)
+    strengths = np.array([-0.5, -0.25, 0.0, 0.25, 0.5])
     shares = expit(np.subtract.outer(strengths, strengths))
     pairs = [(x, y) for x in range(5) for y in range(5) if x != y]
     method = getattr(evalica, name)

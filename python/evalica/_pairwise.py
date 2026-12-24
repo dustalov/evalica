@@ -552,7 +552,7 @@ def linearized(
     matrix = np.zeros((n, n))
     np.add.at(matrix, (winners, losers), points)
 
-    effects = np.zeros((n_clusters, n))
+    effects: npt.NDArray[np.float64] = np.zeros((n_clusters, n))
 
     if method == "counting":
         np.add.at(effects, (group, winners), points)
