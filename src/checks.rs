@@ -1,8 +1,11 @@
-use ndarray::ArrayView1;
+use ndarray::{ArrayView1, ArrayView2};
 use num_traits::Float;
 
+use crate::alpha::n_disagreeing;
+use crate::counting::one_sided_pairs;
 use crate::error::Error;
-use crate::method::Comparisons;
+use crate::method::{Comparisons, TIE_WEIGHT};
+use crate::utils::{Compared, compared};
 use crate::warning::Warning;
 
 /// With fewer effective clusters, the intervals can be too narrow (Cameron and Miller, 2015, Section VI).
@@ -45,6 +48,67 @@ pub fn self_comparisons(comparisons: &Comparisons) -> Option<Warning> {
         count,
         total: counted().count(),
     })
+}
+
+/// Warns when one element won every comparison of a pair, so that no resample of the bootstrap changes its win rate.
+///
+/// # Errors
+///
+/// Returns an error if the inputs have mismatching lengths, an element is out of range, or a weight is invalid.
+pub fn one_sided(comparisons: &Comparisons) -> Result<Option<Warning>, Error> {
+    let Compared {
+        wins,
+        ties,
+        present,
+    } = compared(
+        &comparisons.xs,
+        &comparisons.ys,
+        &comparisons.winners,
+        &comparisons.weights().view(),
+        comparisons.total,
+        comparisons.win_weight,
+        comparisons.tie_weight.unwrap_or(TIE_WEIGHT),
+    )?;
+    let elements: Vec<usize> = (0..comparisons.total).filter(|&i| present[i]).collect();
+    let pairs: Vec<(usize, usize)> = one_sided_pairs(&(&wins + &ties).view())
+        .into_iter()
+        .map(|(better, worse)| (elements[better], elements[worse]))
+        .collect();
+
+    Ok((!pairs.is_empty()).then_some(Warning::OneSidedPairs { pairs }))
+}
+
+/// Warns when there are fewer than [`FEW_CLUSTERS`] units with two or more ratings, or clusters of them.
+#[must_use]
+pub fn few_units(n_units: usize, clustered: bool) -> Option<Warning> {
+    (n_units < FEW_CLUSTERS).then(|| Warning::SmallSample {
+        count: n_units,
+        threshold: FEW_CLUSTERS,
+        unit: if clustered {
+            "clusters"
+        } else {
+            "units with two or more ratings"
+        },
+        elements: Vec::new(),
+    })
+}
+
+/// Warns when the raters disagree, but in fewer than [`FEW_DISAGREEMENTS`] units, or clusters of them.
+#[must_use]
+pub fn few_disagreements(
+    matrix_indices: &ArrayView2<i64>,
+    groups: &[usize],
+    clustered: bool,
+) -> Option<Warning> {
+    let count = n_disagreeing(matrix_indices, groups);
+
+    (1..FEW_DISAGREEMENTS)
+        .contains(&count)
+        .then_some(Warning::FewDisagreements {
+            count,
+            threshold: FEW_DISAGREEMENTS,
+            unit: if clustered { "clusters" } else { "units" },
+        })
 }
 
 /// Checks that all the inputs have the same length.

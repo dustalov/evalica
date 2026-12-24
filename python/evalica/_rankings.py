@@ -59,6 +59,20 @@ def _best_first(scores: npt.NDArray[np.float64], index: pd.Index, name: str) -> 
     return pd.Series(scores, index=index, name=name).sort_values(ascending=False, kind="stable")
 
 
+def _comparisons(
+    xs: Collection[T],
+    ys: Collection[T],
+    winners: Collection[Winner],
+    weights: Collection[float] | None,
+    index: pd.Index | Collection[Hashable] | None,
+) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp], npt.NDArray[np.uint8], npt.NDArray[np.float64], pd.Index]:
+    """Prepare the comparisons for a method, which warns about those of an element with itself and leaves them out."""
+    prepared = _prepare(xs, ys, winners, weights, index)
+    xs_indexed, ys_indexed, _, weights_array, _ = prepared
+    warn(self_comparisons(xs_indexed, ys_indexed, weights_array))
+    return prepared
+
+
 def _compared(
     xs_indexed: npt.NDArray[np.uintp],
     ys_indexed: npt.NDArray[np.uintp],
@@ -73,11 +87,10 @@ def _compared(
     """
     Build the weighted win and tie matrices of the elements compared with at least one other element.
 
-    Comparisons of an element with itself are left out with a warning. If a hint is given, the scores exist only
-    when the graph of wins and ties is strongly connected, so a separated graph raises SeparationError with the hint.
+    Comparisons of an element with itself are left out. If a hint is given, the scores exist only when the graph
+    of wins and ties is strongly connected, so a separated graph raises SeparationError with the hint.
     """
     _check_solver(solver)
-    warn(self_comparisons(xs_indexed, ys_indexed, weights))
 
     if solver == "pyo3":
         win_matrix, tie_matrix, present = _brzo.compared(
@@ -128,6 +141,100 @@ def _check_links(
         listing = ", ".join(str(elements[group].tolist()) for group in groups)
         msg = f"the scores cannot be found because these groups were hardly compared with each other: {listing}; {WEAK}"
         raise ScoresUndefinedError(msg)
+
+
+def bradley_terry_counts(
+    xs_indexed: npt.NDArray[np.uintp],
+    ys_indexed: npt.NDArray[np.uintp],
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
+    index: pd.Index,
+    win_weight: float = 1.0,
+    tie_weight: float = 0.5,
+    solver: SolverName = SOLVER,
+    smoothing: float = 0.0,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_], float]:
+    """Return the scaled win matrix, who is present, and the scaled smoothing, or raise when no scores exist."""
+    win_matrix, tie_matrix, present = _compared(
+        xs_indexed,
+        ys_indexed,
+        winners,
+        weights,
+        index,
+        win_weight,
+        tie_weight,
+        solver,
+        "set smoothing > 0" if smoothing == 0 else None,
+    )
+
+    matrix = win_matrix + tie_matrix
+    scale = _scale(matrix)
+    matrix /= scale
+    _check_links(matrix, smoothing / scale, index[present], solver)
+    return matrix, present, smoothing / scale
+
+
+def newman_counts(
+    xs_indexed: npt.NDArray[np.uintp],
+    ys_indexed: npt.NDArray[np.uintp],
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
+    index: pd.Index,
+    win_weight: float = 1.0,
+    tie_weight: float = 1.0,
+    solver: SolverName = SOLVER,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    """Return the scaled win and tie matrices and who is present, or raise when no scores exist."""
+    win_matrix, tie_matrix, present = _compared(
+        xs_indexed,
+        ys_indexed,
+        winners,
+        weights,
+        index,
+        win_weight,
+        tie_weight,
+        solver,
+        "use bradley_terry with smoothing > 0",
+    )
+
+    tie_parameter_exists = _brzo.tie_parameter_exists if solver == "pyo3" else tie_parameter_exists_naive
+
+    if tie_matrix.any() and not tie_parameter_exists(win_matrix, tie_matrix):
+        msg = "the tie parameter does not exist because no cycle of results has more wins than ties; use bradley_terry"
+        raise ScoresUndefinedError(msg)
+
+    scale = _scale(win_matrix + tie_matrix)
+    win_matrix, tie_matrix = win_matrix / scale, tie_matrix / scale
+    _check_links(win_matrix + tie_matrix, 0.0, index[present], solver)
+    return win_matrix, tie_matrix, present
+
+
+def eigen_counts(
+    xs_indexed: npt.NDArray[np.uintp],
+    ys_indexed: npt.NDArray[np.uintp],
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
+    index: pd.Index,
+    win_weight: float = 1.0,
+    tie_weight: float = 0.5,
+    solver: SolverName = SOLVER,
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.bool_]]:
+    """Return the scaled win matrix and who is present, or raise when no scores exist."""
+    win_matrix, tie_matrix, present = _compared(
+        xs_indexed,
+        ys_indexed,
+        winners,
+        weights,
+        index,
+        win_weight,
+        tie_weight,
+        solver,
+        "use pagerank, or bradley_terry with smoothing > 0",
+    )
+
+    matrix = win_matrix + tie_matrix
+    matrix /= _scale(matrix)
+    return matrix, present
 
 
 @dataclass(frozen=True)
@@ -309,7 +416,7 @@ def counting(
     """
     _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
 
-    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+    xs_indexed, ys_indexed, winners, weights, index = _comparisons(xs, ys, winners, weights, index)
 
     win_matrix, tie_matrix, present = _compared(
         xs_indexed,
@@ -393,7 +500,7 @@ def average_win_rate(
     """
     _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
 
-    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+    xs_indexed, ys_indexed, winners, weights, index = _comparisons(xs, ys, winners, weights, index)
 
     win_matrix, tie_matrix, present = _compared(
         xs_indexed,
@@ -500,25 +607,9 @@ def bradley_terry(
     _check_tolerance(tolerance)
     _check_non_negative(smoothing=smoothing)
 
-    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
-
-    win_matrix, tie_matrix, present = _compared(
-        xs_indexed,
-        ys_indexed,
-        winners,
-        weights,
-        index,
-        win_weight,
-        tie_weight,
-        solver,
-        "set smoothing > 0" if smoothing == 0 else None,
-    )
-
-    matrix = win_matrix + tie_matrix
-    scale = _scale(matrix)
-    matrix /= scale
-    smoothing_scaled = smoothing / scale
-    _check_links(matrix, smoothing_scaled, index[present], solver)
+    comparisons = _comparisons(xs, ys, winners, weights, index)
+    index = comparisons[-1]
+    matrix, present, smoothing_scaled = bradley_terry_counts(*comparisons, win_weight, tie_weight, solver, smoothing)
 
     scores: npt.NDArray[np.float64]
 
@@ -630,29 +721,9 @@ def newman(
     _check_tolerance(tolerance)
     _check_non_negative(v_init=v_init)
 
-    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
-
-    win_matrix, tie_matrix, present = _compared(
-        xs_indexed,
-        ys_indexed,
-        winners,
-        weights,
-        index,
-        win_weight,
-        tie_weight,
-        solver,
-        "use bradley_terry with smoothing > 0",
-    )
-
-    tie_parameter_exists = _brzo.tie_parameter_exists if solver == "pyo3" else tie_parameter_exists_naive
-
-    if tie_matrix.any() and not tie_parameter_exists(win_matrix, tie_matrix):
-        msg = "the tie parameter does not exist because no cycle of results has more wins than ties; use bradley_terry"
-        raise ScoresUndefinedError(msg)
-
-    scale = _scale(win_matrix + tie_matrix)
-    win_matrix, tie_matrix = win_matrix / scale, tie_matrix / scale
-    _check_links(win_matrix + tie_matrix, 0.0, index[present], solver)
+    comparisons = _comparisons(xs, ys, winners, weights, index)
+    index = comparisons[-1]
+    win_matrix, tie_matrix, present = newman_counts(*comparisons, win_weight, tie_weight, solver)
 
     scores: npt.NDArray[np.float64]
 
@@ -760,10 +831,9 @@ def elo(
         The Elo result.
 
     """
-    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+    xs_indexed, ys_indexed, winners, weights, index = _comparisons(xs, ys, winners, weights, index)
 
     _check_solver(solver)
-    warn(self_comparisons(xs_indexed, ys_indexed, weights))
 
     if solver == "pyo3":
         scores = _brzo.elo(
@@ -886,22 +956,9 @@ def eigen(
     _check_limit(limit)
     _check_tolerance(tolerance)
 
-    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
-
-    win_matrix, tie_matrix, present = _compared(
-        xs_indexed,
-        ys_indexed,
-        winners,
-        weights,
-        index,
-        win_weight,
-        tie_weight,
-        solver,
-        "use pagerank, or bradley_terry with smoothing > 0",
-    )
-
-    matrix = win_matrix + tie_matrix
-    matrix /= _scale(matrix)
+    comparisons = _comparisons(xs, ys, winners, weights, index)
+    index = comparisons[-1]
+    matrix, present = eigen_counts(*comparisons, win_weight, tie_weight, solver)
 
     scores: npt.NDArray[np.float64]
 
@@ -1006,7 +1063,7 @@ def pagerank(
         msg = "damping must be between 0 and 1"
         raise ValueError(msg)
 
-    xs_indexed, ys_indexed, winners, weights, index = _prepare(xs, ys, winners, weights, index)
+    xs_indexed, ys_indexed, winners, weights, index = _comparisons(xs, ys, winners, weights, index)
 
     win_matrix, tie_matrix, present = _compared(
         xs_indexed,

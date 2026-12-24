@@ -24,6 +24,7 @@ from ._errors import (
     SelfComparisonWarning,
     UndefinedResamplesWarning,
     WeightError,
+    ZeroWidthWarning,
 )
 from ._inputs import (
     T,
@@ -35,7 +36,6 @@ from ._inputs import (
     element_clusters,
     few_clusters,
     warn,
-    warn_if_constant,
 )
 from ._pairwise import linearized, sandwich, win_rates
 from ._rankings import (
@@ -218,7 +218,7 @@ def bootstrap(
         warn(UndefinedResamplesWarning(undefined, n_resamples, "scores"))
 
     if known is not None and known[0] == average_win_rate.__name__:
-        _warn_if_one_sided(xs_indexed[keep], ys_indexed[keep], winners_array[keep], points[keep], index)
+        warn(one_sided_pairs(xs_indexed[keep], ys_indexed[keep], winners_array[keep], points[keep], index))
 
     jackknife = draws_of(_leave_one_out(n_groups)) if bootstrap_method == "BCa" else np.empty((n_groups, len(labels)))
 
@@ -230,10 +230,10 @@ def bootstrap(
 
     return BootstrapResult(
         result=result,
-        low=_float_series(low, labels, "low"),
-        high=_float_series(high, labels, "high"),
-        stderr=_float_series(stderr, labels, "stderr"),
-        missing=_float_series(np.isnan(draws).mean(axis=0), labels, "missing"),
+        low=float_series(low, labels, "low"),
+        high=float_series(high, labels, "high"),
+        stderr=float_series(stderr, labels, "stderr"),
+        missing=float_series(np.isnan(draws).mean(axis=0), labels, "missing"),
         distribution=pd.DataFrame(draws, columns=labels),
         index=index,
         n_resamples=n_resamples,
@@ -383,7 +383,8 @@ def covariance(
 
     cov, effective = _closed_form(name, arguments, result, comparisons, index, groups, keep, solver)
     warn(few_clusters(*votes, index, clustered=clusters is not None))
-    warn_if_constant(result.scores.index[np.diag(cov) == 0], "all comparisons, or clusters, change them equally")
+    constant = result.scores.index[np.diag(cov) == 0].tolist()
+    warn(ZeroWidthWarning("all comparisons, or clusters, change them equally", constant) if constant else None)
 
     return CovarianceResult(
         result=result,
@@ -456,22 +457,20 @@ def _closed_form(
     )
 
 
-def _warn_if_one_sided(
+def one_sided_pairs(
     xs: npt.NDArray[np.uintp],
     ys: npt.NDArray[np.uintp],
     winners: npt.NDArray[np.uint8],
     points: npt.NDArray[np.float64],
     index: pd.Index,
-) -> None:
-    """Warn that no resample changes the win rate of the pairs where one element won every comparison."""
+) -> OneSidedPairsWarning | None:
+    """Return a warning when one element won every comparison of a pair, so that no resample changes its win rate."""
     matrix = np.zeros((len(index), len(index)))
     np.add.at(matrix, (xs, ys), points * (winners != Winner.Y))
     np.add.at(matrix, (ys, xs), points * (winners != Winner.X))
     better, worse = np.nonzero(win_rates(matrix) == 1.0)
-
-    if len(better) > 0:
-        pairs = list(zip(index[better].tolist(), index[worse].tolist(), strict=True))
-        warn(OneSidedPairsWarning(pairs))
+    pairs = list(zip(index[better].tolist(), index[worse].tolist(), strict=True))
+    return OneSidedPairsWarning(pairs) if pairs else None
 
 
 def _points(
@@ -713,6 +712,6 @@ def _bca_levels(
     return np.asarray(ndtr(bias + z / denominator), dtype=np.float64)
 
 
-def _float_series(values: npt.ArrayLike, index: pd.Index, name: str) -> pd.Series[float]:
+def float_series(values: npt.ArrayLike, index: pd.Index, name: str) -> pd.Series[float]:
     """Wrap a float array into a named series."""
     return pd.Series(np.asarray(values, dtype=np.float64), index=index, name=name)

@@ -40,7 +40,7 @@ In Rust, `Error::name` gives the same name.
 
 Every warning is an `EvalicaWarning`, and its attributes hold the numbers of its message.
 An `AssumptionWarning` is about your data, and the remedy is usually more data; the others are about the settings of the computation.
-When a script must not go on with such data, turn the first kind into errors:
+[`lint`](lint.md) finds these problems before you run a method. When a script must not go on with such data, turn the first kind into errors:
 
 ```pycon
 >>> import warnings
@@ -53,7 +53,7 @@ evalica._errors.SmallSampleWarning: only 3 units with two or more ratings; with 
 
 ```
 
-JavaScript logs the warnings with `console.warn`, each starting with the name of its class. The Rust functions print nothing and return the numbers behind the warnings; `Warning` has their names and messages.
+JavaScript logs the warnings with `console.warn`, each starting with the name of its class. The Rust functions print nothing and return the numbers behind the warnings; `Warning` has their names and messages, and `lint` returns them.
 
 ```{eval-rst}
 .. autoclass:: evalica.EvalicaWarning

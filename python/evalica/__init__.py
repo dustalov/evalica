@@ -5,6 +5,7 @@ from __future__ import annotations
 import warnings
 from typing import TYPE_CHECKING
 
+from . import lint
 from ._agreement import (
     AlphaBootstrapResult,
     AlphaConfidenceIntervalResult,
@@ -158,6 +159,7 @@ __all__ = [
     "indexing",
     "judge_check",
     "leaderboard",
+    "lint",
     "matrices",
     "newman",
     "next_pairs",

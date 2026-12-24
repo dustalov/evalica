@@ -110,6 +110,8 @@ pub mod error;
 pub mod leaderboard;
 /// Implements linear algebra-based rating methods.
 pub mod linalg;
+/// Finds the problems of the data before any method runs.
+pub mod lint;
 /// Ranks comparisons with any method and bootstraps it.
 pub mod method;
 #[cfg(feature = "python")]
