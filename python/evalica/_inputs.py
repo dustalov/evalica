@@ -286,9 +286,9 @@ def count_clusters(
     apart, together = np.bincount(codes, sizes**2), np.bincount(codes, sizes) ** 2
     observed = np.where(varies[owners], ratio[owners] * np.bincount(codes, residuals) ** 2, together)
 
-    sums = [np.bincount(owners, part, total) for part in (apart, together, observed)]
-    products = [np.bincount(owners, part, total) for part in (apart**2, apart * together, together**2)]
-    return np.bincount(owners, minlength=total), effective_number(*sums, *products)
+    terms = (apart, together, observed, apart**2, apart * together, together**2)
+    sums = [np.bincount(owners, term, total).astype(np.float64) for term in terms]
+    return np.bincount(owners, minlength=total), effective_number(*sums)
 
 
 def effective_number(
