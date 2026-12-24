@@ -3,7 +3,7 @@ from __future__ import annotations
 import dataclasses
 import itertools
 import warnings
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 import hypothesis.strategies as st
 import numpy as np
@@ -39,10 +39,20 @@ def score_sets(draw: st.DrawFn) -> tuple[pd.Series[float], npt.NDArray[np.float6
 levels = st.floats(0.01, 0.999)
 
 
-def cluster_counts() -> st.SearchStrategy[int | list[int] | None]:
-    """Give an unknown number of clusters, one for all the elements, or one for each of up to seven."""
+ClusterCounts: TypeAlias = "int | npt.NDArray[np.int64] | None"
+
+
+@st.composite
+def cluster_counts(draw: st.DrawFn) -> ClusterCounts:
+    """Give an unknown number of clusters, one for all, one per element, or one per difference of up to seven."""
     count = st.integers(2, 20_000)
-    return st.none() | count | st.lists(count, min_size=7, max_size=7)
+    counts = draw(st.none() | count | arrays(np.int64, 7, elements=count) | arrays(np.int64, (7, 7), elements=count))
+    return np.maximum(counts, counts.T) if isinstance(counts, np.ndarray) and counts.ndim == 2 else counts
+
+
+def _first(counts: ClusterCounts, n: int) -> ClusterCounts:
+    """Return the numbers of clusters of the first n elements."""
+    return counts[(slice(n),) * counts.ndim] if isinstance(counts, np.ndarray) else counts
 
 
 def _table(rng: np.random.Generator, n_items: int = 400, models: int = 4) -> pd.DataFrame:
@@ -134,6 +144,18 @@ def test_fewer_clusters_claim_no_more(
         assert (cautious.rank_high >= bold.rank_high).all()
         assert (cautious.low <= bold.low).all()
         assert (cautious.high >= bold.high).all()
+
+
+def test_a_difference_has_its_own_clusters() -> None:
+    scores = pd.Series({"a": 4.4, "b": 2.2, "c": 0.0})
+    counts = pd.DataFrame(1000, index=["c", "b", "a"], columns=["b", "c", "a"])
+    counts.loc["b", "c"] = counts.loc["c", "b"] = 5
+    board = evalica.rank_intervals(scores, stderr=[0.5, 0.5, 0.5], n_clusters=counts)
+
+    # Every score has 1000 clusters, but only 5 link b to c.
+    assert board.better.loc["a", "b"]
+    assert not board.better.loc["b", "c"]
+    np.testing.assert_allclose(board.high - board.scores, 0.5 * _half_width(1000), rtol=1e-7)
 
 
 def test_a_pair_has_the_clusters_of_its_smaller_element() -> None:
@@ -272,12 +294,12 @@ def _same(board: evalica.Leaderboard, reference: evalica.Leaderboard) -> None:
 @given(data=draw_sets(), n_clusters=cluster_counts(), simultaneous=st.booleans())
 def test_solvers_agree_on_draws(
     data: tuple[pd.Series[float], npt.NDArray[np.float64]],
-    n_clusters: int | list[int] | None,
+    n_clusters: ClusterCounts,
     *,
     simultaneous: bool,
 ) -> None:
     scores, samples = data
-    n_clusters = n_clusters[: len(scores)] if isinstance(n_clusters, list) else n_clusters
+    n_clusters = _first(n_clusters, len(scores))
     naive, pyo3 = (
         evalica.rank_intervals(
             scores,
@@ -297,13 +319,13 @@ def test_solvers_agree_on_draws(
 @given(data=score_sets(), n_clusters=cluster_counts(), confidence_level=levels, simultaneous=st.booleans())
 def test_solvers_agree_on_stderr(
     data: tuple[pd.Series[float], npt.NDArray[np.float64]],
-    n_clusters: int | list[int] | None,
+    n_clusters: ClusterCounts,
     confidence_level: float,
     *,
     simultaneous: bool,
 ) -> None:
     scores, stderr = data
-    n_clusters = n_clusters[: len(scores)] if isinstance(n_clusters, list) else n_clusters
+    n_clusters = _first(n_clusters, len(scores))
     naive, pyo3 = (
         evalica.rank_intervals(
             scores,
@@ -353,7 +375,15 @@ def test_bootstrap_draws() -> None:
         ({"stderr": [1.0, 1.0], "n_clusters": 1}, "n_clusters must be whole numbers of at least 2"),
         ({"stderr": [1.0, 1.0], "n_clusters": [10, 10.5]}, "n_clusters must be whole numbers of at least 2"),
         ({"stderr": [1.0, 1.0], "n_clusters": np.inf}, "n_clusters must be whole numbers of at least 2"),
-        ({"stderr": [1.0, 1.0], "n_clusters": [10]}, r"n_clusters must be one number or have 2 values, not \(1,\)"),
+        (
+            {"stderr": [1.0, 1.0], "n_clusters": [10]},
+            r"n_clusters must be one number, or have 2 or 2 x 2 values, not \(1,\)",
+        ),
+        ({"stderr": [1.0, 1.0], "n_clusters": [[9, 2], [3, 9]]}, "n_clusters must be symmetric"),
+        (
+            {"stderr": [1.0, 1.0], "n_clusters": pd.DataFrame({"a": [9], "b": [9]}, index=["a"])},
+            r"n_clusters has no rows for \['b'\]",
+        ),
         ({"stderr": [1.0, 1.0], "n_clusters": pd.Series({"a": 10})}, r"n_clusters has no values for \['b'\]"),
         ({"stderr": [1.0, 1.0], "confidence_level": 1.0}, "confidence_level"),
         ({"cov": np.array([[1.0, np.inf], [np.inf, 1.0]])}, "cov must be finite"),
@@ -578,30 +608,68 @@ def test_effective_clusters() -> None:
         ]
 
         for fit in fits:
-            # Carter et al. (2017): (4 + 1 + 1 + 6)^2 / (4^2 + 1 + 1 + 6^2) for a, and 6^2 / (4^2 + 1 + 1) for b;
-            # c has one cluster, and a t-test needs at least two.
+            # Three clusters decide every difference and one of them nearly alone; a t-test needs at least two.
             assert fit.n_clusters == 4
-            assert fit.effective_clusters.to_dict() == {"a": 2, "b": 2, "c": 2}
-
-    alone = evalica.covariance(evalica.bradley_terry, xs, ys, winners, weights=[4, 4, 1, 1, 1, 1] + [0.1] * 6)
-    # Kish (1965): 12.6^2 / (2 * 4^2 + 4 + 6 * 0.1^2) for a, 12^2 / 36 for b, and equal weights for c.
-    assert alone.effective_clusters.to_dict() == {"a": 4, "b": 4, "c": 6}
+            assert (fit.effective_clusters == 2).all(axis=None)
 
 
-def test_leaderboard_counts_effective_clusters() -> None:
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("name", ["average_win_rate", "bradley_terry", "eigen", "newman", "pagerank"])
+def test_effective_clusters_of_a_bridge(name: str, solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    # Two groups of three, each with 30 users of its own, and 2 more who compare across the groups.
+    pairs, winners = [(0, 1), (1, 2), (2, 0)], [evalica.Winner.X, evalica.Winner.Y]
+    votes = [(x + 3 * (u % 2), y + 3 * (u % 2), winners[u // 2 % 2], u) for u in range(60) for x, y in pairs]
+    votes += [(user, 3 + user, winners[user], 60 + user) for user in range(2)] * 5
+    xs, ys, outcomes, users = zip(*votes, strict=True)
+    fit = evalica.covariance(getattr(evalica, name), xs, ys, outcomes, clusters=users, solver=solver)
+    counts = fit.effective_clusters
+
+    assert fit.n_clusters == 62
+    assert (counts.loc[[2], [1]] >= 10).all(axis=None)
+    assert (counts.loc[[0, 1, 2], [3, 4, 5]] <= 4).all(axis=None) == (name in {"bradley_terry", "newman", "pagerank"})
+    pd.testing.assert_frame_equal(counts, counts.T)
+
+
+def test_effective_clusters_of_equal_clusters() -> None:
+    # Ten users give the same votes, so each adds as much to every difference.
+    xs, ys = ["a", "b", "c", "a"] * 10, ["b", "c", "a", "b"] * 10
+    winners = [evalica.Winner.X, evalica.Winner.X, evalica.Winner.X, evalica.Winner.Y] * 10
+    users = np.repeat(np.arange(10), 4)
+    fit = evalica.covariance(evalica.bradley_terry, xs, ys, winners, clusters=users)
+
+    assert (fit.effective_clusters == 10).all(axis=None)
+
+
+@pytest.mark.parametrize("shared", [0.0, 0.5, 1.0])
+def test_leaderboard_counts_effective_clusters(shared: float) -> None:
     rng = np.random.default_rng(0)
-    sizes = [100] + [5] * 40
-    items = pd.DataFrame({"item": range(300), "cluster": np.repeat(np.arange(41), sizes)})
-    table = pd.concat([items.assign(model=model, score=rng.random(300)) for model in "ab"])
+    cluster = np.repeat(np.arange(41), [40] + [5] * 40)
+    values = shared * rng.normal(size=(41, 2))[cluster] + (1 - shared) * rng.normal(size=(240, 2))
+    residuals = values - values.mean(axis=0)
+    pairs = (cluster[:, np.newaxis] == cluster) & ~np.eye(240, dtype=bool)
 
-    # Carter et al. (2017): 300^2 / (100^2 + 40 * 5^2) = 8.2.
-    with pytest.warns(UserWarning, match=r"only 8 effective clusters for \['a', 'b'\]; with fewer than 30"):
+    # Imbens and Kolesar (2016), Section 4: the variance and the covariance of the errors, averaged over the items
+    # and over the pairs of items in one cluster; Carter et al. (2017): (sum of v)^2 / (sum of v^2).
+    variance = (residuals**2).mean(axis=0)
+    covariance = np.array([np.outer(e, e)[pairs].mean() for e in residuals.T]).clip(0, variance)
+    sizes = np.bincount(cluster)[:, np.newaxis]
+    added = sizes * variance + sizes * (sizes - 1) * covariance
+    effective = np.floor(added.sum(axis=0) ** 2 / (added**2).sum(axis=0) + 1e-6).astype(int)
+    table = pd.concat(
+        [pd.DataFrame({"model": m, "item": range(240), "cluster": cluster, "score": values[:, m]}) for m in range(2)]
+    )
+
+    with pytest.warns(UserWarning, match=f"only {min(effective)} effective clusters"):
         board = evalica.leaderboard(table)
 
-    residuals = table["score"] - table.groupby("model")["score"].transform("mean")
-    sums = residuals[table["model"] == "a"].groupby(items["cluster"]).sum()
-    expected = np.sqrt(41 / 40 * (sums**2).sum()) / 300
-    assert (board.high["a"] - board.low["a"]) / (2 * _half_width(8)) == pytest.approx(expected, rel=1e-7)
+    for model in range(2):
+        sums = np.bincount(cluster, residuals[:, model])
+        stderr = np.sqrt(41 / 40 * (sums**2).sum()) / 240
+        width = (board.high[model] - board.low[model]) / (2 * _half_width(max(2, effective[model])))
+        assert width == pytest.approx(stderr, rel=1e-7)
 
 
 @pytest.mark.parametrize("score", [0.0, 0.1, 1.0])
@@ -719,18 +787,28 @@ def test_rank_intervals_of_a_bootstrap(method: str) -> None:
     if method in {"bradley_terry", "newman"}:
         scores, draws = scores.transform(np.log), draws.transform(np.log)
 
+    counts = result.effective_clusters
+    _same(evalica.rank_intervals(result), evalica.rank_intervals(scores, draws=draws, n_clusters=counts))
+
+    if method != "elo":
+        fit = evalica.covariance(getattr(evalica, method), *_random_votes(0))
+        pd.testing.assert_frame_equal(counts, fit.effective_clusters)
+        return
+
+    # Elo has no closed form, and without clusters or weights, every comparison of an element counts.
     votes = pd.Series([element for elements in _random_votes(0)[:2] for element in elements]).value_counts()
-    _same(evalica.rank_intervals(result), evalica.rank_intervals(scores, draws=draws, n_clusters=votes))
+    np.testing.assert_array_equal(np.diag(counts), votes[counts.index])
 
 
 def test_rank_intervals_of_a_covariance() -> None:
     xs, ys, winners = _random_votes(0)
     fit = evalica.covariance(evalica.bradley_terry, xs, ys, winners)
-    votes = pd.Series(xs + ys).value_counts()
+    counts = fit.effective_clusters
 
     assert fit.n_clusters == 300
-    pd.testing.assert_series_equal(fit.effective_clusters, votes[fit.scores.index], check_names=False)
-    _same(evalica.rank_intervals(fit), evalica.rank_intervals(fit.scores, cov=fit.cov, n_clusters=votes))
+    assert counts.index.equals(fit.scores.index)
+    assert counts.columns.equals(fit.scores.index)
+    _same(evalica.rank_intervals(fit), evalica.rank_intervals(fit.scores, cov=fit.cov, n_clusters=counts))
 
 
 @pytest.mark.parametrize("name", ["cov", "draws", "stderr", "n_clusters"])

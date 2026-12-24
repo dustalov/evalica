@@ -78,6 +78,17 @@ pub fn average_win_rate<A: Float + AddAssign>(matrix: &ArrayView2<A>) -> Result<
     Ok(scores)
 }
 
+/// Counts the pairs where one item won every comparison, so that no resample changes their win rate.
+///
+/// `matrix[[i, j]]` is the weighted number of wins and ties of `i` over `j`.
+#[must_use]
+pub fn one_sided_pairs(matrix: &ArrayView2<f64>) -> usize {
+    matrix
+        .indexed_iter()
+        .filter(|&((i, j), &wins)| win_rate(wins, matrix[[j, i]]).is_some_and(|rate| rate >= 1.0))
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use ndarray::{ArrayView1, array};
@@ -85,7 +96,7 @@ mod tests {
     use crate::utils;
     use crate::utils::{matrices, weighted_matrix};
 
-    use super::{average_win_rate, counting};
+    use super::{average_win_rate, counting, one_sided_pairs};
 
     fn fixture() -> ndarray::Array2<f64> {
         let xs = ArrayView1::from(&utils::fixtures::XS);
@@ -111,6 +122,19 @@ mod tests {
         let expected = array![0.1875, 0.5, 0.4375, 0.7708333333333334, 0.6388888888888888];
 
         assert_eq!(average_win_rate(&fixture().view()).unwrap(), expected);
+    }
+
+    #[test]
+    fn test_one_sided_pairs() {
+        // The last pair has lost its single loss to rounding, as its win rate has.
+        let matrix = array![
+            [0.0, 2.0, 1.0, 1e20],
+            [0.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+        ];
+
+        assert_eq!(one_sided_pairs(&matrix.view()), 2);
     }
 
     #[test]

@@ -7,6 +7,10 @@ use crate::error::Error;
 /// They give no exact limit: few means fewer than 20 to 50 clusters, and 30 lies in this range.
 pub const FEW_CLUSTERS: usize = 30;
 
+/// Disagreeing units below which the interval of alpha is unreliable; textbooks ask for ten cases before
+/// they take a proportion as normal (Brown et al., 2001, <https://doi.org/10.1214/ss/1009213286>).
+pub const FEW_DISAGREEMENTS: usize = 10;
+
 /// With fewer draws, the intervals can be too narrow.
 ///
 /// A standard error very seldom needs more than 200 draws (Efron and Tibshirani, 1993, p. 52). A percentile

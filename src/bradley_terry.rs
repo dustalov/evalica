@@ -64,7 +64,6 @@ pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
     let matrix_t = matrix_t.as_standard_layout();
     let mut scores_new = Array1::zeros(n);
     let mut logs = Array1::zeros(n);
-    let mut diff = Array1::zeros(n);
 
     while !converged && iterations < limit {
         iterations += 1;
@@ -96,14 +95,9 @@ pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
             geometric_mean(&scores_new, &mut logs, n_as_a)
         };
 
-        Zip::from(&mut diff)
-            .and(&mut scores_new)
-            .and(&scores)
-            .for_each(|d, new, &old| {
-                *new = *new / mean;
-                *d = *new - old;
-            });
-        converged = diff.dot(&diff).sqrt() < tolerance;
+        scores_new.mapv_inplace(|x| x / mean);
+        // The intervals and the ranks come from the log-scores, so a small score must settle as well as a large one.
+        converged = largest_change(&scores_new, &scores) < tolerance;
 
         std::mem::swap(&mut scores, &mut scores_new);
     }
@@ -120,6 +114,13 @@ pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
             converged,
         },
     ))
+}
+
+/// The largest change of a log-score.
+fn largest_change<A: Float>(new: &Array1<A>, old: &Array1<A>) -> A {
+    Zip::from(new)
+        .and(old)
+        .fold(A::zero(), |max, &new, &old| max.max((new / old).ln().abs()))
 }
 
 fn geometric_mean<A: Float>(scores: &Array1<A>, logs: &mut Array1<A>, n: A) -> A {
@@ -198,6 +199,7 @@ pub fn newman(
         iterations += 1;
 
         scores_old.assign(&scores);
+        let v_old = v;
 
         let loss_share = 1.0 / (1.0 + v);
         let tie_share = 1.0 - loss_share;
@@ -274,10 +276,9 @@ pub fn newman(
 
         v = (v_numerator / 2.0) / (v_denominator * 2.0);
 
-        let max_difference = Zip::from(&scores)
-            .and(&scores_old)
-            .fold(0.0_f64, |max, &new, &old| max.max((new - old).abs()));
-        converged = max_difference < tolerance;
+        // The intervals and the ranks come from the log-scores, so a small score must settle as well as a large one.
+        converged =
+            largest_change(&scores, &scores_old) < tolerance && (v - v_old).abs() <= tolerance * v;
     }
 
     Ok((
@@ -292,7 +293,7 @@ pub fn newman(
 
 #[cfg(test)]
 mod tests {
-    use approx::assert_abs_diff_eq;
+    use approx::{assert_abs_diff_eq, assert_relative_eq};
     use ndarray::{ArrayView1, array};
 
     use crate::utils;
@@ -373,7 +374,7 @@ mod tests {
         assert_ne!(convergence.iterations, 0);
 
         for (left, right) in actual.iter().zip(expected.iter()) {
-            assert_abs_diff_eq!(left, right, epsilon = tolerance * 1e1);
+            assert_relative_eq!(left, right, max_relative = tolerance * 1e1);
         }
 
         assert!((v - v_init).abs() > tolerance);

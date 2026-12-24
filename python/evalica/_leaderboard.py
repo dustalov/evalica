@@ -13,8 +13,14 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import stdtrit
 
-from ._inputs import FEW_CLUSTERS, _check_confidence_level, check_positive, count_clusters, warn_if_constant
-from ._pairwise import ROUNDING
+from ._inputs import (
+    FEW_CLUSTERS,
+    ROUNDING,
+    _check_confidence_level,
+    check_positive,
+    count_clusters,
+    warn_if_constant,
+)
 from ._rankings import BradleyTerryResult, NewmanResult
 from ._solver import SOLVER, _brzo, _check_solver
 from ._uncertainty import BootstrapResult, CovarianceResult
@@ -107,12 +113,12 @@ def _estimate(
     cov: pd.DataFrame | npt.ArrayLike | None,
     draws: pd.DataFrame | npt.ArrayLike | None,
     stderr: pd.Series[float] | npt.ArrayLike | None,
-    n_clusters: int | pd.Series[int] | npt.ArrayLike | None,
+    n_clusters: int | pd.Series[int] | pd.DataFrame | npt.ArrayLike | None,
 ) -> tuple[
     pd.Series[float],
     pd.DataFrame | npt.ArrayLike | None,
     pd.DataFrame | npt.ArrayLike | None,
-    int | pd.Series[int] | npt.ArrayLike | None,
+    int | pd.Series[int] | pd.DataFrame | npt.ArrayLike | None,
 ]:
     """Return the scores to subtract from each other, with their covariance or draws and the number of clusters."""
     given = sum(value is not None for value in (cov, draws, stderr))
@@ -146,7 +152,7 @@ def rank_intervals(
     cov: pd.DataFrame | npt.ArrayLike | None = None,
     draws: pd.DataFrame | npt.ArrayLike | None = None,
     stderr: pd.Series[float] | npt.ArrayLike | None = None,
-    n_clusters: int | pd.Series[int] | npt.ArrayLike | None = None,
+    n_clusters: int | pd.Series[int] | pd.DataFrame | npt.ArrayLike | None = None,
     confidence_level: float = 0.95,
     simultaneous: bool = True,
     solver: SolverName = SOLVER,
@@ -168,10 +174,12 @@ def rank_intervals(
     (Mogstad et al., 2024); Bazylik et al. (2024) prove that this holds for any tests with that property,
     and recommend Holm's.
 
-    The t-test of two elements has the smaller of their numbers of clusters minus 1 degrees of freedom,
-    as Cameron and Miller (2015) advise for clustered standard errors; `covariance`, `bootstrap`
-    and `leaderboard` count the clusters of every element, where every item or comparison without a cluster
-    is its own, and uneven clusters count as fewer equal ones (Carter et al., 2017).
+    The t-test of two elements has the number of clusters behind their difference minus 1 degrees of freedom,
+    as Cameron and Miller (2015) advise for clustered standard errors. `covariance` and `bootstrap` count
+    the clusters of every difference, `leaderboard` takes the smaller number of the two models. Every item or
+    comparison without a cluster is its own, and uneven clusters count as fewer equal ones (Carter et al., 2017;
+    Imbens and Kolesár, 2016). MacKinnon and Webb (2017) test this choice, and find it more often accurate than
+    counting all the clusters.
     Draws give at most their number minus 1 degrees of freedom. A difference whose estimated standard error
     is 0 has no t-test and gives no claim: few data can fail to vary by chance.
 
@@ -198,6 +206,13 @@ def rank_intervals(
         Heterogeneity. The Review of Economics and Statistics 99(4), 698--709 (2017).
         https://doi.org/10.1162/REST_a_00639
 
+        Imbens, G.W., Kolesár, M.: Robust Standard Errors in Small Samples: Some Practical Advice.
+        The Review of Economics and Statistics 98(4), 701--712 (2016).
+        https://doi.org/10.1162/REST_a_00552
+
+        MacKinnon, J.G., Webb, M.D.: Wild Bootstrap Inference for Wildly Different Cluster Sizes.
+        Journal of Applied Econometrics 32(2), 233--254 (2017). https://doi.org/10.1002/jae.2508
+
     Args:
         scores: The result of `covariance` or `bootstrap`, or the point estimates, one per element.
         cov: The covariance matrix of the scores.
@@ -206,8 +221,9 @@ def rank_intervals(
             every element needs at least two draws, and a warning names those with too few to be reliable.
         stderr: The standard errors of the scores, taken as independent; positive.
         n_clusters: The number of independent clusters behind cov, draws, or stderr, or of items when they are
-            independent: one for all the elements, or one per element. By default, it is taken as large,
-            and the t-tests become normal.
+            independent: one for all the elements, one per element, or a symmetric matrix with one per difference
+            and those of the elements on the diagonal, such as `effective_clusters` of `covariance`. By default,
+            it is taken as large, and the t-tests become normal.
         confidence_level: The confidence level.
         simultaneous: Whether the ranks hold for all the elements at once (default),
             or for each element alone.
@@ -225,7 +241,7 @@ def rank_intervals(
 
     point = scores.to_numpy().astype(np.float64)
     counts = _cluster_counts(n_clusters, scores.index)
-    native_counts = None if n_clusters is None else counts.astype(np.uintp).tolist()
+    native_counts = None if n_clusters is None else counts.astype(np.uintp).ravel().tolist()
     basis: Basis
 
     if draws is None:
@@ -249,12 +265,12 @@ def rank_intervals(
         else:
             variance = np.diag(covariance)
             # Cameron and Miller (2015), Section VI: Student's t with C - 1 degrees of freedom.
-            margin = -stdtrit(counts - 1, (1 - confidence_level) / 2) * np.sqrt(np.clip(variance, 0.0, None))
+            margin = -stdtrit(np.diag(counts) - 1, (1 - confidence_level) / 2) * np.sqrt(np.clip(variance, 0.0, None))
             low, high = point - margin, point + margin
             better, n_better, n_worse = _clearly_better(
                 point,
                 _difference_stderr(covariance),
-                np.minimum.outer(counts, counts) - 1,
+                counts - 1,
                 confidence_level,
                 simultaneous=simultaneous,
             )
@@ -281,7 +297,7 @@ def rank_intervals(
             better, n_better, n_worse = _clearly_better(
                 point,
                 _pair_stderr(samples - point, ROUNDING * np.maximum.outer(np.abs(point), np.abs(point))),
-                np.minimum(np.minimum.outer(counts, counts), present.T @ present) - 1,
+                np.minimum(counts, present.T @ present) - 1,
                 confidence_level,
                 simultaneous=simultaneous,
             )
@@ -465,8 +481,10 @@ def leaderboard(
     two models is corrected by the geometric mean of their two corrections, which keeps the matrix
     positive semidefinite; we know of no reference that handles models with different numbers of
     clusters, so treat the intervals of such differences with care. The degrees of freedom of the t-tests
-    in `rank_intervals` come from the effective numbers of clusters: (sum of n)² / (sum of n²) for clusters
-    of n items (Carter et al., 2017), which is the number of items when each is its own cluster.
+    in `rank_intervals` come from the effective numbers of clusters, (sum of v)² / (sum of v²) for clusters that
+    add the variances v to the score (Carter et al., 2017), where the items of a cluster share one correlation,
+    estimated from the scores (Imbens and Kolesár, 2016). When each item is its own cluster, a mean has as many
+    as items.
 
     A model that solves all of a few items seems to have no variance, and nearly perfect scores come with
     a standard error that is too small. So the t-tests, but neither the scores nor low and high, give every model
@@ -489,6 +507,14 @@ def leaderboard(
         Agresti, A., Caffo, B.: Simple and Effective Confidence Intervals for Proportions and Differences
         of Proportions Result from Adding Two Successes and Two Failures.
         The American Statistician 54(4), 280--288 (2000). https://doi.org/10.1080/00031305.2000.10474560
+
+        Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
+        Heterogeneity. The Review of Economics and Statistics 99(4), 698--709 (2017).
+        https://doi.org/10.1162/REST_a_00639
+
+        Imbens, G.W., Kolesár, M.: Robust Standard Errors in Small Samples: Some Practical Advice.
+        The Review of Economics and Statistics 98(4), 701--712 (2016).
+        https://doi.org/10.1162/REST_a_00552
 
     Args:
         scores: The long table of scores.
@@ -596,7 +622,8 @@ class _Ratio:
     def count_clusters(self, clusters: npt.NDArray[np.intp]) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp]]:
         """Return the number of clusters of every model, and their effective number for the sizes in denominators."""
         models, items = np.nonzero(self.denominator)
-        return count_clusters(models, clusters[items], self.denominator[models, items], len(self.denominator))
+        sizes, amounts = self.denominator[models, items], self.numerator[models, items]
+        return count_clusters(models, clusters[items], sizes, amounts, len(self.denominator))
 
 
 def _ratio(
@@ -755,7 +782,9 @@ def _aligned(values: object, index: pd.Index, name: str) -> npt.NDArray[np.float
     if isinstance(values, (pd.Series, pd.DataFrame)):
         labels = values.index if isinstance(values, pd.Series) else values.columns
 
-        if not labels.is_unique or (name == "cov" and not values.index.is_unique):
+        square = isinstance(values, pd.DataFrame) and name in ("cov", "n_clusters")
+
+        if not labels.is_unique or (square and not values.index.is_unique):
             msg = f"{name} must have unique labels"
             raise ValueError(msg)
         lost = index.difference(labels)
@@ -767,11 +796,11 @@ def _aligned(values: object, index: pd.Index, name: str) -> npt.NDArray[np.float
         if isinstance(values, pd.Series):
             return values.reindex(index).to_numpy(dtype=np.float64)
 
-        if name == "cov":
+        if square:
             lost = index.difference(values.index)
 
             if len(lost) > 0:
-                msg = f"cov has no rows for {lost.tolist()}"
+                msg = f"{name} has no rows for {lost.tolist()}"
                 raise ValueError(msg)
 
             return values.loc[index, index].to_numpy(dtype=np.float64)
@@ -820,21 +849,33 @@ def _stderr(stderr: object, index: pd.Index) -> npt.NDArray[np.float64]:
 
 
 def _cluster_counts(n_clusters: object, index: pd.Index) -> npt.NDArray[np.float64]:
-    """Return the number of clusters of every element, infinite when it is not known."""
+    """Return the clusters of every difference, and of every element on the diagonal; infinite when not known."""
+    n = len(index)
+
     if n_clusters is None:
-        return np.full(len(index), np.inf)
+        return np.full((n, n), np.inf)
 
     counts = _aligned(n_clusters, index, "n_clusters")
 
-    if counts.shape not in {(), (len(index),)}:
-        msg = f"n_clusters must be one number or have {len(index)} values, not {counts.shape}"
+    if counts.shape not in {(), (n,), (n, n)}:
+        msg = f"n_clusters must be one number, or have {n} or {n} x {n} values, not {counts.shape}"
         raise ValueError(msg)
 
     if not (np.isfinite(counts) & (counts >= 2) & (counts == np.floor(counts))).all():  # noqa: PLR2004
         msg = "n_clusters must be whole numbers of at least 2"
         raise ValueError(msg)
 
-    return np.broadcast_to(counts, (len(index),)).copy()
+    if counts.ndim < 2:  # noqa: PLR2004
+        # Derrick et al. (2016), doi:10.20982/tqmp.12.1.p030: the variances of two independent scores add up, so their
+        # difference never has fewer effective clusters, nor degrees of freedom, than the score with fewer.
+        counts = np.broadcast_to(counts, (n,))
+        return np.minimum.outer(counts, counts)
+
+    if not np.array_equal(counts, counts.T):
+        msg = "n_clusters must be symmetric"
+        raise ValueError(msg)
+
+    return counts
 
 
 def _draws(draws: object, index: pd.Index) -> npt.NDArray[np.float64]:

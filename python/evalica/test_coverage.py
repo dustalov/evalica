@@ -285,3 +285,209 @@ def test_win_rate_coverage_of_a_new_element(n_votes: int, n_users: int | None) -
         return _contains(evalica.rank_intervals(fit), np.zeros(6))
 
     _covers(study, 200)
+
+
+def _bridge(rng: np.random.Generator, n_users: int) -> tuple[list[int], list[int], list[Winner], list[int]]:
+    """Return the votes on two groups of four equal elements, linked by the votes of a few users with tastes."""
+    left, right = _votes(rng, np.zeros(4), 1000), _votes(rng, np.zeros(4), 1000)
+    tastes, users = rng.normal(0, 2, (n_users, 8)), np.arange(60) % n_users
+    xs, ys = rng.integers(0, 4, 60), rng.integers(4, 8, 60)
+    wins = rng.random(60) < expit(tastes[users, xs] - tastes[users, ys])
+    return (
+        [*left[0], *(x + 4 for x in right[0]), *xs.tolist()],
+        [*left[1], *(y + 4 for y in right[1]), *ys.tolist()],
+        [*left[2], *right[2], *np.where(wins, Winner.X, Winner.Y).tolist()],
+        [*range(2000), *(2000 + users).tolist()],
+    )
+
+
+@pytest.mark.parametrize("name", ["bradley_terry", "newman", "pagerank"])
+@pytest.mark.parametrize("n_users", [2, 5])
+def test_covariance_coverage_of_a_bridge(name: str, n_users: int) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        xs, ys, winners, users = _bridge(rng, n_users)
+        fit = evalica.covariance(getattr(evalica, name), xs, ys, winners, clusters=users)
+        return _contains(evalica.rank_intervals(fit), np.zeros(8))
+
+    _covers(study, 200)
+
+
+def test_bootstrap_coverage_of_a_bridge() -> None:
+    def study(rng: np.random.Generator) -> bool:
+        xs, ys, winners, users = _bridge(rng, 3)
+        result = evalica.bootstrap(
+            evalica.bradley_terry, xs, ys, winners, clusters=users, smoothing=1.0, n_resamples=200, random_state=rng
+        )
+        return _contains(evalica.rank_intervals(result), np.zeros(8))
+
+    _covers(study, 100)
+
+
+@pytest.mark.parametrize("sizes", [[60] * 5 + [1] * 200, [100] * 3 + [1] * 100])
+def test_coverage_in_a_few_large_clusters(sizes: list[int]) -> None:
+    clusters = np.repeat(np.arange(len(sizes)), sizes)
+
+    def items(rng: np.random.Generator) -> bool:
+        scores = pd.DataFrame(rng.normal(size=(len(sizes), 5))[clusters])
+        table = scores.rename_axis("item").reset_index().melt("item", var_name="model", value_name="score")
+        return _contains(evalica.leaderboard(table.assign(cluster=clusters[table["item"]])), np.zeros(5))
+
+    def votes(rng: np.random.Generator) -> bool:
+        tastes = rng.normal(0, 2, (len(sizes), 5))
+        xs = rng.integers(0, 5, len(clusters))
+        ys = (xs + rng.integers(1, 5, len(clusters))) % 5
+        wins = rng.random(len(clusters)) < expit(tastes[clusters, xs] - tastes[clusters, ys])
+        winners = np.where(wins, Winner.X, Winner.Y).tolist()
+        fit = evalica.covariance(evalica.bradley_terry, xs.tolist(), ys.tolist(), winners, clusters=clusters)
+        return _contains(evalica.rank_intervals(fit), np.zeros(5))
+
+    _covers(items, 200)
+    _covers(votes, 200)
+
+
+@pytest.mark.parametrize("at_random", [True, False])
+def test_leaderboard_needs_scores_missing_at_random(*, at_random: bool) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        scores = pd.DataFrame((rng.random((400, 5)) < 0.7).astype(float))
+        table = scores.rename_axis("item").reset_index().melt("item", var_name="model", value_name="score")
+        # Half of the scores of model 0 are lost: any of them, or the failures first.
+        lost = table["model"] == 0
+        lost &= rng.random(len(table)) < (0.5 if at_random else 0.5 + 0.5 * (1 - table["score"]))
+        return _contains(evalica.leaderboard(table[~lost]), np.zeros(5))
+
+    if at_random:
+        _covers(study, 200)
+        return
+
+    # No method can see that the lost scores were the low ones.
+    assert not any(study(np.random.default_rng(seed)) for seed in range(20))
+
+
+@pytest.mark.parametrize("at_random", [True, False])
+def test_leaderboard_needs_a_random_human_subset(*, at_random: bool) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        difficulty = np.sort(rng.random(1000))
+        truth = pd.DataFrame((rng.random((1000, 3)) < difficulty[:, np.newaxis]).astype(float))
+        # The judge accepts what looks right, so it is wrong mostly on the hard items, which come first.
+        judge = truth.mask(rng.random((1000, 3)) < (1 - difficulty)[:, np.newaxis], 1.0)
+        judge[[1, 2]] = truth[[1, 2]]
+        items = rng.choice(1000, 300, replace=False) if at_random else np.arange(700, 1000)
+        table, human = (
+            frame.rename_axis("item").reset_index().melt("item", var_name="model", value_name="score")
+            for frame in (judge, truth.loc[items])
+        )
+        return _contains(evalica.leaderboard(table, human=human), np.zeros(3))
+
+    if at_random:
+        _covers(study, 200)
+        return
+
+    # Humans who check only the easy items do not see the mistakes of the judge.
+    assert not any(study(np.random.default_rng(seed)) for seed in range(20))
+
+
+def test_related_items_need_clusters() -> None:
+    items, clusters = np.arange(600), np.arange(600) // 20
+
+    def study(rng: np.random.Generator, *, clustered: bool) -> bool:
+        scores = pd.DataFrame(rng.normal(size=(30, 4))[clusters] + rng.normal(size=(600, 4)), index=items)
+        table = scores.rename_axis("item").reset_index().melt("item", var_name="model", value_name="score")
+        table = table.assign(cluster=table["item"] // 20) if clustered else table
+        return _contains(evalica.leaderboard(table), np.zeros(4))
+
+    _covers(partial(study, clustered=True), 200)
+    # Without the clusters, 20 related items count as 20 independent ones.
+    assert sum(study(np.random.default_rng(seed), clustered=False) for seed in range(50)) <= 25
+
+
+@pytest.mark.parametrize("rate", [0.1, 0.4])
+@pytest.mark.parametrize("n_items", [30, 100])
+def test_judge_check_rarely_passes_a_worse_judge(rate: float, n_items: int) -> None:
+    epsilon = 0.1
+
+    def study(rng: np.random.Generator) -> bool:
+        # The first annotator wins the share `rate` of the items, and the judge wins less often by exactly epsilon.
+        draw = rng.random(n_items)
+        human_wins, judge_wins = draw < rate, draw > 1 - (rate - epsilon)
+        humans = pd.DataFrame([~judge_wins, np.ones(n_items)]).astype(int)
+        result = evalica.judge_check(pd.Series((~human_wins).astype(int)), humans, epsilon=epsilon, q=0.075)
+        return bool(result.annotators["p_value"].iloc[0] > 1 - LEVEL)
+
+    _covers(study, 600)
+
+
+@pytest.mark.parametrize(("n_units", "rare"), [(100, False), (100, True)])
+def test_alpha_needs_disagreements(n_units: int, *, rare: bool) -> None:
+    # Two raters make a mistake in a unit with probability 0.05 each, and one label has a share of 0.02 or 0.5.
+    share = 0.02 if rare else 0.5
+    accuracy = 0.99 if rare else 0.9
+    seen = share * accuracy + (1 - share) * (1 - accuracy)
+    truth = 1 - accuracy * (1 - accuracy) / (seen * (1 - seen))
+    warned = 0
+
+    def study(rng: np.random.Generator) -> bool:
+        nonlocal warned
+        labels = rng.random(n_units) < share
+        ratings = np.where(rng.random((3, n_units)) < accuracy, labels, ~labels).astype(int)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            try:
+                result = evalica.alpha_confidence_interval(pd.DataFrame(ratings))
+            except evalica.NoVariationError:
+                return True
+
+        warned += any(
+            "the raters disagree in only" in str(warning.message) or "no width" in str(warning.message)
+            for warning in caught
+        )
+        return result.low <= truth <= result.high
+
+    if rare:
+        hits = sum(study(np.random.default_rng(seed)) for seed in range(200))
+        assert hits / 200 < LEVEL - 0.05
+        assert warned >= 190
+    else:
+        _covers(study, 300)
+        assert warned == 0
+
+
+def test_a_few_partial_voters_among_many_honest_ones() -> None:
+    # The effective number of clusters takes one correlation for all of them; here, only three have any.
+    users = np.repeat(np.arange(103), [60] * 3 + [20] * 100)
+
+    def study(rng: np.random.Generator) -> bool:
+        tastes = np.where(np.arange(103)[:, np.newaxis] < 3, rng.normal(0, 50, (103, 5)), 0.0)
+        xs = rng.integers(0, 5, len(users))
+        ys = (xs + rng.integers(1, 5, len(users))) % 5
+        wins = rng.random(len(users)) < expit(tastes[users, xs] - tastes[users, ys])
+        winners = np.where(wins, Winner.X, Winner.Y).tolist()
+        fit = evalica.covariance(evalica.bradley_terry, xs.tolist(), ys.tolist(), winners, clusters=users)
+        return _contains(evalica.rank_intervals(fit), np.zeros(5))
+
+    _covers(study, 200)
+
+
+def test_looks_need_a_stricter_level() -> None:
+    n_looks = 10
+
+    def study(rng: np.random.Generator, confidence_level: float) -> bool:
+        items = rng.normal(size=(100 * n_looks, 5))
+
+        for n in range(100, 100 * n_looks + 1, 100):
+            seen = pd.DataFrame(items[:n])
+            board = evalica.rank_intervals(
+                seen.mean(),
+                cov=seen.cov() / n,
+                n_clusters=n,
+                confidence_level=confidence_level,
+            )
+
+            if not _contains(board, np.zeros(5)):
+                return False
+
+        return True
+
+    _covers(partial(study, confidence_level=1 - (1 - LEVEL) / n_looks), 200)
+    # Without the correction, every look is another chance of a false claim.
+    assert sum(study(np.random.default_rng(seed), LEVEL) for seed in range(200)) <= 175

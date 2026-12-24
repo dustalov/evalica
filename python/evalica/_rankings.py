@@ -34,12 +34,16 @@ from ._pairwise import newman as newman_naive
 from ._pairwise import pagerank as pagerank_naive
 from ._pairwise import pairwise_scores as pairwise_scores_naive
 from ._pairwise import separation as separation_naive
+from ._pairwise import tie_parameter_exists as tie_parameter_exists_naive
 from ._pairwise import weakly_linked as weakly_linked_naive
 from ._solver import SOLVER, SolverName, _brzo, _check_solver
 
 T_contra = TypeVar("T_contra", bound=Hashable, contravariant=True)
 """The compared elements that a method takes."""
 
+
+LIMIT = 10_000
+"""The default iteration limit, as in choix: a few comparisons that link two groups can take thousands of iterations."""
 
 WEAK = "add comparisons between them or rank each group alone"
 """The suggested remedy when groups of elements were hardly compared with each other."""
@@ -426,7 +430,7 @@ class BradleyTerryResult:
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        tolerance: The convergence tolerance.
+        tolerance: The largest change of a log-score in the last iteration.
         iterations: The actual number of iterations.
         limit: The maximum number of iterations.
         smoothing: The smoothing pseudo-count.
@@ -456,7 +460,7 @@ def bradley_terry(
     tie_weight: float = 0.5,
     solver: SolverName = SOLVER,
     tolerance: float = 1e-6,
-    limit: int = 100,
+    limit: int = LIMIT,
     smoothing: float = 0.0,
 ) -> BradleyTerryResult:
     """
@@ -481,7 +485,7 @@ def bradley_terry(
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        tolerance: The convergence tolerance.
+        tolerance: The largest change of a log-score in the last iteration.
         limit: The maximum number of iterations.
         smoothing: The pseudo-count of wins and comparisons added to every element; if positive, scores always exist.
 
@@ -561,7 +565,7 @@ class NewmanResult:
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        tolerance: The convergence tolerance.
+        tolerance: The largest change of a log-score, and of v relative to it, in the last iteration.
         iterations: The actual number of iterations.
         limit: The maximum number of iterations.
 
@@ -592,7 +596,7 @@ def newman(
     tie_weight: float = 1.0,
     solver: SolverName = SOLVER,
     tolerance: float = 1e-6,
-    limit: int = 100,
+    limit: int = LIMIT,
 ) -> NewmanResult:
     """
     Compute the scores for the given pairwise comparison using the Newman's algorithm.
@@ -612,7 +616,7 @@ def newman(
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        tolerance: The convergence tolerance.
+        tolerance: The largest change of a log-score, and of v relative to it, in the last iteration.
         limit: The maximum number of iterations.
 
     Returns:
@@ -638,8 +642,10 @@ def newman(
         "use bradley_terry with smoothing > 0",
     )
 
-    if tie_matrix.any() and not win_matrix.any():
-        msg = "the tie parameter does not exist because there are ties but no wins; use bradley_terry"
+    tie_parameter_exists = _brzo.tie_parameter_exists if solver == "pyo3" else tie_parameter_exists_naive
+
+    if tie_matrix.any() and not tie_parameter_exists(win_matrix, tie_matrix):
+        msg = "the tie parameter does not exist because no cycle of results has more wins than ties; use bradley_terry"
         raise ScoresUndefinedError(msg)
 
     scale = _scale(win_matrix + tie_matrix)
@@ -816,7 +822,7 @@ class EigenResult:
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        tolerance: The convergence tolerance.
+        tolerance: The largest norm of the change of the scores in the last iteration.
         iterations: The actual number of iterations.
         limit: The maximum number of iterations.
 
@@ -844,7 +850,7 @@ def eigen(
     tie_weight: float = 0.5,
     solver: SolverName = SOLVER,
     tolerance: float = 1e-6,
-    limit: int = 100,
+    limit: int = LIMIT,
 ) -> EigenResult:
     """
     Compute the eigenvalue-based scores.
@@ -866,7 +872,7 @@ def eigen(
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        tolerance: The convergence tolerance.
+        tolerance: The largest norm of the change of the scores in the last iteration.
         limit: The maximum number of iterations.
 
     Returns:
@@ -929,7 +935,7 @@ class PageRankResult:
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        tolerance: The convergence tolerance.
+        tolerance: The largest norm of the change of the scores in the last iteration.
         iterations: The actual number of iterations.
         limit: The maximum number of iterations.
 
@@ -959,7 +965,7 @@ def pagerank(
     tie_weight: float = 0.5,
     solver: SolverName = SOLVER,
     tolerance: float = 1e-6,
-    limit: int = 100,
+    limit: int = LIMIT,
 ) -> PageRankResult:
     """
     Compute the PageRank scores.
@@ -982,7 +988,7 @@ def pagerank(
         win_weight: The win weight.
         tie_weight: The tie weight.
         solver: The solver.
-        tolerance: The convergence tolerance.
+        tolerance: The largest norm of the change of the scores in the last iteration.
         limit: The maximum number of iterations.
 
     Returns:

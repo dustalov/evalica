@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import warnings
@@ -14,7 +15,7 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import ndtr, ndtri
 
-from ._errors import ConvergenceWarning, ScoresUndefinedError
+from ._errors import ConvergenceWarning, ScoreRangeError, ScoresUndefinedError, WeightError
 from ._inputs import (
     T,
     Winner,
@@ -26,7 +27,7 @@ from ._inputs import (
     warn_if_constant,
     warn_if_few_clusters,
 )
-from ._pairwise import linearized, sandwich
+from ._pairwise import linearized, sandwich, win_rates
 from ._rankings import (
     BradleyTerryResult,
     EigenResult,
@@ -61,7 +62,9 @@ class BootstrapResult:
         index: The index of elements.
         n_resamples: The number of resamples.
         n_clusters: The number of clusters that the resamples draw from; without clusters, of the comparisons.
-        effective_clusters: The effective number of clusters of each element, as in `CovarianceResult`.
+        effective_clusters: The effective number of clusters of every difference, as in `CovarianceResult`.
+            For elo and for methods that Evalica does not know, it is the smaller number of the two elements,
+            from the shares that each won; where the covariance has no closed form with these weights, it is 2.
         confidence_level: The confidence level.
 
     """
@@ -75,7 +78,7 @@ class BootstrapResult:
     index: pd.Index
     n_resamples: int
     n_clusters: int
-    effective_clusters: pd.Series[int]
+    effective_clusters: pd.DataFrame
     confidence_level: float
 
 
@@ -199,6 +202,10 @@ def bootstrap(
             stacklevel=2,
         )
 
+    if known is not None and known[0] == average_win_rate.__name__:
+        points = _points(known[1], winners_array, weights_array)
+        _warn_if_one_sided(xs_indexed[keep], ys_indexed[keep], winners_array[keep], points[keep], len(index))
+
     jackknife = draws_of(_leave_one_out(n_groups)) if bootstrap_method == "BCa" else np.empty((n_groups, len(labels)))
 
     intervals = [
@@ -217,7 +224,15 @@ def bootstrap(
         index=index,
         n_resamples=n_resamples,
         n_clusters=n_groups,
-        effective_clusters=_effective_clusters(xs_indexed, ys_indexed, weights_array, groups, keep, index)[labels],
+        effective_clusters=_bootstrap_clusters(
+            known,
+            result,
+            (xs_indexed, ys_indexed, winners_array, weights_array),
+            index,
+            groups,
+            keep,
+            solver,
+        ),
         confidence_level=confidence_level,
     )
 
@@ -232,10 +247,13 @@ class CovarianceResult:
         scores: The scores, best first; for Bradley-Terry and Newman, their logarithms, which sum to zero.
         cov: The covariance of these scores, with the rows and columns in the order of the scores.
         n_clusters: The number of clusters that have comparisons; without clusters, of these comparisons.
-        effective_clusters: The number of equal clusters worth as much as those of the comparisons of each element,
-            at least 2: (sum of n)² / (sum of n²) for the clusters with n comparisons, counted by their weights
-            (Carter et al., 2017). `rank_intervals` takes the degrees of freedom from it, so a model with few votes
-            gets a wide rank interval even when the others have many.
+        effective_clusters: The number of equal clusters worth as much as those that decide the difference of
+            the row and the column element, at least 2; on the diagonal, the score of one element.
+            It is (sum of v)² / (sum of v²) for clusters that add the variances v to the difference (Carter et al.,
+            2017), where the comparisons of a cluster share one correlation, estimated from their effects on
+            the difference (Imbens and Kolesár, 2016). `rank_intervals` takes the degrees of freedom from it,
+            so a difference that rests on a few votes or users is not clear by accident, even when both elements
+            have many.
 
     """
 
@@ -243,7 +261,7 @@ class CovarianceResult:
     scores: pd.Series[float]
     cov: pd.DataFrame
     n_clusters: int
-    effective_clusters: pd.Series[int]
+    effective_clusters: pd.DataFrame
 
 
 def covariance(
@@ -297,6 +315,14 @@ def covariance(
         The American Statistician. 52, 119–126 (1998).
         <https://doi.org/10.1080/00031305.1998.10480550>.
 
+        Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
+        Heterogeneity. The Review of Economics and Statistics. 99, 698–709 (2017).
+        <https://doi.org/10.1162/REST_a_00639>.
+
+        Imbens, G.W., Kolesár, M.: Robust Standard Errors in Small Samples: Some Practical Advice.
+        The Review of Economics and Statistics. 98, 701–712 (2016).
+        <https://doi.org/10.1162/REST_a_00552>.
+
     Args:
         method: The ranking method: any of Evalica except elo, also wrapped in functools.partial.
         xs: The left-hand side elements.
@@ -333,42 +359,68 @@ def covariance(
     result = method(xs=xs, ys=ys, winners=winners, weights=weights, index=index, solver=solver, **options)
 
     xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
-    labels = index.difference(result.absent, sort=False)
     keep = (xs_indexed != ys_indexed) & (_counted(name, arguments, winners_array, weights_array) > 0)
     warn_if_few_clusters(groups[keep], clustered=clusters is not None)
 
+    comparisons = (xs_indexed, ys_indexed, winners_array, weights_array)
+    cov, effective = _closed_form(name, arguments, result, comparisons, index, groups, keep, solver)
+    warn_if_constant(result.scores.index[np.diag(cov) == 0], "all comparisons, or clusters, change them equally")
+
+    return CovarianceResult(
+        result=result,
+        scores=result.scores.transform(np.log) if name in _RATIO_METHODS else result.scores,
+        cov=cov,
+        n_clusters=len(np.unique(groups[keep])),
+        effective_clusters=effective,
+    )
+
+
+def _closed_form(
+    name: str,
+    arguments: dict[str, Any],
+    result: Result,
+    comparisons: tuple[npt.NDArray[Any], ...],
+    index: pd.Index,
+    groups: npt.NDArray[np.int64],
+    keep: npt.NDArray[np.bool_],
+    solver: SolverName,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Return the covariance of the scores and the effective clusters of their differences, best first."""
+    xs, ys, winners, weights = comparisons
+    labels = index.difference(result.absent, sort=False)
     cov: npt.NDArray[np.float64]
+    effective: npt.NDArray[np.int64]
 
     if solver == "pyo3":
-        cov = _brzo.covariance(
+        cov, effective = _brzo.covariance(
             name,
-            xs_indexed,
-            ys_indexed,
-            winners_array,
-            weights_array,
+            xs,
+            ys,
+            winners,
+            weights,
             total=len(index),
             groups=groups.astype(np.uintp),
             **arguments,
         )
     else:
         position = labels.get_indexer(index)
-        ties, points = winners_array == Winner.Draw, _points(arguments, winners_array, weights_array)
+        ties, points = winners == Winner.Draw, _points(arguments, winners, weights)
         scores: npt.NDArray[np.float64] = np.asarray(result.scores.reindex(labels), dtype=np.float64)
-        wins, losses = points * (winners_array == Winner.X), points * (winners_array == Winner.Y)
+        wins, losses = points * (winners == Winner.X), points * (winners == Winner.Y)
 
         if name != newman.__name__:
             wins, losses = wins + points * ties, losses + points * ties
 
         votes = {
-            "xs": position[xs_indexed[keep]],
-            "ys": position[ys_indexed[keep]],
+            "xs": position[xs[keep]],
+            "ys": position[ys[keep]],
             "wins": wins[keep],
             "losses": losses[keep],
             "groups": groups[keep],
         }
 
         if name in _RATIO_METHODS:
-            cov = sandwich(
+            cov, effective = sandwich(
                 **votes,
                 ties=points[keep] * ties[keep] if name == newman.__name__ else np.zeros(keep.sum()),
                 scores=scores,
@@ -376,21 +428,35 @@ def covariance(
                 smoothing=arguments.get("smoothing", 0.0),
             )
         else:
-            cov = linearized(name, **votes, scores=scores, damping=arguments.get("damping", 0.0))
+            cov, effective = linearized(name, **votes, scores=scores, damping=arguments.get("damping", 0.0))
 
-    order = labels.get_indexer(result.scores.index)
-    cov = cov[np.ix_(order, order)]
-    warn_if_constant(result.scores.index[np.diag(cov) == 0], "all comparisons, or clusters, change them equally")
-
-    return CovarianceResult(
-        result=result,
-        scores=result.scores.transform(np.log) if name in _RATIO_METHODS else result.scores,
-        cov=pd.DataFrame(cov, index=result.scores.index, columns=result.scores.index),
-        n_clusters=len(np.unique(groups[keep])),
-        effective_clusters=_effective_clusters(xs_indexed, ys_indexed, weights_array, groups, keep, index)[
-            result.scores.index
-        ],
+    best = result.scores.index
+    return (
+        pd.DataFrame(cov, index=labels, columns=labels).loc[best, best],
+        pd.DataFrame(effective.astype(np.int64), index=labels, columns=labels).loc[best, best],
     )
+
+
+def _warn_if_one_sided(
+    xs: npt.NDArray[np.uintp],
+    ys: npt.NDArray[np.uintp],
+    winners: npt.NDArray[np.uint8],
+    points: npt.NDArray[np.float64],
+    total: int,
+) -> None:
+    """Warn that no resample changes the win rate of the pairs where one element won every comparison."""
+    matrix = np.zeros((total, total))
+    np.add.at(matrix, (xs, ys), points * (winners != Winner.Y))
+    np.add.at(matrix, (ys, xs), points * (winners != Winner.X))
+    one_sided = int(np.sum(win_rates(matrix) == 1.0))
+
+    if one_sided:
+        warnings.warn(
+            f"{one_sided} pairs have a win rate of 0 or 1 that no resample changes, so the intervals can be "
+            "too narrow; covariance corrects this",
+            UserWarning,
+            stacklevel=3,
+        )
 
 
 def _points(
@@ -419,18 +485,32 @@ def _counted(
     return weights if name == counting.__name__ else _points(arguments, winners, weights)
 
 
-def _effective_clusters(
-    xs: npt.NDArray[np.uintp],
-    ys: npt.NDArray[np.uintp],
-    weights: npt.NDArray[np.float64],
+def _bootstrap_clusters(
+    known: tuple[str, dict[str, Any]] | None,
+    result: Result,
+    comparisons: tuple[npt.NDArray[Any], ...],
+    index: pd.Index,
     groups: npt.NDArray[np.int64],
     keep: npt.NDArray[np.bool_],
-    index: pd.Index,
-) -> pd.Series[int]:
-    """Return the effective number of clusters of the counted comparisons of every element."""
-    elements = np.concatenate((xs[keep], ys[keep])).astype(np.intp)
-    sizes, clusters = np.tile(weights[keep], 2), np.tile(groups[keep], 2)
-    return pd.Series(count_clusters(elements, clusters, sizes, len(index))[1], index=index, name="effective_clusters")
+    solver: SolverName,
+) -> pd.DataFrame:
+    """Return the effective number of clusters of every difference of two bootstrapped scores."""
+    best = result.scores.index
+
+    if known is None or known[0] == elo.__name__:
+        xs, ys, winners, weights = comparisons
+        elements = np.concatenate((xs[keep], ys[keep])).astype(np.intp)
+        sizes, clusters = np.tile(weights[keep], 2), np.tile(groups[keep], 2)
+        won = np.select([winners[keep] == Winner.X, winners[keep] == Winner.Y], [1.0, 0.0], 0.5)
+        amounts = sizes * np.concatenate((won, 1.0 - won))
+        own = count_clusters(elements, clusters, sizes, amounts, len(index))[1][index.get_indexer(best)]
+        return pd.DataFrame(np.minimum.outer(own, own), index=best, columns=best)
+
+    if len(np.unique(groups[keep])) > 1:
+        with contextlib.suppress(ScoreRangeError, WeightError):
+            return _closed_form(*known, result, comparisons, index, groups, keep, solver)[1]
+
+    return pd.DataFrame(2, index=best, columns=best)
 
 
 def _geometric_mean(scores: npt.NDArray[np.floating[Any]]) -> float:

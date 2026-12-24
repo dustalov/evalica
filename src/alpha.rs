@@ -548,6 +548,24 @@ pub fn pairable_units(matrix_indices: &ArrayView2<i64>) -> Vec<usize> {
         .collect()
 }
 
+/// The number of the groups with a unit whose ratings differ.
+#[must_use]
+pub fn n_disagreeing(matrix_indices: &ArrayView2<i64>, groups: &[usize]) -> usize {
+    matrix_indices
+        .rows()
+        .into_iter()
+        .zip(groups)
+        .filter(|(row, _)| {
+            let mut codes = row.iter().filter(|&&code| code >= 0);
+            codes
+                .next()
+                .is_some_and(|first| codes.any(|code| code != first))
+        })
+        .map(|(_, group)| group)
+        .collect::<BTreeSet<_>>()
+        .len()
+}
+
 /// Bootstrap Krippendorff's alpha by resampling whole units, or whole groups of them.
 ///
 /// Zapf et al. (2016) draw the units with replacement, each with all its ratings, and compute alpha again.

@@ -9,13 +9,10 @@ import numpy.typing as npt
 from scipy.special import expit
 
 from ._errors import LengthMismatchError, ScoreRangeError, WeightError
-from ._inputs import Winner, _check_non_negative
+from ._inputs import ROUNDING, Winner, _check_non_negative, effective_number
 
 SCORES_OUT_OF_RANGE = "the scores do not fit in floating-point numbers; use bradley_terry with smoothing > 0"
 """The message of the error raised when the scores overflow or vanish."""
-
-ROUNDING = 1e-12
-"""A standard error this small, relative to the score, is a rounding error."""
 
 WEAK_LINK = 1e-5
 """The smallest share of the comparisons of a group of elements that must be with the other elements.
@@ -140,6 +137,36 @@ def separation(matrix: npt.NDArray[np.floating]) -> list[list[int]]:
     return [[i for i in range(n) if leaders[i] == head] for head in order]
 
 
+def tie_parameter_exists(
+    win_matrix: npt.NDArray[np.floating],
+    tie_matrix: npt.NDArray[np.floating],
+) -> bool:
+    """
+    Return whether some cycle of results has more wins than ties, so the tie parameter of tied elements is finite.
+
+    A cycle follows a win from the winner to the loser and a tie either way.
+    """
+    if np.any((win_matrix > 0) & (win_matrix.T > 0)):
+        return True
+
+    # Albert and Anderson (1984), doi:10.1093/biomet/71.1.1: the estimate is finite unless some direction makes no
+    # result less likely. In Davidson's model, it raises log v by 1, keeps the log-scores of tied elements within 2,
+    # and puts every winner at least 2 above the loser; Bellman (1958), doi:10.1090/qam/102435, finds such log-scores
+    # unless a cycle of these limits is negative.
+    limits = np.where(win_matrix > 0, -2.0, np.where(tie_matrix > 0, 2.0, np.inf))
+    distances = np.zeros(len(limits))
+
+    for _ in range(len(limits)):
+        shorter = np.minimum(distances, np.min(distances[:, np.newaxis] + limits, axis=0))
+
+        if np.array_equal(shorter, distances):
+            return False
+
+        distances = shorter
+
+    return True
+
+
 def weakly_linked(matrix: npt.NDArray[np.floating], smoothing: float) -> list[list[int]]:
     """
     Return the groups of elements that were hardly compared with each other; the scores can be found with one group.
@@ -237,7 +264,8 @@ def bradley_terry(
 
             scores_new /= np.mean(scores_new) if smoothing > 0 else np.exp(np.mean(np.log(scores_new)))
 
-            converged = bool(np.linalg.norm(scores_new - scores) < tolerance)
+            # The intervals and the ranks come from the log-scores, so a small score must settle as well as a large one.
+            converged = bool(np.max(np.abs(np.log(scores_new / scores))) < tolerance)
 
             scores[:] = scores_new
 
@@ -268,7 +296,7 @@ def newman(
         while not converged and iterations < limit:
             iterations += 1
 
-            scores_old = scores.copy()
+            scores_old, v_old = scores.copy(), v
 
             loss_share = 1 / (1 + v)
             tie_share = 1 - loss_share
@@ -304,7 +332,9 @@ def newman(
             v_denominator = np.sum(win_matrix * sqrt_scores_outer / common_denominator) * 2
             v = float(v_numerator / v_denominator)
 
-            converged = bool(np.max(np.abs(scores - scores_old)) < tolerance)
+            # The intervals and the ranks come from the log-scores, so a small score must settle as well as a large one.
+            settled = np.max(np.abs(np.log(scores / scores_old))) < tolerance
+            converged = bool(settled and abs(v - v_old) <= tolerance * v)
 
     return scores, v, iterations, converged
 
@@ -506,6 +536,35 @@ def _inverse(matrix: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     return inverse
 
 
+def effective_clusters(effects: npt.NDArray[np.float64], group: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
+    """
+    Return the effective number of clusters of every difference of two scores, but at least 2.
+
+    On the diagonal, it is the number of a score. The effects of every comparison (row) on the scores (columns)
+    come from the clusters coded in `group`.
+    """
+    n = effects.shape[1]
+    n_clusters = int(np.max(group, initial=0)) + 1
+    effects = effects / (np.max(np.abs(effects), initial=0.0) or 1.0)
+    sums = np.zeros((6, n, n))
+
+    for i in range(n):
+        differences = effects - effects[:, [i]]
+        differences[:, i] = effects[:, i]
+        apart, together, observed = np.zeros((3, n_clusters, n))
+        np.add.at(apart, group, differences**2)
+        np.add.at(together, group, np.abs(differences))
+        np.add.at(observed, group, differences)
+        parts = apart, together**2, observed**2, apart**2, apart * together**2, together**4
+        sums[:, i] = [part.sum(axis=0) for part in parts]
+
+    own = np.diag(sums[0])
+    # What rounding leaves of two equal effects is not an effect.
+    sums[:, sums[0] <= ROUNDING**2 * np.add.outer(own, own)] = 0.0
+
+    return effective_number(*sums)
+
+
 def sandwich(
     xs: npt.NDArray[np.int64],
     ys: npt.NDArray[np.int64],
@@ -516,18 +575,18 @@ def sandwich(
     scores: npt.NDArray[np.float64],
     v: float,
     smoothing: float,
-) -> npt.NDArray[np.float64]:
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
     """
     Return the clustered sandwich covariance of the log-scores of the Bradley-Terry and Newman methods.
 
-    The tie parameter `v` is 0 without ties.
+    The second value is what `effective_clusters` returns. The tie parameter `v` is 0 without ties.
     """
     n = len(scores)
     codes, group = np.unique(groups, return_inverse=True)
     n_clusters = len(codes)
 
     if not n:
-        return np.zeros((0, 0))
+        return np.zeros((0, 0)), np.zeros((0, 0), dtype=np.int64)
 
     if n_clusters < 2:  # noqa: PLR2004
         msg = "the comparisons must come from at least two clusters"
@@ -562,9 +621,10 @@ def sandwich(
 
     rescale = _rescaled(information)
 
-    contributions = np.zeros((n_clusters, n))
-    np.add.at(contributions, (group, xs), residual)
-    np.add.at(contributions, (group, ys), -residual)
+    comparison = np.arange(len(xs))
+    contributions = np.zeros((len(xs), n))
+    np.add.at(contributions, (comparison, xs), residual)
+    np.add.at(contributions, (comparison, ys), -residual)
     contributions *= rescale
 
     tie_information = tie_curvature.sum()
@@ -576,30 +636,32 @@ def sandwich(
         np.add.at(cross, ys, tie_curvature * lead)
         cross *= rescale
         slope = cross / tie_information
-        tie_residual = np.bincount(group, ties * decided - (wins + losses) * tied, n_clusters)
+        tie_residual = ties * decided - (wins + losses) * tied
 
         information -= np.outer(cross, slope)
         contributions -= np.outer(tie_residual, slope)
 
     bread = _inverse(information)
-    meat = n_clusters / (n_clusters - 1) * contributions.T @ contributions
+    clustered = np.zeros((n_clusters, n))
+    np.add.at(clustered, group, contributions)
+    meat = n_clusters / (n_clusters - 1) * clustered.T @ clustered
     bread *= rescale[:, np.newaxis]
     bread -= bread.mean(axis=0)
     cov: npt.NDArray[np.float64] = bread @ meat @ bread.T
 
-    return (cov + cov.T) / 2
+    return (cov + cov.T) / 2, effective_clusters(contributions @ bread.T, group)
 
 
 def _win_rate_effects(
     winners: npt.NDArray[np.int64],
     losers: npt.NDArray[np.int64],
     points: npt.NDArray[np.float64],
-    group: npt.NDArray[np.int64],
-    n_clusters: int,
+    comparison: npt.NDArray[np.int64],
+    groups: npt.NDArray[np.int64],
     matrix: npt.NDArray[np.float64],
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """
-    Return the effects of the clusters on the average win rates, and the covariance of the added comparisons.
+    Return the effects of the comparisons on the average win rates, and the covariance of the added comparisons.
 
     The variance of a win rate p after n independent comparisons is p(1 - p) / n. It vanishes when p is 0 or 1,
     which is common after few comparisons, so this p counts two more wins and two more losses.
@@ -610,10 +672,11 @@ def _win_rate_effects(
     opponents = met.sum(axis=1)
     shares = points / matrix[winners, losers] * rates[winners, losers]
 
-    # Carter, Schnepel, and Steigerwald (2017), doi:10.1162/REST_a_00639: one over the effective number of clusters,
-    # here of those that compared each pair.
+    # Cameron and Miller (2015), Section II, doi:10.3368/jhr.50.2.317: the variance of a mean of clusters that are
+    # perfectly correlated inside is that of one comparison times the sum of the squared shares of the clusters.
     pairs = np.minimum(winners, losers) * n + np.maximum(winners, losers)
-    _, first, cell = np.unique(pairs * n_clusters + group, return_index=True, return_inverse=True)
+    cells = pairs * (int(np.max(groups)) + 1) + groups[comparison]
+    _, first, cell = np.unique(cells, return_index=True, return_inverse=True)
     concentration = np.zeros((n, n))
     np.add.at(concentration, (winners[first], losers[first]), np.bincount(cell, shares) ** 2)
     concentration += concentration.T
@@ -623,9 +686,9 @@ def _win_rate_effects(
     adjusted = np.where(met, (rates + 2 * concentration) / more, 0.0)
     effect = shares * adjusted[losers, winners] / np.sqrt(more[winners, losers])
 
-    effects = np.zeros((n_clusters, n))
-    np.add.at(effects, (group, winners), effect / opponents[winners])
-    np.add.at(effects, (group, losers), -effect / opponents[losers])
+    effects = np.zeros((len(groups), n))
+    np.add.at(effects, (comparison, winners), effect / opponents[winners])
+    np.add.at(effects, (comparison, losers), -effect / opponents[losers])
 
     variances = 2 * concentration**2 * (adjusted**2 + adjusted.T**2) / more
     added: npt.NDArray[np.float64] = -variances / np.outer(opponents, opponents)
@@ -643,11 +706,12 @@ def linearized(
     groups: npt.NDArray[np.int64],
     scores: npt.NDArray[np.float64],
     damping: float,
-) -> npt.NDArray[np.float64]:
+) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
     """
     Return the clustered covariance of the scores of the counting, average win rate, eigenvector, and PageRank methods.
 
-    The effect of a comparison is its weight times the derivative of the scores with respect to this weight.
+    The second value is what `effective_clusters` returns. The effect of a comparison is its weight times
+    the derivative of the scores with respect to this weight.
     A tie is a win for each side.
     """
     n = len(scores)
@@ -655,7 +719,7 @@ def linearized(
     n_clusters = len(codes)
 
     if not n:
-        return np.zeros((0, 0))
+        return np.zeros((0, 0)), np.zeros((0, 0), dtype=np.int64)
 
     if n_clusters < 2:  # noqa: PLR2004
         msg = "the comparisons must come from at least two clusters"
@@ -665,7 +729,7 @@ def linearized(
     won = points > 0
     points = points[won]
     winners, losers = np.concatenate((xs, ys))[won], np.concatenate((ys, xs))[won]
-    group = np.concatenate((group, group))[won]
+    comparison = np.tile(np.arange(len(xs)), 2)[won]
 
     if method == "counting":
         _check_squares(points)
@@ -673,16 +737,14 @@ def linearized(
     matrix = np.zeros((n, n))
     np.add.at(matrix, (winners, losers), points)
 
-    effects: npt.NDArray[np.float64] = np.zeros((n_clusters, n))
+    effects: npt.NDArray[np.float64] = np.zeros((len(xs), n))
     added: npt.NDArray[np.float64] = np.zeros((n, n))
 
     if method == "counting":
-        # The effects of the clusters on a sum add up to the sum itself, not to zero.
-        np.add.at(effects, (group, winners), points)
-        effects -= effects.mean(axis=0)
+        np.add.at(effects, (comparison, winners), points)
 
     elif method == "average_win_rate":
-        effects, added = _win_rate_effects(winners, losers, points, group, n_clusters, matrix)
+        effects, added = _win_rate_effects(winners, losers, points, comparison, group, matrix)
 
     elif method == "pagerank":
         # Langville and Meyer (2004), Eq. (5.2), doi:10.1080/15427951.2004.10129091:
@@ -691,9 +753,9 @@ def linearized(
         totals = matrix.sum(axis=0)
         shares = np.divide(matrix, totals, out=np.full((n, n), 1 / n), where=totals > 0)
         effect = points / totals[losers] * scores[losers]
-        lost = np.zeros((n_clusters, n))
-        np.add.at(effects, (group, winners), effect)
-        np.add.at(lost, (group, losers), effect)
+        lost = np.zeros((len(xs), n))
+        np.add.at(effects, (comparison, winners), effect)
+        np.add.at(lost, (comparison, losers), effect)
         effects = damping * (effects - lost @ shares.T) @ np.linalg.inv(np.eye(n) - damping * shares).T
 
     else:
@@ -704,16 +766,23 @@ def linearized(
         matrix /= scale
         eigenvalue = scores @ matrix @ scores
         bordered = np.block([[eigenvalue * np.eye(n) - matrix, scores[:, np.newaxis]], [scores, np.zeros(1)]])
-        np.add.at(effects, (group, winners), points / scale * scores[losers])
+        np.add.at(effects, (comparison, winners), points / scale * scores[losers])
         effects = effects @ np.linalg.inv(bordered)[:n, :n].T
+
+    clustered = np.zeros((n_clusters, n))
+    np.add.at(clustered, group, effects)
+
+    if method == "counting":
+        # The effects of the clusters on a sum add up to the sum itself, not to zero.
+        clustered -= clustered.mean(axis=0)
 
     # Efron (1981), doi:10.1093/biomet/68.3.589: the infinitesimal jackknife, which is the delta method;
     # clusters as in `svyrecvar` of the R package survey, after Binder (1983), doi:10.2307/1402588.
-    cov: npt.NDArray[np.float64] = n_clusters / (n_clusters - 1) * (effects.T @ effects + added)
+    cov: npt.NDArray[np.float64] = n_clusters / (n_clusters - 1) * (clustered.T @ clustered + added)
     constant = np.sqrt(np.diag(cov)) <= ROUNDING * np.abs(scores)
     cov[constant, :] = cov[:, constant] = 0.0
 
-    return (cov + cov.T) / 2
+    return (cov + cov.T) / 2, effective_clusters(effects, group)
 
 
 def _check_squares(points: npt.NDArray[np.float64]) -> None:

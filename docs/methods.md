@@ -8,16 +8,31 @@ All the pairwise methods take the same input: who was compared with whom, and wh
 | `newman` | Bradley–Terry with a tie parameter | no | closed form, or bootstrap | data with many ties |
 | `elo` | ratings drift as games are played | yes | bootstrap | streams of games, where recency matters |
 | `counting` | nothing: the number of wins | no | closed form, or bootstrap | a baseline |
-| `average_win_rate` | nothing: the mean win rate over the opponents met | no | bootstrap, or closed form with many votes per pair | a baseline |
+| `average_win_rate` | nothing: the mean win rate over the opponents met | no | closed form, or bootstrap with many votes per pair | a baseline |
 | `eigen`, `pagerank` | beating strong opponents counts more | no | closed form, or bootstrap | graphs of comparisons, such as tournaments |
 
 ## Start with Bradley–Terry
 
-The Bradley–Terry model ([Bradley and Terry, 1952](https://doi.org/10.2307/2334029)) gives every model a strength and the probability that one beats another. Its scores are maximum-likelihood estimates, so they do not depend on the order of the votes, and their covariance has a closed form: `covariance` gives it, and `rank_intervals` turns it into ranks you can report. Evalica fits it with the iteration of [Newman (2023)](https://jmlr.org/papers/v24/22-1086.html), which converges in a few iterations on real data: 9 on the 6,124 WebDev Arena votes in the [case study](case-studies/webdev-arena.ipynb).
+The Bradley–Terry model ([Bradley and Terry, 1952](https://doi.org/10.2307/2334029)) gives every model a strength and the probability that one beats another. Its scores are maximum-likelihood estimates, so they do not depend on the order of the votes, and their covariance has a closed form: `covariance` gives it, and `rank_intervals` turns it into ranks you can report. Evalica fits it with the iteration of [Newman (2023)](https://jmlr.org/papers/v24/22-1086.html), which converges in a few iterations on real data: 8 on the 6,124 WebDev Arena votes in the [case study](case-studies/webdev-arena.ipynb). It stops when no log-score moves by the `tolerance`, 10⁻⁶, or more, so a small score is as exact as a large one. The more weakly the models are linked, the more iterations it needs, up to a few thousand; the limit is 10,000, as in [choix](https://choix.lum.li/en/latest/api.html), and reaching it raises a `ConvergenceWarning`.
 
 Chatbot Arena switched from Elo to Bradley–Terry for these reasons ([LMSYS, 2023](https://lmsys.org/blog/2023-12-07-leaderboard/)), and the Arena leaderboards still use it.
 
 A tie counts as half a win for each side; change `win_weight` and `tie_weight` to count it otherwise. `newman` estimates how likely ties are instead of fixing their weight. This is the model of [Davidson (1970)](https://doi.org/10.1080/01621459.1970.10481082), and `covariance` takes it too: the uncertainty of the tie parameter is part of the result, and without ties, the covariance is the one of Bradley–Terry.
+
+The tie parameter exists only when the votes contradict each other more often than they tie: follow each win from the winner to the loser and each tie either way, and some cycle must have more wins than ties. Otherwise, more ties and larger differences always fit the votes better, so no estimate is the best ([Albert and Anderson, 1984](https://doi.org/10.1093/biomet/71.1.1)), and `newman` raises `ScoresUndefinedError`. This happens with few votes, for example when one model won once, tied once and never lost, where `bradley_terry` still has scores:
+
+```pycon
+>>> import evalica
+>>> from evalica import Winner
+>>> votes = (["a", "a"], ["b", "b"], [Winner.X, Winner.Draw])
+>>> evalica.newman(*votes)
+Traceback (most recent call last):
+    ...
+evalica._errors.ScoresUndefinedError: the tie parameter does not exist because no cycle of results has more wins than ties; use bradley_terry
+>>> evalica.bradley_terry(*votes).scores.round(2).to_dict()
+{'a': 1.73, 'b': 0.58}
+
+```
 
 Both methods place two groups of models relative to each other only by the votes between the groups. When these are less than 0.001% of the votes of the smaller group, the iterations would stop before they find its place, so the methods raise `ScoresUndefinedError` and name the groups: collect more votes between them, or rank each group alone.
 
@@ -64,7 +79,37 @@ c         3          3
 
 ```
 
-For Bradley–Terry and Newman, the closed form is the sandwich covariance of a maximum-likelihood estimate. The other methods have no likelihood, so `covariance` sums how much each vote moves the scores, to first order. This is the infinitesimal jackknife, also known as the delta method ([Efron, 1981](https://doi.org/10.1093/biomet/68.3.589)), and with many votes it agrees with the bootstrap; the [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two for every method. It sums the votes within clusters as the R package [survey](https://cran.r-project.org/package=survey) does. For `eigen`, the derivatives are those of the leading eigenvector ([Fercoq, 2014](https://doi.org/10.1016/j.apnum.2012.12.006), Proposition 6), and for `pagerank`, those of its linear system ([Langville and Meyer, 2004](https://doi.org/10.1080/15427951.2004.10129091), Eq. 5.2). For `average_win_rate`, the covariance is corrected for pairs of models with few votes; see [Few Comparisons](uncertainty.md#few-comparisons). `elo` has no closed form here, as its ratings depend on the order of the votes.
+For Bradley–Terry and Newman, the closed form is the sandwich covariance of a maximum-likelihood estimate. It uses what the votes did rather than what the model expects of them, so it stays right when the model is wrong, for example when which model wins depends on the prompt ([White, 1982](https://doi.org/10.2307/1912526)). For Bradley–Terry, it takes a few lines:
+
+```pycon
+>>> import numpy as np
+>>> models = closed_form.scores.index
+>>> sides = np.array([[(x == m) - (y == m) for m in models] for x, y in zip(xs, ys)], dtype=float)
+>>> won = np.select([[w == X for w in winners], [w == Y for w in winners]], [1.0, 0.0], 0.5)
+>>> p = 1 / (1 + np.exp(-sides @ closed_form.scores))
+>>> bread = np.linalg.pinv(sides.T @ (sides * (p * (1 - p))[:, None]))  # the inverse of the information
+>>> effects = (won - p)[:, None] * sides @ bread  # of every vote on the log-scores
+>>> n = len(xs)
+>>> bool(np.allclose(n / (n - 1) * effects.T @ effects, closed_form.cov))
+True
+
+```
+
+With clusters, the effects are summed within them first, and n is the number of clusters. The other methods have no likelihood, so `covariance` sums how much each vote moves the scores, to first order. This is the infinitesimal jackknife, also known as the delta method ([Efron, 1981](https://doi.org/10.1093/biomet/68.3.589)), and with many votes it agrees with the bootstrap; the [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two for every method. It sums the votes within clusters as the R package [survey](https://cran.r-project.org/package=survey) does. The same can be had, slowly, by changing the weight of each vote a little; here for PageRank:
+
+```pycon
+>>> from evalica import pagerank
+>>> step = 1e-4 * np.eye(n)
+>>> def scores(weights):
+...     return pagerank(xs, ys, winners, weights=weights, tolerance=1e-14).scores[models].to_numpy()
+>>> effects = np.array([(scores(1 + step[i]) - scores(1 - step[i])) / 2e-4 for i in range(n)])
+>>> closed_form = covariance(pagerank, xs, ys, winners, tolerance=1e-14).cov.loc[models, models]
+>>> bool(np.allclose(n / (n - 1) * effects.T @ effects, closed_form, rtol=1e-4))
+True
+
+```
+
+The derivatives themselves have closed forms. For `eigen`, the derivatives are those of the leading eigenvector ([Fercoq, 2014](https://doi.org/10.1016/j.apnum.2012.12.006), Proposition 6), and for `pagerank`, those of its linear system ([Langville and Meyer, 2004](https://doi.org/10.1080/15427951.2004.10129091), Eq. 5.2). The first order is not enough when a few comparisons outweigh all the others: with weights that differ by factors of thousands, PageRank made a false claim in 8% of our simulated leaderboards instead of 5%. For `average_win_rate`, the covariance is corrected for pairs of models with few votes; see [Few Comparisons](uncertainty.md#few-comparisons). `elo` has no closed form here, as its ratings depend on the order of the votes.
 
 The scores of `counting` are sums, so a model that was shown more often has a higher score, and the uncertainty includes how often each model was shown.
 

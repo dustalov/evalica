@@ -58,15 +58,16 @@ fn check_scores(scores: &ArrayView1<f64>) -> Result<(), Error> {
     Ok(())
 }
 
-/// The number of clusters of every element from one number for all or one per element, infinite when not known.
-fn cluster_counts(n_clusters: Option<&[usize]>, n: usize) -> Result<Array1<f64>, Error> {
+/// The number of clusters of every difference, and of every element on the diagonal, infinite when not known,
+/// from one number for all, one per element, or one per difference, row-major.
+fn cluster_counts(n_clusters: Option<&[usize]>, n: usize) -> Result<Array2<f64>, Error> {
     let Some(counts) = n_clusters else {
-        return Ok(Array1::from_elem(n, f64::INFINITY));
+        return Ok(Array2::from_elem((n, n), f64::INFINITY));
     };
 
-    if counts.len() != 1 && counts.len() != n {
+    if ![1, n, n * n].contains(&counts.len()) {
         return Err(Error::Value(format!(
-            "n_clusters must be one number or have {n} values, not ({},)",
+            "n_clusters must be one number, or have {n} or {n} x {n} values, not ({},)",
             counts.len()
         )));
     }
@@ -77,9 +78,22 @@ fn cluster_counts(n_clusters: Option<&[usize]>, n: usize) -> Result<Array1<f64>,
         ));
     }
 
-    Ok(Array1::from_shape_fn(n, |i| {
-        counts[i % counts.len()] as f64
-    }))
+    let counts = Array2::from_shape_fn((n, n), |(i, j)| {
+        if counts.len() == n * n {
+            counts[i * n + j]
+        } else {
+            // Derrick et al. (2016), <https://doi.org/10.20982/tqmp.12.1.p030>: the variances of two independent
+            // scores add up, so their difference never has fewer effective clusters, nor degrees of freedom,
+            // than the score with fewer.
+            counts[i % counts.len()].min(counts[j % counts.len()])
+        }
+    });
+
+    if counts != counts.t() {
+        return Err(Error::Value("n_clusters must be symmetric".to_owned()));
+    }
+
+    Ok(counts.mapv(|count| count as f64))
 }
 
 /// Checks bootstrap draws (resamples × elements) against the scores.
@@ -149,7 +163,7 @@ pub fn rank_draws(
     let deviations = draws - scores;
     let (stderr, common) = pair_stderr(scores, &deviations.t().as_standard_layout().view());
     let degrees = Array2::from_shape_fn(common.dim(), |(i, j)| {
-        counts[i].min(counts[j]).min(common[[i, j]]) - 1.0
+        counts[[i, j]].min(common[[i, j]]) - 1.0
     });
     let ranks = clearly_better(scores, &stderr, &degrees, confidence_level, simultaneous);
     let mut low = Array1::zeros(scores.len());
@@ -222,16 +236,18 @@ pub fn check_covariance(scores: &ArrayView1<f64>, cov: &ArrayView2<f64>) -> Resu
 
 /// Finds the rank intervals from a covariance of the scores, as `evalica.rank_intervals(scores, cov=...)` in Python.
 ///
-/// `n_clusters` is the number of independent clusters behind the covariance, one for all the elements or one
-/// per element, such as `effective_clusters` of [`crate::covariance::Covariance`]; every item or comparison without
-/// a cluster is its own. The t-test of a pair has the smaller of its two numbers minus 1 degrees of freedom,
-/// and without the numbers, it is normal. A difference whose estimated standard error is 0 has no t-test and
+/// `n_clusters` is the number of independent clusters behind the covariance: one for all the elements, one
+/// per element, or a row-major matrix with one per difference and those of the elements on the diagonal, such as
+/// `effective_clusters` of [`crate::covariance::Covariance`]; every item or comparison without a cluster is its own.
+/// The t-test of a pair has the number of its difference, or the smaller of those of its elements, minus 1 degrees
+/// of freedom, and without the numbers, it is normal. A difference whose estimated standard error is 0 has no t-test and
 /// gives no claim.
 ///
 /// Every ordered pair of elements gets a one-sided t-test of whether the first is better than the second, and
 /// the correction of Holm (1979) keeps the probability of any false claim below `1 - confidence_level`, whatever
-/// the dependence between the tests; the t-tests themselves are approximate, and so is this level. Mogstad et al. (2024) turn such claims into rank intervals, and Bazylik
-/// et al. (2024, Theorem 2.1 and Algorithm 2.1) prove that any tests with that property give valid ones.
+/// the dependence between the tests; the t-tests themselves are approximate, and so is this level.
+/// Mogstad et al. (2024) turn such claims into rank intervals, and Bazylik et al. (2024, Theorem 2.1 and
+/// Algorithm 2.1) prove that any tests with that property give valid ones.
 /// With `simultaneous`, the ranks hold for all the elements at once; otherwise the pairs of each element are
 /// corrected alone, and a pair counts as better only when the tests of both elements agree.
 ///
@@ -288,12 +304,14 @@ pub(crate) fn rank_checked_covariance(
             0.0
         }
     });
-    let degrees = Array2::from_shape_fn((n, n), |(i, j)| counts[i].min(counts[j]) - 1.0);
+    let degrees = &counts - 1.0;
     let ranks = clearly_better(scores, &stderr, &degrees, confidence_level, simultaneous);
     // Cameron and Miller (2015), Section VI: Student's t with C - 1 degrees of freedom.
-    let margin = Zip::from(&counts).and(&variance).map_collect(|&count, &v| {
-        critical_value(count - 1.0, (1.0 - confidence_level) / 2.0) * v.max(0.0).sqrt()
-    });
+    let margin = Zip::from(counts.diag())
+        .and(&variance)
+        .map_collect(|&count, &v| {
+            critical_value(count - 1.0, (1.0 - confidence_level) / 2.0) * v.max(0.0).sqrt()
+        });
 
     Ok(CovarianceRanks {
         ranks,
@@ -637,6 +655,9 @@ mod tests {
         assert!(better(1.961, None) && !better(1.959, None));
         assert!(better(3.183, Some(&[4][..])) && !better(3.181, Some(&[4])));
         assert!(better(3.183, Some(&[4, 100])) && !better(3.181, Some(&[4, 100])));
+        // The difference has its own number, whatever those of the scores are.
+        let matrix = Some(&[100, 4, 4, 100][..]);
+        assert!(better(3.183, matrix) && !better(3.181, matrix));
 
         // With 6, the first step needs 2.394 (0.05 / 6), and the second, with 4 left after two rejections, 2.241.
         assert_eq!(
@@ -707,7 +728,13 @@ mod tests {
         );
         assert_eq!(
             error(&[2, 2]),
-            Error::Value("n_clusters must be one number or have 3 values, not (2,)".to_owned())
+            Error::Value(
+                "n_clusters must be one number, or have 3 or 3 x 3 values, not (2,)".to_owned()
+            )
+        );
+        assert_eq!(
+            error(&[5, 2, 5, 3, 5, 5, 5, 5, 5]),
+            Error::Value("n_clusters must be symmetric".to_owned())
         );
     }
 

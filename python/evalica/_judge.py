@@ -54,11 +54,24 @@ def judge_check(
     This is the alternative annotator test of Calderon et al. (ACL 2025). Each annotator is left out in turn.
     On every item, the judge and the left-out annotator are scored by how well they match the remaining humans.
     The judge replaces that annotator when it matches at least as often, up to `epsilon`, by a one-sided t-test.
+    Unlike the paper, the t-test counts one more item that the judge wins and one that the annotator wins,
+    as Bonett and Price (2012) do for paired proportions. When the annotator rarely wins, the difference hardly
+    varies, or not at all, and the plain t-test takes that as certainty: with 30 items, it can accept a judge
+    that is worse by just `epsilon=0.1` in 18% of the cases at the 5% level, and the corrected one in 4%.
     The p-values are corrected by Benjamini-Yekutieli at the rate `q`. The judge passes when it replaces at least
     half of the annotators.
 
     Only items with a judge label and at least two human labels count. The authors recommend 50-100 such items;
     use `epsilon=0.2` for expert annotators and 0.1 for crowd workers.
+
+    Quote:
+        Calderon, N., Reichart, R., Dror, R.: The Alternative Annotator Test for LLM-as-a-Judge: How to Statistically
+        Justify Replacing Human Annotators with LLMs. In: Proceedings of the 63rd Annual Meeting of the Association
+        for Computational Linguistics, pp. 16051--16081 (2025). <https://doi.org/10.18653/v1/2025.acl-long.782>
+
+        Bonett, D.G., Price, R.M.: Adjusted Wald Confidence Interval for a Difference of Binomial Proportions Based on
+        Paired Data. Journal of Educational and Behavioral Statistics 37(4), 479--488 (2012).
+        <https://doi.org/10.3102/1076998611411915>
 
     Args:
         judge: The judge labels by item.
@@ -186,14 +199,12 @@ def _score(label: npt.NDArray[np.float64], others: npt.NDArray[np.float64], scor
 
 
 def _p_value(differences: npt.NDArray[np.float64], epsilon: float) -> float:
-    """One-sided t-test that the mean difference is below epsilon; a constant difference decides by itself."""
-    mean = differences.mean()
-    spread = differences.std(ddof=1)
+    """One-sided t-test that the mean difference is below epsilon, after one more win for each side."""
+    # Bonett and Price (2012), doi:10.3102/1076998611411915: add one item to each kind of disagreement of two paired
+    # proportions, as Agresti and Caffo (2000) do for independent ones.
+    adjusted = np.append(differences, [1.0, -1.0])
+    statistic = (adjusted.mean() - epsilon) / (adjusted.std(ddof=1) / np.sqrt(len(adjusted)))
 
-    if spread == 0:
-        return 0.0 if mean < epsilon else 1.0
-
-    statistic = (mean - epsilon) / (spread / np.sqrt(len(differences)))
     return float(stdtr(len(differences) - 1, statistic))
 
 

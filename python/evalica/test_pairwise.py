@@ -914,6 +914,28 @@ def test_bootstrap_missing_draws(bootstrap_method: Literal["percentile", "basic"
     assert np.isfinite(result.high).all()
 
 
+@pytest.mark.parametrize("solver", ["pyo3", "naive"])
+def test_bootstrap_of_one_sided_pairs(solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    xs, ys = ["a", "a", "b", "a"] * 10, ["b", "c", "c", "b"] * 10
+    X, Y, draw = evalica.Winner.X, evalica.Winner.Y, evalica.Winner.Draw  # noqa: N806
+    one_sided, mixed = [X, Y, X, draw] * 10, [X, Y, X, Y, Y, X, Y, X] * 5
+
+    def bootstrap(method: evalica.RankingMethod[str], winners: list[evalica.Winner]) -> list[str]:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            evalica.bootstrap(method, xs, ys, winners, solver=solver, n_resamples=20, random_state=0)
+
+        return [str(warning.message) for warning in caught if "win rate of 0 or 1" in str(warning.message)]
+
+    (message,) = bootstrap(evalica.average_win_rate, one_sided)
+    assert message.startswith("2 pairs have a win rate of 0 or 1 that no resample changes")
+    assert not bootstrap(evalica.average_win_rate, mixed)
+    assert not bootstrap(evalica.counting, one_sided)
+
+
 def test_bootstrap_bca_undefined() -> None:
     xs = ["a", "b", "c", "a", "b"]
     ys = ["b", "c", "a", "b", "c"]

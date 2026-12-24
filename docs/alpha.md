@@ -131,6 +131,17 @@ console.log(`${estimate} ± ${stderr}, 95% CI [${low}, ${high}]`);
 :::
 ::::
 
+The interval assumes the following:
+
+| Assumption | Reasonable when | Otherwise |
+|---|---|---|
+| The units are a random sample of those you care about | they were drawn at random | the interval describes only units like these |
+| The units are independent | each has its own text, image or conversation | pass what they share as [clusters](#related-units) |
+| There are enough units | 30 or more | Evalica warns |
+| The raters disagree often enough | in ten units or more | Evalica warns; see [Rare Disagreement](#rare-disagreement) |
+| The raters are the ones you ask about | the same people label the rest of the data | the interval does not cover other raters; have more people rate |
+| A rating is missing for a reason unrelated to it | the units were split among the raters at random | raters who skip what they find hard make alpha too high |
+
 Eleven units are few, so the interval is wide. With fewer than 30, Evalica also warns that the interval can be too narrow: [Hughes (2022)](https://arxiv.org/abs/2210.13265) and [Zapf et al. (2016)](https://doi.org/10.1186/s12874-016-0200-9) both found this for alpha with few units, and 30 is the limit that `leaderboard` uses for [clusters](uncertainty.md#dependent-items).
 
 ### Related Units
@@ -189,6 +200,46 @@ The scale matters when the raters almost always agree. Three raters report one o
 {"Fisher's z": 0.96, 'alpha ± t · stderr': 0.935, 'bootstrap': 0.924}
 
 ```
+
+In both rows with t, the margin is 1.98 standard errors. On the scale of Fisher's z, the standard error is divided by 1 − alpha², the derivative of atanh:
+
+```pycon
+>>> margin = t.ppf(0.975, 99) * result.stderr / (1 - result.alpha**2)
+>>> low, high = np.tanh(np.arctanh(result.alpha) + np.array([-margin, margin]))
+>>> bool(np.isclose(low, result.low) and np.isclose(high, result.high))
+True
+
+```
+
+### Rare Disagreement
+
+All that alpha knows about the disagreement comes from the units where the raters disagree. When these are few, their number is as uncertain as that of any rare event, however many units agree, and textbooks ask for ten cases before they take a proportion as normal ([Brown et al., 2001](https://doi.org/10.1214/ss/1009213286)). So `alpha_confidence_interval` and `alpha_bootstrap` warn below ten such units, or clusters with them. Take three raters who are right 99% of the time about two labels, one of which is right for 2% or 50% of the units, and count how often the interval from 100 units contains the true alpha:
+
+```pycon
+>>> def coverage(share, n_units=100, accuracy=0.99, n_studies=1000):
+...     seen = share * accuracy + (1 - share) * (1 - accuracy)
+...     truth = 1 - accuracy * (1 - accuracy) / (seen * (1 - seen))
+...     hits, disagreements = 0, 0
+...     for _ in range(n_studies):
+...         labels = rng.random(n_units) < share
+...         ratings = np.where(rng.random((3, n_units)) < accuracy, labels, ~labels).astype(int)
+...         if ratings.min() == ratings.max():  # alpha is undefined
+...             continue
+...         result = alpha_confidence_interval(pd.DataFrame(ratings))
+...         hits += result.low <= truth <= result.high
+...         disagreements += (ratings.min(axis=0) != ratings.max(axis=0)).sum()
+...     return {
+...         "covered": round(hits / n_studies, 2),
+...         "units with disagreement": round(float(disagreements / n_studies), 1),
+...     }
+>>> {f"label with {share:.0%}": coverage(share) for share in [0.02, 0.5]}
+{'label with 2%': {'covered': 0.8, 'units with disagreement': 3.0}, 'label with 50%': {'covered': 0.93, 'units with disagreement': 2.9}}
+>>> coverage(0.02, n_units=1000)
+{'covered': 0.95, 'units with disagreement': 29.5}
+
+```
+
+Here, three disagreements are too few, and thirty are enough. Other raters and labels can need more, so ten is a warning, not a guarantee. The remedy is more units.
 
 ### Perfect Agreement
 

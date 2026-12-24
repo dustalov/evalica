@@ -67,6 +67,22 @@ def _value_counts(matrix_indices: npt.NDArray[np.int64], n_unique: int) -> npt.N
     return counts
 
 
+def _disagreeing(matrix_indices: npt.NDArray[np.int64]) -> npt.NDArray[np.bool_]:
+    """
+    Find the units whose ratings differ.
+
+    Args:
+        matrix_indices: The coded unit matrix with -1 for missing values; every unit has two or more ratings.
+
+    Returns:
+        Whether the ratings of every unit differ.
+
+    """
+    largest = np.max(matrix_indices, axis=1, keepdims=True)
+    result: npt.NDArray[np.bool_] = np.any((matrix_indices >= 0) & (matrix_indices != largest), axis=1)
+    return result
+
+
 def _coincidence_matrix(
     matrix_indices: npt.NDArray[np.int64],
     n_unique: int,
