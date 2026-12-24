@@ -27,7 +27,7 @@ Elo updates the ratings after every game, so the last games weigh more than the 
 
 `counting` and `average_win_rate` are easy to explain, but a model that met only weak opponents looks strong. They are a sanity check: if they disagree a lot with Bradley–Terry, look at who was paired with whom.
 
-`eigen` ([Bonacich, 1987](https://doi.org/10.1086/228631)) and `pagerank` ([Brin and Page, 1998](https://doi.org/10.1016/S0169-7552(98)00110-X)) score a model by the scores of the models it beat. They give no probability of winning.
+`eigen` ([Bonacich, 1987](https://doi.org/10.1086/228631)) and `pagerank` ([Brin and Page, 1998](https://doi.org/10.1016/S0169-7552(98)00110-X)) score a model by the scores of the models it beat. They give no probability of winning. Their scores also grow with the number of votes: in an arena with equally good models, a new one with few votes comes last, and its rank interval says so with confidence. The intervals measure the noise in the votes, not this. Use them when every model has about the same number of votes; otherwise, use Bradley–Terry.
 
 ## Getting Intervals for Any Method
 

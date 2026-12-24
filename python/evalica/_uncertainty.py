@@ -22,6 +22,7 @@ from ._inputs import (
     _clusters,
     _prepare,
     check_positive,
+    count_clusters,
     warn_if_constant,
     warn_if_few_clusters,
     warn_if_few_comparisons,
@@ -61,6 +62,7 @@ class BootstrapResult:
         index: The index of elements.
         n_resamples: The number of resamples.
         n_clusters: The number of clusters that the resamples draw from; without clusters, of the comparisons.
+        effective_clusters: The effective number of clusters of each element, as in `CovarianceResult`.
         confidence_level: The confidence level.
 
     """
@@ -74,6 +76,7 @@ class BootstrapResult:
     index: pd.Index
     n_resamples: int
     n_clusters: int
+    effective_clusters: pd.Series[int]
     confidence_level: float
 
 
@@ -171,7 +174,10 @@ def bootstrap(
 
         return scores
 
-    native = _native(method, options) if solver == "pyo3" else None
+    known = _native(method, options)
+    native = known if solver == "pyo3" else None
+    counted = weights_array if known is None else _counted(*known, winners_array, weights_array)
+    keep = (xs_indexed != ys_indexed) & (counted > 0)
 
     def draws_of(chunks: Iterable[npt.NDArray[np.int64]]) -> npt.NDArray[np.float64]:
         if native is None:
@@ -212,6 +218,7 @@ def bootstrap(
         index=index,
         n_resamples=n_resamples,
         n_clusters=n_groups,
+        effective_clusters=_effective_clusters(xs_indexed, ys_indexed, weights_array, groups, keep, index)[labels],
         confidence_level=confidence_level,
     )
 
@@ -226,6 +233,10 @@ class CovarianceResult:
         scores: The scores, best first; for Bradley-Terry and Newman, their logarithms, which sum to zero.
         cov: The covariance of these scores, with the rows and columns in the order of the scores.
         n_clusters: The number of clusters that have comparisons; without clusters, of these comparisons.
+        effective_clusters: The number of equal clusters worth as much as those of the comparisons of each element,
+            at least 2: (sum of n)² / (sum of n²) for the clusters with n comparisons, counted by their weights
+            (Carter et al., 2017). `rank_intervals` takes the degrees of freedom from it, so a model with few votes
+            gets a wide rank interval even when the others have many.
 
     """
 
@@ -233,6 +244,7 @@ class CovarianceResult:
     scores: pd.Series[float]
     cov: pd.DataFrame
     n_clusters: int
+    effective_clusters: pd.Series[int]
 
 
 def covariance(
@@ -265,8 +277,8 @@ def covariance(
     the covariance is the infinitesimal jackknife (Efron, 1981), also known as the delta method: the effect
     of every comparison on the scores, to first order, is summed within each cluster, as in the R package survey.
     This is what the bootstrap converges to with many comparisons. The average win rate needs many comparisons of
-    every pair, so fewer than 10 raise a warning. Elo depends on the order of the comparisons
-    and has no closed form here: use `bootstrap`.
+    every pair, so a warning names the elements with fewer than 10 per opponent. Elo depends on the order
+    of the comparisons and has no closed form here: use `bootstrap`.
 
     When all weights are multiplied by the same number, the covariance does not change, so weights say how much
     each comparison counts relative to the others. The counting scores are sums of the weights, so their
@@ -318,15 +330,11 @@ def covariance(
 
     xs_indexed, ys_indexed, winners_array, weights_array, index = _prepare(xs, ys, winners, weights, index)
     labels = index.difference(result.absent, sort=False)
-    ties = winners_array == Winner.Draw
-    points = weights_array * np.where(ties, arguments["tie_weight"], arguments["win_weight"])
-    # A comparison without points still counts in a sum, as the empty clusters in `svyrecvar` of the R package survey.
-    counted = weights_array if name == counting.__name__ else points
-    keep = (xs_indexed != ys_indexed) & (counted > 0)
+    keep = (xs_indexed != ys_indexed) & (_counted(name, arguments, winners_array, weights_array) > 0)
     warn_if_few_clusters(groups[keep], clustered=clusters is not None)
 
     if name == average_win_rate.__name__:
-        warn_if_few_comparisons(xs_indexed[keep], ys_indexed[keep])
+        warn_if_few_comparisons(xs_indexed[keep], ys_indexed[keep], index)
 
     cov: npt.NDArray[np.float64]
 
@@ -343,6 +351,7 @@ def covariance(
         )
     else:
         position = labels.get_indexer(index)
+        ties, points = winners_array == Winner.Draw, _points(arguments, winners_array, weights_array)
         scores: npt.NDArray[np.float64] = np.asarray(result.scores.reindex(labels), dtype=np.float64)
         wins, losses = points * (winners_array == Winner.X), points * (winners_array == Winner.Y)
 
@@ -377,7 +386,50 @@ def covariance(
         scores=result.scores.transform(np.log) if name in _RATIO_METHODS else result.scores,
         cov=pd.DataFrame(cov, index=result.scores.index, columns=result.scores.index),
         n_clusters=len(np.unique(groups[keep])),
+        effective_clusters=_effective_clusters(xs_indexed, ys_indexed, weights_array, groups, keep, index)[
+            result.scores.index
+        ],
     )
+
+
+def _points(
+    arguments: dict[str, Any],
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """Return the points that every comparison gives with the options of the method."""
+    points: npt.NDArray[np.float64] = weights * np.where(
+        winners == Winner.Draw, arguments["tie_weight"], arguments["win_weight"]
+    )
+    return points
+
+
+def _counted(
+    name: str,
+    arguments: dict[str, Any],
+    winners: npt.NDArray[np.uint8],
+    weights: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """
+    Return the points of every comparison, which are positive when the method counts it.
+
+    A comparison without points still counts in a sum, as the empty clusters in `svyrecvar` of the R package survey.
+    """
+    return weights if name == counting.__name__ else _points(arguments, winners, weights)
+
+
+def _effective_clusters(
+    xs: npt.NDArray[np.uintp],
+    ys: npt.NDArray[np.uintp],
+    weights: npt.NDArray[np.float64],
+    groups: npt.NDArray[np.int64],
+    keep: npt.NDArray[np.bool_],
+    index: pd.Index,
+) -> pd.Series[int]:
+    """Return the effective number of clusters of the counted comparisons of every element."""
+    elements = np.concatenate((xs[keep], ys[keep])).astype(np.intp)
+    sizes, clusters = np.tile(weights[keep], 2), np.tile(groups[keep], 2)
+    return pd.Series(count_clusters(elements, clusters, sizes, len(index))[1], index=index, name="effective_clusters")
 
 
 def _geometric_mean(scores: npt.NDArray[np.floating[Any]]) -> float:

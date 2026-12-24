@@ -6,6 +6,7 @@ use crate::Winner;
 use crate::checks::FEW_COMPARISONS;
 use crate::counting::win_rate;
 use crate::error::Error;
+use crate::leaderboard::ROUNDING;
 use crate::linalg::{inverse, pagerank_shares};
 use crate::method::{Comparisons, Fit, Method, PageRank};
 
@@ -20,10 +21,10 @@ pub struct Covariance {
     pub cov: Array2<f64>,
     /// The number of groups that have comparisons.
     pub n_clusters: usize,
+    /// The effective number of groups of every present element, for [`crate::leaderboard::rank_covariance`];
+    /// see [`effective_clusters`].
+    pub effective_clusters: Vec<usize>,
 }
-
-/// A standard error this small, relative to the score, is a rounding error.
-const ROUNDING: f64 = 1e-12;
 
 /// The number of clusters whose contributions are held in memory at once.
 const CLUSTERS_AT_ONCE: usize = 4096;
@@ -35,6 +36,7 @@ struct Comparison {
     win: f64,
     loss: f64,
     tie: f64,
+    weight: f64,
     group: usize,
 }
 
@@ -92,6 +94,7 @@ fn counted(
                 win,
                 loss,
                 tie,
+                weight: weights[i],
                 group: groups[i],
             });
         }
@@ -160,25 +163,120 @@ fn outer_products(
     product
 }
 
-/// The harmonic mean of the numbers of comparisons between the elements of every pair compared at all.
+/// The harmonic mean of the numbers of comparisons of every element with each of its opponents,
+/// infinite for an element without opponents.
 ///
-/// The variance of an average win rate grows with the mean of 1/n over the pairs, so it can be too small
+/// The variance of an average win rate grows with the mean of 1/n over the opponents, so it can be too small
 /// when this number is below [`FEW_COMPARISONS`].
 #[must_use]
-pub fn comparisons_per_pair(method: &Method, comparisons: &Comparisons) -> f64 {
+pub fn comparisons_per_opponent(method: &Method, comparisons: &Comparisons) -> Vec<f64> {
     let groups = vec![0; comparisons.xs.len()];
     let present = vec![true; comparisons.total];
     let mut counts = HashMap::new();
 
     for Comparison { x, y, .. } in counted(method, comparisons, &groups, &present).0 {
-        *counts.entry((x.min(y), x.max(y))).or_insert(0_usize) += 1;
+        *counts.entry([x.min(y), x.max(y)]).or_insert(0_usize) += 1;
     }
 
-    // The common factor keeps the sum exact when every pair has this number of comparisons.
+    // The common factor keeps the sums exact when every pair has this number of comparisons.
     let few = FEW_COMPARISONS as f64;
-    let sum: f64 = counts.values().map(|&count| few / count as f64).sum();
+    let (mut opponents, mut sums) = (vec![0.0; comparisons.total], vec![0.0; comparisons.total]);
 
-    few * counts.len() as f64 / sum
+    for (&pair, &count) in &counts {
+        for element in pair {
+            opponents[element] += 1.0;
+            sums[element] += few / count as f64;
+        }
+    }
+
+    opponents
+        .iter()
+        .zip(&sums)
+        .map(|(&count, &sum)| {
+            if sum > 0.0 {
+                few * count / sum
+            } else {
+                f64::INFINITY
+            }
+        })
+        .collect()
+}
+
+/// The number of equal clusters worth as much as those of the comparisons of every element, but at least 2.
+///
+/// A few large clusters decide the variance alone, so the t-tests with one degree of freedom less than all
+/// the clusters claim too much. With a common correlation inside the clusters, clusters of n comparisons each,
+/// counted by their weights, are worth (Σn)² / Σn² equal ones.
+///
+/// Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
+/// Heterogeneity. The Review of Economics and Statistics 99(4), 698--709 (2017).
+/// <https://doi.org/10.1162/REST_a_00639>
+///
+/// `groups` maps every comparison to its group.
+///
+/// # Errors
+///
+/// Returns an error if the numbers of comparisons and groups differ.
+pub fn effective_clusters(
+    method: &Method,
+    comparisons: &Comparisons,
+    groups: &[usize],
+) -> Result<Vec<usize>, Error> {
+    if groups.len() != comparisons.xs.len() {
+        return Err(Error::LengthMismatch);
+    }
+
+    let present = vec![true; comparisons.total];
+    let (kept, _) = counted(method, comparisons, groups, &present);
+    Ok(effective(&kept, comparisons.total))
+}
+
+/// The effective number of clusters of `n` elements from the comparisons that the method counts.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn effective(kept: &[Comparison], n: usize) -> Vec<usize> {
+    let mut largest = vec![0.0_f64; n];
+
+    for &Comparison { x, y, weight, .. } in kept {
+        largest[x] = largest[x].max(weight);
+        largest[y] = largest[y].max(weight);
+    }
+
+    let mut order: Vec<&Comparison> = kept.iter().collect();
+    order.sort_by_key(|comparison| comparison.group);
+
+    let (mut totals, mut squares) = (vec![0.0; n], vec![0.0; n]);
+    let mut sums = vec![0.0; n];
+
+    for cluster in order.chunk_by(|a, b| a.group == b.group) {
+        for &&Comparison { x, y, weight, .. } in cluster {
+            // A common factor of the weights of an element changes nothing but keeps their squares in range.
+            sums[x] += weight / largest[x];
+            sums[y] += weight / largest[y];
+        }
+
+        for element in cluster
+            .iter()
+            .flat_map(|comparison| [comparison.x, comparison.y])
+        {
+            let sum = std::mem::take(&mut sums[element]);
+            totals[element] += sum;
+            squares[element] += sum * sum;
+        }
+    }
+
+    totals
+        .iter()
+        .zip(&squares)
+        .map(|(total, square)| {
+            // Rounded down, but not for a rounding error.
+            let effective = if *square > 0.0 {
+                total * total / square
+            } else {
+                0.0
+            };
+            ((effective * (1.0 + 1e-9)) as usize).max(2)
+        })
+        .collect()
 }
 
 /// Estimates the covariance of the scores of a method, as `evalica.covariance` in Python.
@@ -238,11 +336,14 @@ pub fn covariance(
         (fit.scores.clone(), cov)
     };
 
+    let effective_clusters = effective(&kept, scores.len());
+
     Ok(Covariance {
         fit,
         scores,
         cov,
         n_clusters,
+        effective_clusters,
     })
 }
 
@@ -281,6 +382,7 @@ fn sandwich(
         loss,
         tie,
         group,
+        ..
     } in kept
     {
         let (win, loss, tie) = (win / scale, loss / scale, tie / scale);
@@ -479,7 +581,9 @@ fn check_squares(kept: &[Comparison]) -> Result<(), Error> {
 mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
 
-    use super::{CLUSTERS_AT_ONCE, Covariance, comparisons_per_pair, covariance};
+    use super::{
+        CLUSTERS_AT_ONCE, Covariance, comparisons_per_opponent, covariance, effective_clusters,
+    };
     use crate::Winner;
     use crate::error::Error;
     use crate::method::{BradleyTerry, Comparisons, Eigen, Elo, Method, Newman, PageRank};
@@ -606,17 +710,52 @@ mod tests {
     }
 
     #[test]
-    fn test_comparisons_per_pair() {
+    fn test_comparisons_per_opponent() {
         let (xs, ys) = ([0, 1, 1, 2, 2], [1, 0, 2, 1, 2]);
-        let comparisons = Comparisons::new(&xs, &ys, &[Winner::X; 5], 3);
-        assert_relative_eq!(
-            comparisons_per_pair(&Method::AverageWinRate, &comparisons),
-            2.0
-        );
+        let averages = |n: usize| {
+            let comparisons = Comparisons::new(&xs[..n], &ys[..n], &[Winner::X; 5][..n], 4);
+            comparisons_per_opponent(&Method::AverageWinRate, &comparisons)
+        };
 
-        let comparisons = Comparisons::new(&xs[..3], &ys[..3], &[Winner::X; 3], 3);
-        let average = comparisons_per_pair(&Method::AverageWinRate, &comparisons);
-        assert_relative_eq!(average, 4.0 / 3.0);
+        assert_eq!(averages(5), [2.0, 2.0, 2.0, f64::INFINITY]);
+        assert_relative_eq!(averages(3)[1], 4.0 / 3.0);
+    }
+
+    #[test]
+    fn test_effective_clusters() {
+        use Winner::{X, Y};
+
+        let xs = [0; 12];
+        let ys = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2];
+        let winners = [X, Y].repeat(6);
+        let groups = [0, 0, 0, 0, 1, 2, 3, 3, 3, 3, 3, 3];
+        let comparisons = Comparisons::new(&xs, &ys, &winners, 4);
+        let effective = |comparisons: &Comparisons, groups: &[usize]| {
+            effective_clusters(&BRADLEY_TERRY, comparisons, groups).unwrap()
+        };
+
+        // evalica.covariance(...).effective_clusters; an element without comparisons has the smallest number too.
+        assert_eq!(effective(&comparisons, &groups), [2, 2, 2, 2]);
+
+        let alone: Vec<usize> = (0..12).collect();
+        assert_eq!(effective(&comparisons, &alone), [12, 6, 6, 2]);
+
+        for factor in [1.0, 1e-300, 1e300] {
+            let weights = [4.0, 4.0, 1.0, 1.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1];
+            let weights = weights.map(|weight| weight * factor);
+            let weighted = Comparisons {
+                weights: Some((&weights).into()),
+                ..comparisons
+            };
+            assert_eq!(effective(&weighted, &alone), [4, 4, 6, 2]);
+        }
+
+        let result = covariance(&BRADLEY_TERRY, &comparisons, &alone).unwrap();
+        assert_eq!(result.effective_clusters, [12, 6, 6]);
+        assert_eq!(
+            effective_clusters(&BRADLEY_TERRY, &comparisons, &[0]).unwrap_err(),
+            Error::LengthMismatch
+        );
     }
 
     #[test]
