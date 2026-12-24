@@ -156,13 +156,13 @@ def weakly_linked(matrix: npt.NDArray[np.floating], smoothing: float) -> list[li
     # Kannan, Vempala, and Vetta (2004), doi:10.1145/990308.990313: the conductance of a group is the share
     # of its comparisons that are with the others. The smallest group joins the one it was compared with most.
     for _ in range(n + 1):
-        smallest = int(volumes.argmin())
+        smallest = int(np.argmin(volumes))
         volume, link = volumes[smallest], links[smallest].copy()
         volumes[smallest] = np.inf
         links[smallest] = links[:, smallest] = 0.0
 
         if link.sum() > WEAK_LINK * volume:
-            closest = int(link.argmax())
+            closest = int(np.argmax(link))
             link[closest] = 0.0
             links[closest] += link
             links[:, closest] += link
