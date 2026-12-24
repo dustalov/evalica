@@ -521,13 +521,13 @@ def test_few_comparisons_per_pair_warn(solver: SolverName) -> None:
         xs, ys = np.repeat(["a", "b", "c"], repeats).tolist(), np.repeat(["b", "c", "a"], repeats).tolist()
         evalica.covariance(method, xs, ys, [Winner.X, Winner.Y] * (len(xs) // 2), solver=solver)
 
-    # The harmonic mean of 4, 100 and 100 is 11.1; of 2, 100 and 100, it is 5.8.
-    with pytest.warns(UserWarning, match=r"only 5\.8 comparisons per pair on average; with fewer than 10"):
-        fit(evalica.average_win_rate, [2, 100, 100])
+    # The harmonic mean of 4 and 100 is 7.7; of 6 and 100, it is 11.3.
+    with pytest.warns(UserWarning, match=r"only 7\.7 comparisons per opponent on average for \['a', 'b'\]; with fewer"):
+        fit(evalica.average_win_rate, [4, 100, 100])
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        fit(evalica.average_win_rate, [4, 100, 100])
+        fit(evalica.average_win_rate, [6, 100, 100])
         fit(evalica.average_win_rate, [10, 10, 10])
         fit(evalica.counting, [2, 100, 100])
 
@@ -548,7 +548,7 @@ def test_covariance_of_constant_scores_warns(name: str, winners: list[Winner], s
         fit = evalica.covariance(_method(name), ["a"] * 12, ["b"] * 12, winners, solver=solver)
 
     assert (fit.cov == 0).all(axis=None)
-    assert evalica.rank_intervals(fit).better.to_numpy().any() == (name != "pagerank")
+    assert not evalica.rank_intervals(fit).better.to_numpy().any()
 
 
 @pytest.mark.parametrize("solver", SOLVERS)

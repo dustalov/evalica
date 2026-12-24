@@ -13,7 +13,7 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import stdtrit
 
-from ._inputs import FEW_CLUSTERS, _check_confidence_level, check_positive, warn_if_constant
+from ._inputs import FEW_CLUSTERS, _check_confidence_level, check_positive, count_clusters, warn_if_constant
 from ._pairwise import ROUNDING
 from ._rankings import BradleyTerryResult, NewmanResult
 from ._solver import SOLVER, _brzo, _check_solver
@@ -129,13 +129,15 @@ def _estimate(
         raise ValueError(msg)
 
     if isinstance(scores, CovarianceResult):
-        return scores.scores, scores.cov, None, scores.n_clusters
+        return scores.scores, scores.cov, None, scores.effective_clusters
+
+    clusters = scores.effective_clusters
 
     if isinstance(scores.result, (BradleyTerryResult, NewmanResult)):
         # Bradley and Terry (1952), Davidson (1970): the probabilities depend only on the ratios of the scores.
-        return scores.result.scores.transform(np.log), None, scores.distribution.transform(np.log), scores.n_clusters
+        return scores.result.scores.transform(np.log), None, scores.distribution.transform(np.log), clusters
 
-    return scores.result.scores, None, scores.distribution, scores.n_clusters
+    return scores.result.scores, None, scores.distribution, clusters
 
 
 def rank_intervals(
@@ -160,15 +162,18 @@ def rank_intervals(
 
     Every ordered pair of elements gets a one-sided t-test of whether the first is better than the second,
     and the correction of Holm (1979) keeps the probability of any false claim among all the pairs below
-    1 - confidence_level, whatever the dependence between the tests. Then rank_low is 1 plus the number of
+    1 - confidence_level, whatever the dependence between the tests. The t-tests themselves are approximate,
+    and so is this level. Then rank_low is 1 plus the number of
     clearly better elements, and rank_high is the number of elements minus the number of clearly worse ones
     (Mogstad et al., 2024); Bazylik et al. (2024) prove that this holds for any tests with that property,
     and recommend Holm's.
 
     The t-test of two elements has the smaller of their numbers of clusters minus 1 degrees of freedom,
     as Cameron and Miller (2015) advise for clustered standard errors; `covariance`, `bootstrap`
-    and `leaderboard` count the clusters, where every item or comparison without a cluster is its own.
-    Draws give at most their number minus 1 degrees of freedom.
+    and `leaderboard` count the clusters of every element, where every item or comparison without a cluster
+    is its own, and uneven clusters count as fewer equal ones (Carter et al., 2017).
+    Draws give at most their number minus 1 degrees of freedom. A difference whose estimated standard error
+    is 0 has no t-test and gives no claim: few data can fail to vary by chance.
 
     Only differences matter, so the scores may have any location, as Elo scores do. Bradley-Terry and Newman
     compare the elements by the ratios of their scores, so the results of these methods are ranked and shown
@@ -188,6 +193,10 @@ def rank_intervals(
 
         Cameron, A.C., Miller, D.L.: A Practitioner's Guide to Cluster-Robust Inference.
         Journal of Human Resources 50(2), 317--372 (2015). https://doi.org/10.3368/jhr.50.2.317
+
+        Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
+        Heterogeneity. The Review of Economics and Statistics 99(4), 698--709 (2017).
+        https://doi.org/10.1162/REST_a_00639
 
     Args:
         scores: The result of `covariance` or `bootstrap`, or the point estimates, one per element.
@@ -244,7 +253,7 @@ def rank_intervals(
             low, high = point - margin, point + margin
             better, n_better, n_worse = _clearly_better(
                 point,
-                np.sqrt(np.clip(variance[:, np.newaxis] + variance[np.newaxis, :] - 2 * covariance, 0.0, None)),
+                _difference_stderr(covariance),
                 np.minimum.outer(counts, counts) - 1,
                 confidence_level,
                 simultaneous=simultaneous,
@@ -271,7 +280,7 @@ def rank_intervals(
             # of the numbers of draws and clusters, minus 1.
             better, n_better, n_worse = _clearly_better(
                 point,
-                _pair_stderr(samples - point),
+                _pair_stderr(samples - point, ROUNDING * np.maximum.outer(np.abs(point), np.abs(point))),
                 np.minimum(np.minimum.outer(counts, counts), present.T @ present) - 1,
                 confidence_level,
                 simultaneous=simultaneous,
@@ -456,7 +465,14 @@ def leaderboard(
     two models is corrected by the geometric mean of their two corrections, which keeps the matrix
     positive semidefinite; we know of no reference that handles models with different numbers of
     clusters, so treat the intervals of such differences with care. The degrees of freedom of the t-tests
-    in `rank_intervals` come from the same numbers of clusters.
+    in `rank_intervals` come from the effective numbers of clusters: (sum of n)² / (sum of n²) for clusters
+    of n items (Carter et al., 2017), which is the number of items when each is its own cluster.
+
+    A model that solves all of a few items seems to have no variance, and nearly perfect scores come with
+    a standard error that is too small. So the t-tests, but neither the scores nor low and high, give every model
+    one more item with the lowest and one with the highest score in the data, or clusters of the average size.
+    Agresti and Caffo (2000) add one success and one failure to each of two proportions; we extend this to other
+    scores and to clusters. For a ratio, the two items are those in the data that lower and raise it the most.
 
     When the scores come from a judge, such as an LLM, pass the human scores of a subset of the
     items as `human` to correct the judge with PPI++ (Angelopoulos et al., 2023): the bias of any
@@ -466,8 +482,13 @@ def leaderboard(
     subset must be a random sample of the items: labelling only the hard or disputed items breaks
     the guarantee, and no code can check this.
 
-    The interval of a model whose scores do not vary, such as when it solves every item, has no width,
-    and a warning says that it does not mean certainty.
+    The score interval of a model whose scores do not vary, such as when it solves every item, has no width,
+    and a warning says that it does not mean certainty; the rank intervals allow for it.
+
+    Quote:
+        Agresti, A., Caffo, B.: Simple and Effective Confidence Intervals for Proportions and Differences
+        of Proportions Result from Adding Two Successes and Two Failures.
+        The American Statistician 54(4), 280--288 (2000). https://doi.org/10.1080/00031305.2000.10474560
 
     Args:
         scores: The long table of scores.
@@ -484,23 +505,17 @@ def leaderboard(
     models = numerator.index
 
     if human is None:
-        point, influence = _ratio(numerator.to_numpy(), denominator.to_numpy(), models)
-        counted = numerator
+        ratios = [_ratio(numerator.to_numpy(), denominator.to_numpy(), models)]
     elif "score" not in scores.columns:
         msg = "judge-corrected scores need the score column, not numerator and denominator"
         raise ValueError(msg)
     else:
         _check_human(scores, human)
-        labels = _score_table(human)[0]
-        point, influence = _corrected(numerator, labels)
-        counted = labels.reindex(index=models, columns=numerator.columns)
+        ratios = _corrected(numerator, _score_table(human)[0])
 
     # Angelopoulos et al. (2023), arXiv:2311.01453, Section 2.2: a judge of weight 0 gives the classical estimate
     # from the human scores, so their clusters, not those of the judge, correct the variance.
-    n_clusters = int(np.max(clusters)) + 1
-    scored = np.zeros((len(point), n_clusters))
-    np.add.at(scored.T, clusters, counted.notna().to_numpy().T)
-    per_model = (scored > 0).sum(axis=1)
+    per_model, effective = ratios[0].count_clusters(clusters)
 
     single = models[per_model < 2]  # noqa: PLR2004
 
@@ -509,30 +524,35 @@ def leaderboard(
         msg = f"every model needs {kind} in at least two clusters: {single.tolist()}"
         raise ValueError(msg)
 
-    _warn_if_few(per_model, models, clustered="cluster" in scores.columns, human=human is not None)
+    _warn_if_few(per_model, effective, models, clustered="cluster" in scores.columns, human=human is not None)
 
-    # Cameron and Miller (2015), Section II: the influences are summed within clusters, corrected by C / (C - 1).
-    sums = np.zeros((len(point), n_clusters))
-    np.add.at(sums.T, clusters, influence.T)
-    correction = np.sqrt(per_model / (per_model - 1))
-    covariance = correction[:, np.newaxis] * (sums @ sums.T) * correction
+    def board_of(point: npt.NDArray[np.float64], covariance: npt.NDArray[np.float64]) -> Leaderboard:
+        return rank_intervals(
+            pd.Series(point, index=models, name="score"),
+            cov=pd.DataFrame(covariance, index=models, columns=models),
+            n_clusters=effective,
+            confidence_level=confidence_level,
+            simultaneous=simultaneous,
+            solver=solver,
+        )
+
+    point, covariance = _estimated(ratios, clusters, per_model, extra=0)
     constant = np.sqrt(np.diag(covariance)) <= ROUNDING * np.abs(point)
-
     warn_if_constant(models[constant], "the scores do not vary")
 
-    board = rank_intervals(
-        pd.Series(point, index=models, name="score"),
-        cov=pd.DataFrame(covariance, index=models, columns=models),
-        n_clusters=per_model,
-        confidence_level=confidence_level,
-        simultaneous=simultaneous,
-        solver=solver,
-    )
-
+    board, tested = board_of(point, covariance), board_of(*_estimated(ratios, clusters, per_model, extra=1))
+    order = board.scores.index
     counts = numerator.notna().sum(axis=1).to_numpy()
     missing = pd.Series(1 - counts / scores["item"].nunique(), index=models, name="missing")
 
-    return dataclasses.replace(board, missing=missing.reindex(board.scores.index))
+    return dataclasses.replace(
+        board,
+        rank_low=tested.rank_low[order],
+        rank_high=tested.rank_high[order],
+        tied_with_leader=tested.tied_with_leader[order],
+        better=tested.better.loc[order, order],
+        missing=missing[order],
+    )
 
 
 def _check_human(scores: pd.DataFrame, human: pd.DataFrame) -> None:
@@ -555,12 +575,36 @@ def _check_human(scores: pd.DataFrame, human: pd.DataFrame) -> None:
         raise ValueError(msg)
 
 
+@dataclass(frozen=True)
+class _Ratio:
+    """
+    The ratio of two sums over the items for every model; a mean has the denominators 1.
+
+    Attributes:
+        numerator: The models x items numerators, 0 where the model has no score.
+        denominator: The models x items denominators, 0 where the model has no score.
+        lowest: The numerator and the denominator of the item in the data that lowers the ratio of each model the most.
+        highest: Those of the item that raises it the most.
+
+    """
+
+    numerator: npt.NDArray[np.float64]
+    denominator: npt.NDArray[np.float64]
+    lowest: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
+    highest: tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]
+
+    def count_clusters(self, clusters: npt.NDArray[np.intp]) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp]]:
+        """Return the number of clusters of every model, and their effective number for the sizes in denominators."""
+        models, items = np.nonzero(self.denominator)
+        return count_clusters(models, clusters[items], self.denominator[models, items], len(self.denominator))
+
+
 def _ratio(
     numerator: npt.NDArray[np.float64],
     denominator: npt.NDArray[np.float64],
     models: pd.Index,
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """Return the ratio of sums of every model and the influence of every item on it; a mean is a ratio over 1."""
+) -> _Ratio:
+    """Return the ratio of the scores of every model after checking that each has enough of them."""
     present = ~np.isnan(numerator)
     few = models[present.sum(axis=1) < 2]  # noqa: PLR2004
 
@@ -570,22 +614,63 @@ def _ratio(
 
     numerator = np.where(present, numerator, 0.0)
     denominator = np.where(present, denominator, 0.0)
-    totals = denominator.sum(axis=1)
 
-    if not (totals > 0).all():
+    if not (denominator.sum(axis=1) > 0).all():
         msg = "every model needs a positive sum of denominators"
         raise ValueError(msg)
 
-    # Cochran (1977), Chapter 6: the linearised variance of a ratio comes from the residuals y - R x.
-    point = numerator.sum(axis=1) / totals
-    return point, (numerator - point[:, np.newaxis] * denominator) / totals[:, np.newaxis]
+    # Of the items with the same denominator, only the smallest and the largest numerators can be the extremes.
+    items = pd.Series(numerator[present]).groupby(denominator[present]).agg(["min", "max"])
+    sizes = items.index.to_numpy(dtype=np.float64)
+    smallest, largest = items["min"].to_numpy(dtype=np.float64), items["max"].to_numpy(dtype=np.float64)
+    point = numerator.sum(axis=1) / denominator.sum(axis=1)
+    # An item moves the ratio R by the residual y - R x (Cochran, 1977, Chapter 6).
+    low = np.array([np.argmin(smallest - ratio * sizes) for ratio in point])
+    high = np.array([np.argmax(largest - ratio * sizes) for ratio in point])
+    return _Ratio(numerator, denominator, (smallest[low], sizes[low]), (largest[high], sizes[high]))
 
 
-def _corrected(
-    judge: pd.DataFrame,
-    human: pd.DataFrame,
+def _estimated(
+    ratios: list[_Ratio],
+    clusters: npt.NDArray[np.intp],
+    per_model: npt.NDArray[np.intp],
+    *,
+    extra: int,
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """Return the PPI++ mean of every model and the influence of every item on it."""
+    """
+    Return the sums of the ratios of every model with their clustered covariance.
+
+    With `extra`, every ratio also has that many clusters of copies of its lowest and of its highest item, each
+    with as many items as its average cluster. Agresti and Caffo (2000) add one success and one failure to each
+    of two proportions; for other scores, this is our extension, which the documentation tests by simulation.
+    """
+    n_models = len(per_model)
+    point, variance = np.zeros(n_models), np.zeros(n_models)
+    sums = np.zeros((n_models, int(np.max(clusters)) + 1))
+
+    for ratio in ratios:
+        n_items = np.count_nonzero(ratio.denominator, axis=1)
+        copies = extra * n_items / np.maximum(ratio.count_clusters(clusters)[0], 1)
+        (low, low_size), (high, high_size) = ratio.lowest, ratio.highest
+        # A ratio without items, such as the judge scores when humans scored every item, adds nothing.
+        totals = np.where(n_items > 0, ratio.denominator.sum(axis=1) + copies * (low_size + high_size), 1.0)
+        part = (ratio.numerator.sum(axis=1) + copies * (low + high)) / totals
+        # Cochran (1977), Chapter 6: the linearised variance of a ratio comes from the residuals y - R x.
+        influence = (ratio.numerator - part[:, np.newaxis] * ratio.denominator) / totals[:, np.newaxis]
+        np.add.at(sums.T, clusters, influence.T)
+        variance += (copies / totals) ** 2 * ((low - part * low_size) ** 2 + (high - part * high_size) ** 2)
+        point += part
+
+    # Cameron and Miller (2015), Section II: the influences are summed within clusters, corrected by C / (C - 1).
+    counts = per_model + 2 * extra
+    correction = np.sqrt(counts / (counts - 1))
+    covariance = correction[:, np.newaxis] * (sums @ sums.T + np.diag(variance)) * correction
+
+    return point, covariance
+
+
+def _corrected(judge: pd.DataFrame, human: pd.DataFrame) -> list[_Ratio]:
+    """Return the two means of PPI++ for every model: of the human scores less the judge's, and of the judge scores."""
     unknown = human.index.difference(judge.index).tolist() + human.columns.difference(judge.columns).tolist()
 
     if unknown:
@@ -607,22 +692,26 @@ def _corrected(
         raise ValueError(msg)
 
     unlabelled = ~np.isnan(f) & ~labelled
-    point = np.zeros(len(f))
-    influence = np.zeros_like(f)
+    weight = np.array([_judge_weight(y[m, labelled[m]], f[m, labelled[m]], f[m, unlabelled[m]]) for m in range(len(f))])
+    lowest, highest = min(np.nanmin(f), np.nanmin(y)), max(np.nanmax(f), np.nanmax(y))
 
-    for m in range(len(f)):
-        f_labelled, y_labelled, f_unlabelled = f[m, labelled[m]], y[m, labelled[m]], f[m, unlabelled[m]]
-        weight = _judge_weight(y_labelled, f_labelled, f_unlabelled)
-        # Angelopoulos et al. (2023), arXiv:2311.01453, Example 6.1: the mean estimate for a given weight.
-        rectifier = y_labelled - weight * f_labelled
-        point[m] = rectifier.mean()
-        influence[m, labelled[m]] = (rectifier - rectifier.mean()) / len(rectifier)
-
-        if len(f_unlabelled) > 0:
-            point[m] += weight * f_unlabelled.mean()
-            influence[m, unlabelled[m]] = weight * (f_unlabelled - f_unlabelled.mean()) / len(f_unlabelled)
-
-    return point, influence
+    # Angelopoulos et al. (2023), arXiv:2311.01453, Example 6.1: the mean estimate for a given weight.
+    judged, ones = weight[:, np.newaxis] * np.nan_to_num(f), np.ones(len(f))
+    return [
+        # The judge disagrees with the humans the most in the two extreme items.
+        _Ratio(
+            np.where(labelled, np.nan_to_num(y) - judged, 0.0),
+            labelled.astype(np.float64),
+            (lowest - weight * highest, ones),
+            (highest - weight * lowest, ones),
+        ),
+        _Ratio(
+            np.where(unlabelled, judged, 0.0),
+            unlabelled.astype(np.float64),
+            (weight * lowest, ones),
+            (weight * highest, ones),
+        ),
+    ]
 
 
 def _judge_weight(
@@ -779,7 +868,8 @@ def _clearly_better(
     """
     Return which element is clearly better than which, and for each element the numbers of better and worse.
 
-    The standard errors and the degrees of freedom are those of the pairwise differences.
+    The standard errors and the degrees of freedom are those of the pairwise differences. A difference without
+    a standard error, or with an estimate of 0, has no t-test: few data can fail to vary by chance.
     """
     delta = point[:, np.newaxis] - point[np.newaxis, :]
     pairs = ~np.eye(len(point), dtype=np.bool_)
@@ -804,12 +894,24 @@ def _clearly_better(
     return votes == 2, n_better, n_worse  # noqa: PLR2004
 
 
-def _pair_stderr(deviations: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+def _difference_stderr(covariance: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Return the standard error of every pairwise difference, or 0 when only rounding errors are left of it."""
+    variance = np.diag(covariance)
+    sums = variance[:, np.newaxis] + variance[np.newaxis, :]
+    squares = sums - 2 * covariance
+    stderr: npt.NDArray[np.float64] = np.sqrt(np.where(squares > ROUNDING * sums, squares, 0.0))
+    return stderr
+
+
+def _pair_stderr(
+    deviations: npt.NDArray[np.float64],
+    rounding: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
     """
     Return the standard deviation of every pairwise difference over the draws with both elements.
 
     The sums are exactly rounded (Shewchuk, 1997), as in the Rust core, so that both decide alike;
-    a difference that never varies has the standard deviation 0 exactly, whatever the rounding of its mean.
+    a difference that varies no more than its `rounding` has the standard deviation 0.
     """
     n = deviations.shape[1]
     stderr = np.zeros((n, n))
@@ -821,7 +923,7 @@ def _pair_stderr(deviations: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]
 
             if len(difference) < 2:  # noqa: PLR2004
                 stderr[i, j] = np.nan
-            elif difference.min() < difference.max():
+            elif difference.max() - difference.min() > rounding[i, j]:
                 mean = math.fsum(difference) / len(difference)
                 stderr[i, j] = math.sqrt(math.fsum((difference - mean) ** 2) / (len(difference) - 1))
 
@@ -841,16 +943,17 @@ def _holm(
     Decide in which of the ordered pairs (row better than column) the difference is clearly positive.
 
     A rejected pair leaves the next steps, but its reverse stays, as it is a hypothesis of its own.
-    A difference with a standard error of 0 needs no test, and one without a standard error cannot have it.
+    A pair without a t-test stays in the family, as Holm's correction counts the hypotheses before the data.
     """
-    rejected: npt.NDArray[np.bool_] = pairs & (stderr == 0) & (delta > 0)
-    active = pairs & (stderr > 0)
+    rejected: npt.NDArray[np.bool_] = np.zeros_like(pairs)
+    active = pairs.copy()
 
     while active.any():
         # Holm (1979): with m hypotheses left, each of them is tested at the level alpha / m.
         level = (1 - confidence_level) / active.sum()
+        tested = active & (stderr > 0)
         new = np.zeros_like(active)
-        new[active] = delta[active] > -stdtrit(degrees[active], level) * stderr[active]
+        new[tested] = delta[tested] > -stdtrit(degrees[tested], level) * stderr[tested]
         # A level above 1/2 would accept a negative difference, but such a difference is no evidence.
         new &= delta > 0
 
@@ -940,13 +1043,22 @@ def _check_table(scores: pd.DataFrame) -> list[str]:
     return ["numerator", "denominator"] if ratio else ["score"]
 
 
-def _warn_if_few(per_model: npt.NDArray[np.intp], models: pd.Index, *, clustered: bool, human: bool) -> None:
+def _warn_if_few(
+    per_model: npt.NDArray[np.intp],
+    effective: npt.NDArray[np.intp],
+    models: pd.Index,
+    *,
+    clustered: bool,
+    human: bool,
+) -> None:
     unit, threshold = ("clusters", FEW_CLUSTERS) if clustered else ("items", FEW_ITEMS)
-    few = per_model < threshold
+    few = effective < threshold
 
     if few.any():
+        uneven = "effective " if (effective < per_model)[few].any() else ""
         warnings.warn(
-            f"only {np.min(per_model[few])} {unit}{' with human scores' if human else ''} for {models[few].tolist()}; "
+            f"only {np.min(effective[few])} {uneven}{unit}{' with human scores' if human else ''} "
+            f"for {models[few].tolist()}; "
             f"with fewer than {threshold}, the intervals can be too narrow",
             UserWarning,
             stacklevel=3,

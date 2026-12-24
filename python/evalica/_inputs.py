@@ -45,12 +45,12 @@ few means fewer than 20 to 50 clusters, and 30 lies in this range.
 
 FEW_COMPARISONS = 10
 """
-The number of comparisons per pair below which the covariance of the average win rate gets a warning.
+The number of comparisons per opponent below which the covariance of the average win rate gets a warning.
 
 A pair with few comparisons often has a win rate of 0 or 1, whose estimated variance is zero. The textbook rule for
 a proportion, quoted by Brown, Cai and DasGupta (2001), needs five expected successes and failures: ten comparisons
-at even odds. In the simulation of the documentation (Few Comparisons), 95% intervals cover 89% with five
-and 93% with ten.
+at even odds. In the simulation of the documentation (Few Comparisons), 95% intervals cover 91% with five
+and 94% with ten.
 """
 
 T = TypeVar("T", bound=Hashable)
@@ -258,6 +258,39 @@ def _clusters(
     return codes.astype(np.int64)
 
 
+def count_clusters(
+    elements: npt.NDArray[Any],
+    clusters: npt.NDArray[Any],
+    sizes: npt.NDArray[np.float64],
+    total: int,
+) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp]]:
+    """
+    Return the number of clusters of every element, and how many equal clusters are worth as much, but at least 2.
+
+    Every entry adds its positive size to one cluster of one element. A few large clusters decide the variance
+    alone, so t-tests with one degree of freedom less than all the clusters claim too much.
+
+    Quote:
+        Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
+        Heterogeneity. The Review of Economics and Statistics 99(4), 698--709 (2017).
+        https://doi.org/10.1162/REST_a_00639
+    """
+    n_clusters = int(np.max(clusters, initial=0)) + 1
+    codes, pairs = pd.factorize(elements.astype(np.int64) * n_clusters + clusters.astype(np.int64))
+    owners = np.asarray(pairs, dtype=np.int64) // n_clusters
+
+    # A common factor of the sizes of an element changes nothing but keeps their squares in range.
+    largest = np.zeros(total)
+    np.maximum.at(largest, elements, sizes)
+    sums = np.bincount(codes, sizes / largest[elements])
+    totals, squares = np.bincount(owners, sums, total), np.bincount(owners, sums**2, total)
+
+    # Carter, Schnepel and Steigerwald (2017): with a common correlation inside the clusters, G equal clusters
+    # are worth (sum of n)^2 / (sum of n^2); rounded down, but not for a rounding error.
+    effective = np.divide(totals**2, squares, out=np.zeros(total), where=squares > 0) * (1 + 1e-9)
+    return np.bincount(owners, minlength=total), np.maximum(effective.astype(np.intp), 2)
+
+
 def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> None:
     """Warn that the intervals can be too narrow with fewer than `FEW_CLUSTERS` clusters."""
     n_clusters = len(np.unique(groups))
@@ -270,22 +303,24 @@ def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> N
         )
 
 
-def warn_if_few_comparisons(xs: npt.NDArray[np.uintp], ys: npt.NDArray[np.uintp]) -> None:
+def warn_if_few_comparisons(xs: npt.NDArray[np.uintp], ys: npt.NDArray[np.uintp], index: pd.Index) -> None:
     """
-    Warn that the intervals can be too narrow with fewer than `FEW_COMPARISONS` comparisons per pair.
+    Warn that the intervals can be too narrow for the elements with fewer than `FEW_COMPARISONS` per opponent.
 
     The average is the harmonic mean, as the variance of a mean of proportions grows with the mean of 1/n.
     """
-    if not len(xs):
-        return
+    pairs, counts = np.unique(np.sort(np.column_stack((xs, ys)), axis=1), axis=0, return_counts=True)
+    elements = pairs.astype(np.intp).T.ravel()
+    opponents = np.bincount(elements, minlength=len(index))
+    # The common factor keeps the sums exact when every pair has this number of comparisons.
+    sums = np.bincount(elements, np.tile(FEW_COMPARISONS / counts, 2), minlength=len(index))
+    few = sums > opponents
 
-    _, counts = np.unique(np.sort(np.column_stack((xs, ys)), axis=1), axis=0, return_counts=True)
-    average = FEW_COMPARISONS * len(counts) / np.sum(FEW_COMPARISONS / counts)
-
-    if average < FEW_COMPARISONS:
+    if few.any():
+        average = np.min(FEW_COMPARISONS * opponents[few] / sums[few])
         warnings.warn(
-            f"only {average:.1f} comparisons per pair on average; with fewer than {FEW_COMPARISONS}, "
-            "the intervals can be too narrow; use bootstrap",
+            f"only {average:.1f} comparisons per opponent on average for {index[few].tolist()}; "
+            f"with fewer than {FEW_COMPARISONS}, the intervals can be too narrow; use bootstrap",
             UserWarning,
             stacklevel=3,
         )

@@ -47,7 +47,7 @@
 //! let result = covariance(&method, &comparisons, &clusters)?;
 //!
 //! // n_clusters, confidence_level, simultaneous
-//! let ranks = rank_covariance(&result.scores.view(), &result.cov.view(), Some(&[result.n_clusters]), 0.95, true)?.ranks;
+//! let ranks = rank_covariance(&result.scores.view(), &result.cov.view(), Some(&result.effective_clusters), 0.95, true)?.ranks;
 //!
 //! assert_eq!(ranks.n_better.to_vec(), [0, 2, 0]); // two elements are clearly better than burger
 //! # Ok::<(), evalica::Error>(())

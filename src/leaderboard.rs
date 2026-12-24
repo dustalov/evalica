@@ -8,6 +8,9 @@ use crate::linalg::is_positive_definite;
 use crate::method::Interval;
 use crate::utils::{fsum, ndtri, student_quantile};
 
+/// A standard error this small, relative to the scores or their own standard errors, is a rounding error.
+pub(crate) const ROUNDING: f64 = 1e-12;
+
 /// Which element is clearly better than which.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ranks {
@@ -144,7 +147,7 @@ pub fn rank_draws(
 
     let counts = cluster_counts(n_clusters, scores.len())?;
     let deviations = draws - scores;
-    let (stderr, common) = pair_stderr(&deviations.t().as_standard_layout().view());
+    let (stderr, common) = pair_stderr(scores, &deviations.t().as_standard_layout().view());
     let degrees = Array2::from_shape_fn(common.dim(), |(i, j)| {
         counts[i].min(counts[j]).min(common[[i, j]]) - 1.0
     });
@@ -220,13 +223,14 @@ pub fn check_covariance(scores: &ArrayView1<f64>, cov: &ArrayView2<f64>) -> Resu
 /// Finds the rank intervals from a covariance of the scores, as `evalica.rank_intervals(scores, cov=...)` in Python.
 ///
 /// `n_clusters` is the number of independent clusters behind the covariance, one for all the elements or one
-/// per element, such as `n_clusters` of [`crate::covariance::Covariance`]; every item or comparison without
+/// per element, such as `effective_clusters` of [`crate::covariance::Covariance`]; every item or comparison without
 /// a cluster is its own. The t-test of a pair has the smaller of its two numbers minus 1 degrees of freedom,
-/// and without the numbers, it is normal.
+/// and without the numbers, it is normal. A difference whose estimated standard error is 0 has no t-test and
+/// gives no claim.
 ///
 /// Every ordered pair of elements gets a one-sided t-test of whether the first is better than the second, and
 /// the correction of Holm (1979) keeps the probability of any false claim below `1 - confidence_level`, whatever
-/// the dependence between the tests. Mogstad et al. (2024) turn such claims into rank intervals, and Bazylik
+/// the dependence between the tests; the t-tests themselves are approximate, and so is this level. Mogstad et al. (2024) turn such claims into rank intervals, and Bazylik
 /// et al. (2024, Theorem 2.1 and Algorithm 2.1) prove that any tests with that property give valid ones.
 /// With `simultaneous`, the ranks hold for all the elements at once; otherwise the pairs of each element are
 /// corrected alone, and a pair counts as better only when the tests of both elements agree.
@@ -275,9 +279,14 @@ pub(crate) fn rank_checked_covariance(
     let counts = cluster_counts(n_clusters, n)?;
     let variance = cov.diag();
     let stderr = Array2::from_shape_fn((n, n), |(i, j)| {
-        (variance[i] + variance[j] - 2.0 * cov[[i, j]])
-            .max(0.0)
-            .sqrt()
+        let sum = variance[i] + variance[j];
+        let square = sum - 2.0 * cov[[i, j]];
+
+        if square > ROUNDING * sum {
+            square.sqrt()
+        } else {
+            0.0
+        }
     });
     let degrees = Array2::from_shape_fn((n, n), |(i, j)| counts[i].min(counts[j]) - 1.0);
     let ranks = clearly_better(scores, &stderr, &degrees, confidence_level, simultaneous);
@@ -378,15 +387,12 @@ impl Tests<'_> {
     /// Finds the pairs (row better than column) of the family whose difference is clearly positive.
     ///
     /// A rejected pair leaves the next steps, but its reverse stays, as it is a hypothesis of its own.
-    /// A difference with a standard error of 0 needs no test, and one without a standard error cannot have it.
+    /// A difference without a standard error, or with an estimate of 0, has no t-test: few data can fail to vary
+    /// by chance. Its pair stays in the family, as Holm's correction counts the hypotheses before the data.
     fn holm(&self, pairs: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
         let delta = |(i, j): (usize, usize)| self.scores[i] - self.scores[j];
-        let (certain, tested): (Vec<_>, Vec<_>) = pairs
-            .filter(|&pair| self.stderr[pair] >= 0.0)
-            .partition(|&pair| self.stderr[pair] == 0.0);
-        let mut active: Vec<(usize, usize)> = tested;
-        let mut rejected: Vec<(usize, usize)> = certain;
-        rejected.retain(|&pair| delta(pair) > 0.0);
+        let mut active: Vec<(usize, usize)> = pairs.collect();
+        let mut rejected = Vec::new();
 
         while !active.is_empty() {
             // Holm (1979): with m hypotheses left, each of them is tested at the level alpha / m.
@@ -398,7 +404,9 @@ impl Tests<'_> {
                 let critical = *critical
                     .entry(degrees.to_bits())
                     .or_insert_with(|| critical_value(degrees, level));
-                delta(pair) > critical * self.stderr[pair] && delta(pair) > 0.0
+                self.stderr[pair] > 0.0
+                    && delta(pair) > critical * self.stderr[pair]
+                    && delta(pair) > 0.0
             });
 
             if new.is_empty() {
@@ -417,14 +425,15 @@ impl Tests<'_> {
 /// and the number of draws with both elements.
 ///
 /// The rows of `columns` are the deviations of one element across the draws.
-fn pair_stderr(columns: &ArrayView2<f64>) -> (Array2<f64>, Array2<f64>) {
+fn pair_stderr(scores: &ArrayView1<f64>, columns: &ArrayView2<f64>) -> (Array2<f64>, Array2<f64>) {
     let n = columns.nrows();
     let mut stderr = Array2::zeros((n, n));
     let mut common = Array2::zeros((n, n));
 
     for i in 0..n {
         for j in 0..i {
-            let (deviation, count) = difference_stderr(&columns.row(i), &columns.row(j));
+            let rounding = ROUNDING * scores[i].abs().max(scores[j].abs());
+            let (deviation, count) = difference_stderr(&columns.row(i), &columns.row(j), rounding);
             stderr[[i, j]] = deviation;
             stderr[[j, i]] = deviation;
             common[[i, j]] = count;
@@ -438,9 +447,8 @@ fn pair_stderr(columns: &ArrayView2<f64>) -> (Array2<f64>, Array2<f64>) {
 /// The standard deviation of the difference of two elements over the draws where both are present, and their number.
 ///
 /// The sums are exactly rounded, as in the Python reference, so that both decide alike;
-/// a difference that never varies has the standard deviation 0 exactly, whatever the rounding of its mean.
-#[expect(clippy::float_cmp)]
-fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>) -> (f64, f64) {
+/// a difference that varies no more than its `rounding` has the standard deviation 0.
+fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>, rounding: f64) -> (f64, f64) {
     let difference: Vec<f64> = x
         .iter()
         .zip(y)
@@ -457,7 +465,7 @@ fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>) -> (f64, f64) {
     let lowest = difference.iter().copied().fold(f64::INFINITY, f64::min);
     let highest = difference.iter().copied().fold(f64::NEG_INFINITY, f64::max);
 
-    if lowest == highest {
+    if highest - lowest <= rounding {
         return (0.0, count);
     }
 
@@ -639,6 +647,30 @@ mod tests {
             ranks(array![2.25, 2.25, 0.0], None).n_better,
             array![0, 0, 0]
         );
+    }
+
+    #[test]
+    fn test_no_claim_from_a_difference_that_does_not_vary() {
+        let scores = array![1.1, 0.3];
+        let covariances = [
+            Array2::zeros((2, 2)),
+            // The variance of the difference is a rounding error.
+            array![[0.1 + 0.2, 0.3], [0.3, 0.3]],
+        ];
+
+        for (cov, simultaneous) in covariances
+            .iter()
+            .flat_map(|cov| [(cov, true), (cov, false)])
+        {
+            let result = rank_covariance(&scores.view(), &cov.view(), None, 0.95, simultaneous);
+            assert_eq!(result.unwrap().ranks.n_better, array![0, 0]);
+        }
+
+        let draws = Array2::from_shape_fn((50, 2), |(draw, element)| {
+            (draw as f64).sin() + scores[element]
+        });
+        let result = rank_draws(&scores.view(), &draws.view(), None, 0.95, true);
+        assert_eq!(result.unwrap().ranks.n_better, array![0, 0]);
     }
 
     #[test]

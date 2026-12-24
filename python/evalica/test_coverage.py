@@ -211,6 +211,57 @@ def test_leaderboard_coverage_in_few_clusters(n_models: int) -> None:
     _covers(study, 400)
 
 
+@pytest.mark.parametrize(("accuracy", "n_items"), [(0.9, 30), (0.96, 30), (0.96, 300)])
+def test_leaderboard_coverage_of_few_own_items(accuracy: float, n_items: int) -> None:
+    items = np.repeat([n_items, 1000], 5)
+
+    def study(rng: np.random.Generator) -> bool:
+        table = pd.DataFrame({"model": np.repeat(np.arange(10), items), "item": np.arange(items.sum())})
+        board = evalica.leaderboard(table.assign(score=(rng.random(len(table)) < accuracy).astype(float)))
+        return _contains(board, np.zeros(10))
+
+    _covers(study, 200)
+
+
+def test_leaderboard_coverage_in_uneven_clusters() -> None:
+    clusters = np.repeat(np.arange(30), [145] + [5] * 29)
+
+    def study(rng: np.random.Generator) -> bool:
+        scores = rng.normal(size=(30, 5))[clusters] + rng.normal(size=(len(clusters), 5))
+        table = pd.DataFrame(scores).rename_axis("item").reset_index()
+        table = table.melt("item", var_name="model", value_name="score")
+        board = evalica.leaderboard(table.assign(cluster=clusters[table["item"]]))
+        return _contains(board, np.zeros(5))
+
+    _covers(study, 200)
+
+
+@pytest.mark.parametrize("accuracy", [0.8, 1.0])
+def test_leaderboard_coverage_of_few_human_scores(accuracy: float) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        truth = rng.random((4, 1000)) < 0.95
+        judge = np.where(rng.random((4, 1000)) < accuracy, truth, ~truth)
+        rows = [(m, 1000 * m + i, judge[m, i], truth[m, i]) for m in range(4) for i in range(1000)]
+        table = pd.DataFrame(rows, columns=["model", "item", "score", "truth"]).astype({"score": float, "truth": float})
+        few = (table["model"] < 2) & (table["item"] % 1000 >= 15) | (table["item"] % 1000 >= 500)
+        human = table[~few].drop(columns="score").rename(columns={"truth": "score"})
+        return _contains(evalica.leaderboard(table.drop(columns="truth"), human=human), np.zeros(4))
+
+    _covers(study, 200)
+
+
+@pytest.mark.parametrize("n_votes", [3, 10, 50])
+def test_covariance_coverage_of_a_new_element(n_votes: int) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        xs, ys, winners = _votes(rng, np.zeros(5), 2000)
+        xs, ys = xs + [5] * n_votes, ys + rng.integers(0, 5, n_votes).tolist()
+        winners += rng.choice([Winner.X, Winner.Y], n_votes).tolist()
+        fit = evalica.covariance(evalica.bradley_terry, xs, ys, winners, smoothing=1.0)
+        return _contains(evalica.rank_intervals(fit), np.zeros(6))
+
+    _covers(study, 200)
+
+
 @pytest.mark.parametrize("n_draws", [10, 200])
 def test_rank_intervals_coverage_from_few_draws(n_draws: int) -> None:
     def study(rng: np.random.Generator) -> bool:

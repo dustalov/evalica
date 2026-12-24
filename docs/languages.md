@@ -146,7 +146,7 @@ console.log(Array.from(result.rankLow), Array.from(result.rankHigh));
 // [ 1, 2, 3 ] [ 1, 2, 3 ]
 ```
 
-`covariance(method, xs, ys, winners, total)` fits any method except `Method.elo()` and returns its `scores`, which are logarithms for `Method.bradleyTerry()` and `Method.newman()`, their `cov`, row-major, and `nClusters`, `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options are `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous` and `nClusters`.
+`covariance(method, xs, ys, winners, total)` fits any method except `Method.elo()` and returns its `scores`, which are logarithms for `Method.bradleyTerry()` and `Method.newman()`, their `cov`, row-major, and `nClusters`, `effectiveClusters`, `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options are `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous` and `nClusters`, for which the results give `effectiveClusters`.
 
 ```javascript
 const { Method, covariance } = require("evalica");

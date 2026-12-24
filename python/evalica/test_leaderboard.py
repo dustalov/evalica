@@ -207,6 +207,40 @@ def test_draws_with_missing() -> None:
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("simultaneous", [True, False])
+@pytest.mark.parametrize(
+    "uncertainty",
+    [
+        {"cov": np.zeros((3, 3))},
+        # The two variances of 0.3 differ in the last digit, so the variance of the difference is a rounding error.
+        {"cov": np.array([[0.1 + 0.2, 0.3, 0.3], [0.3, 0.3, 0.3], [0.3, 0.3, 0.1 + 0.2]])},
+        {"draws": np.random.default_rng(0).normal(size=(500, 1)) + np.array([1.1, 0.3, 0.0])},
+    ],
+)
+def test_no_claim_from_a_difference_that_does_not_vary(
+    uncertainty: dict[str, npt.NDArray[np.float64]],
+    solver: SolverName,
+    *,
+    simultaneous: bool,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    scores = pd.Series({"a": 1.1, "b": 0.3, "c": 0.0})
+    board = evalica.rank_intervals(
+        scores,
+        cov=uncertainty.get("cov"),
+        draws=uncertainty.get("draws"),
+        simultaneous=simultaneous,
+        solver=solver,
+    )
+
+    assert not board.better.to_numpy().any()
+    assert (board.rank_low == 1).all()
+    assert (board.rank_high == 3).all()
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
 def test_draws_without_shared_rows(solver: SolverName) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
@@ -460,6 +494,116 @@ def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
     assert (board.high["b"] - board.low["b"]) / (2 * _half_width(10)) == pytest.approx(expected, rel=1e-7)
 
 
+def _own_items(successes: dict[str, tuple[int, int]]) -> pd.DataFrame:
+    """Return the scores of models that solve so many of so many items, each model on its own items."""
+    rows = [
+        (model, f"{model}{item}", float(item < solved))
+        for model, (solved, items) in successes.items()
+        for item in range(items)
+    ]
+    return pd.DataFrame(rows, columns=["model", "item", "score"])
+
+
+@pytest.mark.parametrize(
+    "successes",
+    [
+        {"a": (30, 30), "b": (240, 300)},
+        {"a": (300, 300), "b": (290, 300)},
+        {"a": (24, 30), "b": (12, 30)},
+        {"a": (23, 30), "b": (12, 30)},
+        {"a": (300, 300), "b": (0, 300)},
+    ],
+)
+@pytest.mark.filterwarnings("ignore:only")
+@pytest.mark.filterwarnings("ignore:the intervals of")
+def test_leaderboard_follows_agresti_and_caffo(successes: dict[str, tuple[int, int]]) -> None:
+    board = evalica.leaderboard(_own_items(successes))
+
+    # Agresti and Caffo (2000): one success and one failure more in each of the two proportions.
+    (x, n), (y, m) = successes["a"], successes["b"]
+    p, q = (x + 1) / (n + 2), (y + 1) / (m + 2)
+    statistic = (p - q) / np.sqrt(p * (1 - p) / (n + 1) + q * (1 - q) / (m + 1))
+
+    assert board.better.loc["a", "b"] == (statistic > _half_width(min(n, m)))
+    assert board.scores.to_dict() == {"a": x / n, "b": y / m}
+
+
+@pytest.mark.filterwarnings("ignore:only")
+@pytest.mark.filterwarnings("ignore:the intervals of")
+@given(
+    data=arrays(np.float64, st.tuples(st.integers(2, 5), st.integers(3, 30)), elements=st.sampled_from([0.0, 0.5, 1])),
+    seed=st.integers(0, 2**32 - 1),
+)
+def test_leaderboard_ranks(data: npt.NDArray[np.float64], seed: int) -> None:
+    rng = np.random.default_rng(seed)
+    table = pd.DataFrame(data).rename_axis("model").reset_index().melt("model", var_name="item", value_name="score")
+    clusters = pd.Series(rng.integers(0, 6, data.shape[1]))
+    table["cluster"] = table["item"].map(clusters)
+    assume(len(set(table["cluster"])) > 1)
+
+    board = evalica.leaderboard(table)
+    place = np.arange(1, len(data) + 1)
+    assert ((board.rank_low <= place) & (place <= board.rank_high)).all()
+
+    # Copies of the items inside their clusters say nothing new, and neither does another unit of the scores.
+    copies = pd.concat([table, table.assign(item=table["item"] + 1000)])
+    rescaled = table.assign(score=100 - 25 * table["score"])
+
+    pd.testing.assert_frame_equal(evalica.leaderboard(copies).better, board.better)
+    pd.testing.assert_frame_equal(
+        evalica.leaderboard(rescaled).better.T.loc[board.better.index, board.better.columns],
+        board.better,
+    )
+
+
+def test_effective_clusters() -> None:
+    xs, ys = ["a"] * 12, ["b"] * 6 + ["c"] * 6
+    winners = [evalica.Winner.X, evalica.Winner.Y] * 6
+    clusters = [0, 0, 0, 0, 1, 2, 3, 3, 3, 3, 3, 3]
+
+    for weight in (1.0, 1e-300, 1e300):
+        fits: list[evalica.CovarianceResult | evalica.BootstrapResult] = [
+            evalica.covariance(evalica.bradley_terry, xs, ys, winners, clusters=clusters, weights=[weight] * 12),
+            evalica.bootstrap(
+                evalica.bradley_terry,
+                xs,
+                ys,
+                winners,
+                clusters=clusters,
+                weights=[weight] * 12,
+                n_resamples=20,
+                random_state=0,
+                smoothing=weight,
+            ),
+        ]
+
+        for fit in fits:
+            # Carter et al. (2017): (4 + 1 + 1 + 6)^2 / (4^2 + 1 + 1 + 6^2) for a, and 6^2 / (4^2 + 1 + 1) for b;
+            # c has one cluster, and a t-test needs at least two.
+            assert fit.n_clusters == 4
+            assert fit.effective_clusters.to_dict() == {"a": 2, "b": 2, "c": 2}
+
+    alone = evalica.covariance(evalica.bradley_terry, xs, ys, winners, weights=[4, 4, 1, 1, 1, 1] + [0.1] * 6)
+    # Kish (1965): 12.6^2 / (2 * 4^2 + 4 + 6 * 0.1^2) for a, 12^2 / 36 for b, and equal weights for c.
+    assert alone.effective_clusters.to_dict() == {"a": 4, "b": 4, "c": 6}
+
+
+def test_leaderboard_counts_effective_clusters() -> None:
+    rng = np.random.default_rng(0)
+    sizes = [100] + [5] * 40
+    items = pd.DataFrame({"item": range(300), "cluster": np.repeat(np.arange(41), sizes)})
+    table = pd.concat([items.assign(model=model, score=rng.random(300)) for model in "ab"])
+
+    # Carter et al. (2017): 300^2 / (100^2 + 40 * 5^2) = 8.2.
+    with pytest.warns(UserWarning, match=r"only 8 effective clusters for \['a', 'b'\]; with fewer than 30"):
+        board = evalica.leaderboard(table)
+
+    residuals = table["score"] - table.groupby("model")["score"].transform("mean")
+    sums = residuals[table["model"] == "a"].groupby(items["cluster"]).sum()
+    expected = np.sqrt(41 / 40 * (sums**2).sum()) / 300
+    assert (board.high["a"] - board.low["a"]) / (2 * _half_width(8)) == pytest.approx(expected, rel=1e-7)
+
+
 @pytest.mark.parametrize("score", [0.0, 0.1, 1.0])
 def test_leaderboard_warns_about_intervals_without_width(score: float) -> None:
     df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster")
@@ -575,14 +719,18 @@ def test_rank_intervals_of_a_bootstrap(method: str) -> None:
     if method in {"bradley_terry", "newman"}:
         scores, draws = scores.transform(np.log), draws.transform(np.log)
 
-    _same(evalica.rank_intervals(result), evalica.rank_intervals(scores, draws=draws, n_clusters=300))
+    votes = pd.Series([element for elements in _random_votes(0)[:2] for element in elements]).value_counts()
+    _same(evalica.rank_intervals(result), evalica.rank_intervals(scores, draws=draws, n_clusters=votes))
 
 
 def test_rank_intervals_of_a_covariance() -> None:
-    fit = evalica.covariance(evalica.bradley_terry, *_random_votes(0))
+    xs, ys, winners = _random_votes(0)
+    fit = evalica.covariance(evalica.bradley_terry, xs, ys, winners)
+    votes = pd.Series(xs + ys).value_counts()
+
     assert fit.n_clusters == 300
-    explicit = evalica.rank_intervals(fit.scores, cov=fit.cov, n_clusters=300)
-    _same(evalica.rank_intervals(fit), explicit)
+    pd.testing.assert_series_equal(fit.effective_clusters, votes[fit.scores.index], check_names=False)
+    _same(evalica.rank_intervals(fit), evalica.rank_intervals(fit.scores, cov=fit.cov, n_clusters=votes))
 
 
 @pytest.mark.parametrize("name", ["cov", "draws", "stderr", "n_clusters"])

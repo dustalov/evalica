@@ -4,7 +4,7 @@
 use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::checks::{FEW_CLUSTERS, FEW_COMPARISONS, check_confidence_level, few_draws};
-use crate::covariance::{comparisons_per_pair, covariance};
+use crate::covariance::{comparisons_per_opponent, covariance, effective_clusters};
 use crate::error::Error;
 use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
 use crate::method::{
@@ -321,6 +321,9 @@ pub struct Covariance {
     /// The number of clusters that have comparisons; without clusters, of these comparisons.
     #[wasm_bindgen(js_name = "nClusters")]
     pub n_clusters: usize,
+    /// The number of equal clusters worth as much as those of the comparisons of each element, at least 2.
+    #[wasm_bindgen(js_name = "effectiveClusters")]
+    pub effective_clusters: Vec<usize>,
 }
 
 #[wasm_bindgen]
@@ -336,7 +339,7 @@ impl Covariance {
         #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
         options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        let options = RankOptions::of_result(options, self.n_clusters)?;
+        let options = RankOptions::of_result(options, &self.effective_clusters)?;
         ranks_from_covariance(&self.scores, &self.cov, &options)
     }
 }
@@ -364,6 +367,9 @@ pub struct Bootstrap {
     /// The number of clusters that the resamples draw from; without clusters, of the comparisons.
     #[wasm_bindgen(js_name = "nClusters")]
     pub n_clusters: usize,
+    /// The number of equal clusters worth as much as those of the comparisons of each element, at least 2.
+    #[wasm_bindgen(js_name = "effectiveClusters")]
+    pub effective_clusters: Vec<usize>,
     compares_ratios: bool,
 }
 
@@ -382,7 +388,7 @@ impl Bootstrap {
         #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
         options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        let options = RankOptions::of_result(options, self.n_clusters)?;
+        let options = RankOptions::of_result(options, &self.effective_clusters)?;
 
         if !self.compares_ratios {
             return ranks_from_draws(&self.scores, &self.distribution, &options);
@@ -556,9 +562,9 @@ impl RankOptions {
         Self::finish(options, n_clusters)
     }
 
-    /// Reads the options for a result, which has its own number of clusters.
-    fn of_result(options: &JsValue, n_clusters: usize) -> Result<Self, Error> {
-        Self::finish(Options::new(options)?, Some(vec![n_clusters]))
+    /// Reads the options for a result, which has its own numbers of clusters.
+    fn of_result(options: &JsValue, effective_clusters: &[usize]) -> Result<Self, Error> {
+        Self::finish(Options::new(options)?, Some(effective_clusters.to_vec()))
     }
 
     fn finish(mut options: Options, n_clusters: Option<Vec<usize>>) -> Result<Self, Error> {
@@ -1284,10 +1290,20 @@ fn warn_if_constant(elements: &[usize]) {
     }
 }
 
-fn warn_if_few_comparisons(average: f64) {
-    if average < FEW_COMPARISONS as f64 {
+fn warn_if_few_comparisons(averages: &[f64]) {
+    let few = averages
+        .iter()
+        .enumerate()
+        .filter(|&(_, &average)| average < FEW_COMPARISONS as f64);
+    let average = few
+        .clone()
+        .map(|(_, &average)| average)
+        .fold(f64::INFINITY, f64::min);
+    let elements: Vec<usize> = few.map(|(element, _)| element).collect();
+
+    if !elements.is_empty() {
         warn(&format!(
-            "only {average:.1} comparisons per pair on average; with fewer than {FEW_COMPARISONS}, the intervals can be too narrow; use bootstrap"
+            "only {average:.1} comparisons per opponent on average for {elements:?}; with fewer than {FEW_COMPARISONS}, the intervals can be too narrow; use bootstrap"
         ));
     }
 }
@@ -1397,6 +1413,12 @@ pub fn bootstrap_wasm(
 
     let point = result.fit.expanded();
     let ranking = Ranking::from_fit(&method.0, &result.fit);
+    let effective = effective_clusters(&method.0, &input.comparisons(), &groups)?;
+    let effective = ranking
+        .elements
+        .iter()
+        .map(|&element| effective[element])
+        .collect();
     let draws = result.draws.select(Axis(1), &ranking.elements);
     let mut bootstrap = Bootstrap {
         scores: ranking.scores,
@@ -1408,6 +1430,7 @@ pub fn bootstrap_wasm(
         missing: Vec::new(),
         distribution: draws.iter().copied().collect(),
         n_clusters: n_groups,
+        effective_clusters: effective,
         compares_ratios: method.0.compares_ratios(),
     };
 
@@ -1427,7 +1450,8 @@ pub fn bootstrap_wasm(
 /// Estimates how uncertain the scores of a method are, as `evalica.covariance` in Python.
 ///
 /// It takes every method except Elo. For Bradley–Terry and Newman, the scores are the logarithms.
-/// The average win rate needs many comparisons of every pair, so fewer than 10 raise a warning.
+/// The average win rate needs many comparisons of every pair, so a warning names the elements with fewer than 10
+/// per opponent.
 /// The clusters group the comparisons that are not independent, such as those of one prompt or user;
 /// without them, every comparison is its own cluster. The covariance is row-major, over `elements`.
 ///
@@ -1458,7 +1482,7 @@ pub fn covariance_wasm(
     }
 
     if matches!(method, Method::AverageWinRate) {
-        warn_if_few_comparisons(comparisons_per_pair(method, &input.comparisons()));
+        warn_if_few_comparisons(&comparisons_per_opponent(method, &input.comparisons()));
     }
 
     let constant = ranking.elements.iter().zip(result.cov.diag());
@@ -1476,6 +1500,7 @@ pub fn covariance_wasm(
         v: ranking.v,
         cov: result.cov.iter().copied().collect(),
         n_clusters: result.n_clusters,
+        effective_clusters: result.effective_clusters,
     })
 }
 
@@ -1683,7 +1708,8 @@ mod tests {
         let ys = [1.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0.0].repeat(10);
         let winners = [1.0, 2.0, 0.0, 1.0, 2.0, 1.0, 1.0, 2.0].repeat(10);
         let seed = options! { randomState: 0 };
-        let clusters = options! { nClusters: 80 };
+        // The elements have 60, 60 and 40 of the comparisons.
+        let clusters = options! { nClusters: vec![60.0, 60.0, 40.0] };
         let logarithms = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
         let bootstrap =
             |method: &MethodJs| bootstrap_wasm(method, &xs, &ys, &winners, 3, &seed).unwrap();
@@ -1712,7 +1738,7 @@ mod tests {
 
         let result = bootstrap(&MethodJs::counting());
         let options = options! { confidenceLevel: 0.9, simultaneous: false };
-        let clustered = options! { confidenceLevel: 0.9, simultaneous: false, nClusters: 80 };
+        let clustered = options! { confidenceLevel: 0.9, simultaneous: false, nClusters: vec![60.0, 60.0, 40.0] };
         assert_eq!(
             result.rank_intervals(&options).unwrap(),
             rank_intervals_wasm(&result.scores, &result.distribution, &clustered).unwrap()

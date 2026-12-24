@@ -827,6 +827,9 @@ def eigen(
     """
     Compute the eigenvalue-based scores.
 
+    The score of an element grows with its number of comparisons, so a new element with few of them ranks low
+    however good it is.
+
     Quote:
         Bonacich, P.: Power and Centrality: A Family of Measures.
         American Journal of Sociology. 92, 1170–1182 (1987).
@@ -938,6 +941,9 @@ def pagerank(
 ) -> PageRankResult:
     """
     Compute the PageRank scores.
+
+    The score of an element grows with its number of comparisons, so a new element with few of them ranks low
+    however good it is.
 
     Quote:
         Brin, S., Page, L.: The anatomy of a large-scale hypertextual Web search engine.
