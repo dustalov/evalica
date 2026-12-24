@@ -496,7 +496,7 @@ def _rescaled(laplacian: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
 def _inverse(matrix: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
     """Return the inverse of an information matrix with a unit diagonal, or raise an error if it is not accurate."""
     try:
-        inverse: npt.NDArray[np.float64] = np.linalg.inv(matrix)
+        inverse = np.linalg.inv(matrix).astype(np.float64, copy=False)
     except np.linalg.LinAlgError:
         raise ScoreRangeError(SCORES_OUT_OF_RANGE) from None
 
