@@ -71,7 +71,9 @@ impl From<Error> for PyErr {
             Error::UnknownDistance(distance) => UnknownDistanceError::new_err(distance),
             Error::InsufficientRatings => InsufficientRatingsError::new_err(()),
             Error::NoVariation => NoVariationError::new_err(()),
-            Error::InvalidWeight | Error::WeightOverflow => WeightError::new_err(message),
+            Error::InvalidWeight | Error::WeightOverflow | Error::WeightRange => {
+                WeightError::new_err(message)
+            }
             Error::ScoreRange => ScoreRangeError::new_err(message),
             Error::TiesWithoutWins => ScoresUndefinedError::new_err(message),
             Error::Separated { groups, hint } => SeparationError::new_err((groups, hint)),
@@ -691,11 +693,11 @@ fn bootstrap_pyo3<'py>(
     ))
 }
 
-/// Returns the clustered sandwich covariance of the log-scores.
+/// Returns the clustered covariance of the scores, or of their logarithms for Bradley-Terry and Newman.
 #[pyfunction(name = "covariance")]
 #[pyo3(signature = (
     method, xs, ys, winners, weights, total, win_weight, tie_weight, groups, *,
-    tolerance=None, limit=None, smoothing=None, v_init=None,
+    tolerance=None, limit=None, smoothing=None, v_init=None, damping=None,
 ))]
 #[allow(clippy::too_many_arguments)]
 fn covariance_pyo3<'py>(
@@ -713,9 +715,10 @@ fn covariance_pyo3<'py>(
     limit: Option<usize>,
     smoothing: Option<f64>,
     v_init: Option<f64>,
+    damping: Option<f64>,
 ) -> PyResult<Py<PyArray2<f64>>> {
     let method = method_from(
-        method, tolerance, limit, smoothing, v_init, None, None, None, None, None,
+        method, tolerance, limit, smoothing, v_init, damping, None, None, None, None,
     )?;
     let xs = indices(xs)?;
     let ys = indices(ys)?;

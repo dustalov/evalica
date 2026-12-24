@@ -13,7 +13,8 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import stdtrit
 
-from ._inputs import FEW_CLUSTERS, check_positive
+from ._inputs import FEW_CLUSTERS, check_positive, warn_if_constant
+from ._pairwise import ROUNDING
 from ._rankings import BradleyTerryResult, NewmanResult
 from ._solver import SOLVER, _brzo, _check_solver
 from ._uncertainty import BootstrapResult, CovarianceResult
@@ -39,9 +40,6 @@ The number of draws below which the intervals get a warning.
 
 Efron and Tibshirani (1993, p. 52): a standard error very seldom needs more than 200 draws.
 """
-
-ROUNDING = 1e-12
-"""A standard error this small, relative to the score, is a rounding error."""
 
 
 @dataclass(frozen=True)
@@ -519,13 +517,7 @@ def leaderboard(
     covariance = correction[:, np.newaxis] * (sums @ sums.T) * correction
     constant = np.sqrt(np.diag(covariance)) <= ROUNDING * np.abs(point)
 
-    if constant.any():
-        warnings.warn(
-            f"the intervals of {models[constant].tolist()} have no width, which does not mean that their scores "
-            "are certain: the scores do not vary",
-            UserWarning,
-            stacklevel=2,
-        )
+    warn_if_constant(models[constant], "the scores do not vary")
 
     board = rank_intervals(
         pd.Series(point, index=models, name="score"),

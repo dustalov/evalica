@@ -3,8 +3,8 @@
 
 use crate::Winner;
 use crate::alpha::{self, Distance};
-use crate::checks::{FEW_CLUSTERS, check_confidence_level, few_draws};
-use crate::covariance::covariance;
+use crate::checks::{FEW_CLUSTERS, FEW_COMPARISONS, check_confidence_level, few_draws};
+use crate::covariance::{comparisons_per_pair, covariance};
 use crate::error::Error;
 use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
 use crate::method::{
@@ -301,11 +301,11 @@ impl RankIntervals {
     }
 }
 
-/// The log-scores of a pairwise method with their covariance.
+/// The scores of a pairwise method with their covariance.
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Debug, PartialEq)]
 pub struct Covariance {
-    /// The logarithms of the scores, which sum to zero, in the order of `elements`.
+    /// The scores, in the order of `elements`; for Bradley–Terry and Newman, their logarithms, which sum to zero.
     pub scores: Vec<f64>,
     /// The indices of the scored elements.
     pub elements: Vec<usize>,
@@ -315,7 +315,7 @@ pub struct Covariance {
     pub iterations: Option<usize>,
     /// The tie parameter of Newman's method.
     pub v: Option<f64>,
-    /// The covariance of the log-scores, row-major.
+    /// The covariance of these scores, row-major.
     pub cov: Vec<f64>,
     /// The number of clusters that have comparisons; without clusters, of these comparisons.
     #[wasm_bindgen(js_name = "nClusters")]
@@ -1272,6 +1272,22 @@ fn warn_if_few_clusters(n_clusters: usize) {
     }
 }
 
+fn warn_if_constant(elements: &[usize]) {
+    if !elements.is_empty() {
+        warn(&format!(
+            "the intervals of {elements:?} have no width, which does not mean that their scores are certain: all comparisons, or clusters, change them equally"
+        ));
+    }
+}
+
+fn warn_if_few_comparisons(average: f64) {
+    if average < FEW_COMPARISONS as f64 {
+        warn(&format!(
+            "only {average:.1} comparisons per pair on average; with fewer than {FEW_COMPARISONS}, the intervals can be too narrow; use bootstrap"
+        ));
+    }
+}
+
 /// Codes every cluster by its first appearance, as `pandas.factorize` does; without clusters, every comparison is its own.
 fn groups(clusters: Option<Vec<usize>>, n: usize) -> Result<Vec<usize>, Error> {
     let Some(clusters) = clusters else {
@@ -1405,15 +1421,17 @@ pub fn bootstrap_wasm(
 }
 
 #[wasm_bindgen(js_name = "covariance")]
-/// Estimates the covariance of the log-scores of Bradley–Terry or Newman, as `evalica.covariance` in Python.
+/// Estimates how uncertain the scores of a method are, as `evalica.covariance` in Python.
 ///
+/// It takes every method except Elo. For Bradley–Terry and Newman, the scores are the logarithms.
+/// The average win rate needs many comparisons of every pair, so fewer than 10 raise a warning.
 /// The clusters group the comparisons that are not independent, such as those of one prompt or user;
 /// without them, every comparison is its own cluster. The covariance is row-major, over `elements`.
 ///
 /// # Errors
 ///
-/// Throws an `Error` named after the Python exception when the method is another one, the input or an option
-/// is invalid, the scores do not exist, or the comparisons come from fewer than two clusters.
+/// Throws an `Error` named after the Python exception when the method is Elo, the input or an option is invalid,
+/// the scores do not exist, or the comparisons come from fewer than two clusters.
 pub fn covariance_wasm(
     method: &MethodJs,
     #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
@@ -1434,6 +1452,17 @@ pub fn covariance_wasm(
     if clustered && !ranking.elements.is_empty() {
         warn_if_few_clusters(result.n_clusters);
     }
+
+    if matches!(method, Method::AverageWinRate) {
+        warn_if_few_comparisons(comparisons_per_pair(method, &input.comparisons()));
+    }
+
+    let constant = ranking.elements.iter().zip(result.cov.diag());
+    let constant: Vec<usize> = constant
+        .filter(|&(_, &variance)| variance == 0.0)
+        .map(|(&element, _)| element)
+        .collect();
+    warn_if_constant(&constant);
 
     Ok(Covariance {
         scores: result.scores.to_vec(),
@@ -1738,6 +1767,43 @@ mod tests {
         assert_abs_diff_eq!(newman.v.unwrap(), 0.230_234_391_143_614_88, epsilon = 1e-9);
         assert_abs_diff_eq!(newman.cov[0], 2.089_613_983_135_093_3, epsilon = 1e-9);
         assert_abs_diff_eq!(newman.cov[4], 0.323_261_315_832_788_7, epsilon = 1e-9);
+
+        // evalica.covariance(..., clusters=[0, 0, 1, 1, 2, 2]) of the other methods, naive
+        let exact = options! { tolerance: 1e-12, limit: 1000 };
+        let others = [
+            (Ok(MethodJs::counting()), [1.0, 1.0, 0.25]),
+            (
+                Ok(MethodJs::average_win_rate()),
+                [0.25, 0.046_875, 0.035_156_25],
+            ),
+            (
+                MethodJs::eigen(&exact),
+                [
+                    0.380_638_556_666_159_4,
+                    0.078_355_729_516_301_58,
+                    0.001_773_896_143_391_622,
+                ],
+            ),
+            (
+                MethodJs::pagerank(&exact),
+                [
+                    0.277_507_676_560_962_76,
+                    0.013_993_593_518_672_293,
+                    0.000_895_694_311_458_618_2,
+                ],
+            ),
+        ];
+
+        for (method, expected) in others {
+            let result = covariance(method);
+
+            for (actual, expected) in [result.scores[0], result.cov[0], result.cov[4]]
+                .into_iter()
+                .zip(expected)
+            {
+                assert_abs_diff_eq!(actual, expected, epsilon = 1e-9);
+            }
+        }
     }
 
     #[wasm_bindgen_test]
@@ -1998,8 +2064,15 @@ mod tests {
             Error::LengthMismatch
         );
         assert_eq!(
-            covariance_of(&MethodJs::counting(), NONE),
-            value("covariance needs bradley_terry or newman, not counting; use bootstrap")
+            covariance_of(&MethodJs::elo(&NONE).unwrap(), NONE),
+            value("covariance has no closed form for elo; use bootstrap")
+        );
+        assert_eq!(
+            covariance_of(
+                &MethodJs::counting(),
+                options! { weights: vec![1e200, 1e200] }
+            ),
+            Error::WeightRange
         );
 
         let cov_error = |cov: &[f64], options| {

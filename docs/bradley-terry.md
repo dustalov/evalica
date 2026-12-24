@@ -10,9 +10,4 @@
 
 .. autoclass:: evalica.NewmanResult
    :members:
-
-.. autofunction:: evalica.covariance
-
-.. autoclass:: evalica.CovarianceResult
-   :members:
 ```

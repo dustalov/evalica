@@ -34,6 +34,11 @@
 .. autoclass:: evalica.RankingMethod
    :special-members: __call__
 
+.. autofunction:: evalica.covariance
+
+.. autoclass:: evalica.CovarianceResult
+   :members:
+
 .. autofunction:: evalica.bootstrap
 
 .. autoclass:: evalica.BootstrapResult
