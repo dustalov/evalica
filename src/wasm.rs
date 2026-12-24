@@ -3,8 +3,8 @@
 
 use crate::Winner;
 use crate::alpha::{self, Distance};
-use crate::checks::{FEW_CLUSTERS, FEW_COMPARISONS, check_confidence_level, few_draws};
-use crate::covariance::{comparisons_per_opponent, covariance, effective_clusters};
+use crate::checks::{FEW_CLUSTERS, check_confidence_level, few_draws};
+use crate::covariance::{covariance, effective_clusters};
 use crate::error::Error;
 use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
 use crate::method::{
@@ -1290,24 +1290,6 @@ fn warn_if_constant(elements: &[usize]) {
     }
 }
 
-fn warn_if_few_comparisons(averages: &[f64]) {
-    let few = averages
-        .iter()
-        .enumerate()
-        .filter(|&(_, &average)| average < FEW_COMPARISONS as f64);
-    let average = few
-        .clone()
-        .map(|(_, &average)| average)
-        .fold(f64::INFINITY, f64::min);
-    let elements: Vec<usize> = few.map(|(element, _)| element).collect();
-
-    if !elements.is_empty() {
-        warn(&format!(
-            "only {average:.1} comparisons per opponent on average for {elements:?}; with fewer than {FEW_COMPARISONS}, the intervals can be too narrow; use bootstrap"
-        ));
-    }
-}
-
 /// Codes every cluster by its first appearance, as `pandas.factorize` does; without clusters, every comparison is its own.
 fn groups(clusters: Option<Vec<usize>>, n: usize) -> Result<Vec<usize>, Error> {
     let Some(clusters) = clusters else {
@@ -1450,8 +1432,6 @@ pub fn bootstrap_wasm(
 /// Estimates how uncertain the scores of a method are, as `evalica.covariance` in Python.
 ///
 /// It takes every method except Elo. For Bradley–Terry and Newman, the scores are the logarithms.
-/// The average win rate needs many comparisons of every pair, so a warning names the elements with fewer than 10
-/// per opponent.
 /// The clusters group the comparisons that are not independent, such as those of one prompt or user;
 /// without them, every comparison is its own cluster. The covariance is row-major, over `elements`.
 ///
@@ -1479,10 +1459,6 @@ pub fn covariance_wasm(
 
     if clustered && !ranking.elements.is_empty() {
         warn_if_few_clusters(result.n_clusters);
-    }
-
-    if matches!(method, Method::AverageWinRate) {
-        warn_if_few_comparisons(&comparisons_per_opponent(method, &input.comparisons()));
     }
 
     let constant = ranking.elements.iter().zip(result.cov.diag());
@@ -1804,7 +1780,7 @@ mod tests {
             (Ok(MethodJs::counting()), [1.0, 1.0, 0.25]),
             (
                 Ok(MethodJs::average_win_rate()),
-                [0.25, 0.046_875, 0.035_156_25],
+                [0.25, 0.098_958_333_333_333_33, 0.071_614_583_333_333_33],
             ),
             (
                 MethodJs::eigen(&exact),

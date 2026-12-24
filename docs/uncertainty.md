@@ -125,7 +125,7 @@ Decide in advance how many times you will look, and divide the error between the
 
 `covariance` is a sandwich estimator: correct for many comparisons, too small for few ([Kauermann and Carroll, 2001](https://doi.org/10.1198/016214501753382309)). A model with a handful of votes gets a standard error that looks reasonable and means nothing; in the [WebDev Arena](case-studies/webdev-arena.ipynb) data, one model has a single vote. The t-tests count the votes of each model, so its rank interval is wide, but its score interval can be wrong. Count the comparisons of every model before reading it.
 
-The average win rate needs many comparisons of every pair, not only of every model. After two or three comparisons, a pair often has a win rate of 0 or 1, and the estimated variance of such a rate is zero. Take five models, where the i-th wins against the j-th with probability 0.5 + 0.1 · (j − i), and count how often the 95% intervals contain the true score for 3, 5, 10 and 50 comparisons of every pair:
+The average win rate needs a correction. After two or three comparisons, a pair of models often has a win rate of 0 or 1, and the usual estimate of its variance, p(1 − p) / n, is then zero, as if the rate were certain. So `covariance` takes p after adding two wins and two losses to every pair, as [Agresti and Coull (1998)](https://doi.org/10.1080/00031305.1998.10480550) do for the interval of a proportion. We keep n in the denominator, because the score itself does not change. With clusters, the votes of one cluster count together. Take five models, where the i-th wins against the j-th with probability 0.5 + 0.1 · (j − i), and count how often the 95% intervals contain the true score for 3, 5, 10 and 50 comparisons of every pair:
 
 ```pycon
 >>> from itertools import combinations
@@ -143,13 +143,13 @@ The average win rate needs many comparisons of every pair, not only of every mod
 >>> with warnings.catch_warnings():
 ...     warnings.simplefilter("ignore")
 ...     {n: coverage(n) for n in [3, 5, 10, 50]}
-{3: 0.864, 5: 0.906, 10: 0.935, 50: 0.939}
+{3: 0.986, 5: 0.975, 10: 0.956, 50: 0.948}
 
 ```
 
-`covariance` warns about the models with fewer than ten comparisons per opponent on average. This is our choice, in line with the textbook rule of at least five expected wins and losses, which [Brown et al. (2001)](https://doi.org/10.1214/ss/1009213286) quote and criticise as too lenient. The average is the harmonic mean, because the variance of a win rate falls with 1/n, and opponents met many times do not make up for those met rarely. Below ten, use `bootstrap`: on the [WebDev Arena](case-studies/webdev-arena.ipynb) votes, where some models met each opponent only 1.2 times on average, its standard errors are 1.7 times larger.
+With few comparisons, the intervals are too wide rather than too narrow. In our simulation of ten equally good models with about 1,000 votes each and a new one with 1 to 1,000 votes, there was a false claim in at most 5% of the leaderboards; without the correction, it was up to 96%. The `bootstrap` has no such correction, so prefer `covariance` for this method. The correction does not fix who met whom: a model that met only weak opponents still looks strong.
 
-A score whose interval has no width is not certain either. When a model wins all its comparisons, its average win rate is 1 in every resample, and both `covariance` and `leaderboard` warn about it. The rank intervals make no claims from a difference that does not vary.
+A score whose interval has no width is not certain either. When a model solves all its items, its score is 1 in every resample, and `leaderboard` warns about it. The rank intervals make no claims from a difference that does not vary.
 
 ## Missing Results
 

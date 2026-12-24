@@ -1,9 +1,6 @@
-use std::collections::HashMap;
-
 use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, Axis, s};
 
 use crate::Winner;
-use crate::checks::FEW_COMPARISONS;
 use crate::counting::win_rate;
 use crate::error::Error;
 use crate::leaderboard::ROUNDING;
@@ -167,45 +164,6 @@ fn outer_products(
     product
 }
 
-/// The harmonic mean of the numbers of comparisons of every element with each of its opponents,
-/// infinite for an element without opponents.
-///
-/// The variance of an average win rate grows with the mean of 1/n over the opponents, so it can be too small
-/// when this number is below [`FEW_COMPARISONS`].
-#[must_use]
-pub fn comparisons_per_opponent(method: &Method, comparisons: &Comparisons) -> Vec<f64> {
-    let groups = vec![0; comparisons.xs.len()];
-    let present = vec![true; comparisons.total];
-    let mut counts = HashMap::new();
-
-    for Comparison { x, y, .. } in counted(method, comparisons, &groups, &present).0 {
-        *counts.entry([x.min(y), x.max(y)]).or_insert(0_usize) += 1;
-    }
-
-    // The common factor keeps the sums exact when every pair has this number of comparisons.
-    let few = FEW_COMPARISONS as f64;
-    let (mut opponents, mut sums) = (vec![0.0; comparisons.total], vec![0.0; comparisons.total]);
-
-    for (&pair, &count) in &counts {
-        for element in pair {
-            opponents[element] += 1.0;
-            sums[element] += few / count as f64;
-        }
-    }
-
-    opponents
-        .iter()
-        .zip(&sums)
-        .map(|(&count, &sum)| {
-            if sum > 0.0 {
-                few * count / sum
-            } else {
-                f64::INFINITY
-            }
-        })
-        .collect()
-}
-
 /// The number of equal clusters worth as much as those of the comparisons of every element, but at least 2.
 ///
 /// A few large clusters decide the variance alone, so the t-tests with one degree of freedom less than all
@@ -295,6 +253,9 @@ fn effective(kept: &[Comparison], n: usize) -> Vec<usize> {
 /// For counting, the average win rate, the eigenvector method and `PageRank`, the covariance is the infinitesimal
 /// jackknife of Efron (1981), <https://doi.org/10.1093/biomet/68.3.589>, also known as the delta method:
 /// the first-order effects of the comparisons on the scores are summed within each group, with the same correction.
+/// For the average win rate, two wins and two losses are added to every pair, as Agresti and Coull (1998),
+/// <https://doi.org/10.1080/00031305.1998.10480550>, because a pair with few comparisons often has a win rate
+/// of 0 or 1, whose estimated variance would be zero. They change the covariance, not the scores.
 ///
 /// `groups` maps every comparison to its group.
 ///
@@ -508,6 +469,79 @@ fn sandwich(
     Ok((scores, cov))
 }
 
+/// What [`linearized`] needs for the average win rate.
+struct WinRateEffects {
+    /// The effect on the win rate of all the wins of the row element over the column one together.
+    gains: Array2<f64>,
+    /// The number of opponents of every element.
+    opponents: Array1<f64>,
+    /// The covariance of the added comparisons.
+    added: Array2<f64>,
+}
+
+/// The effects of the comparisons on the average win rates.
+///
+/// The variance of a win rate p after n independent comparisons is p(1 − p) / n. It vanishes when p is 0 or 1,
+/// which is common after few comparisons, so this p counts two more wins and two more losses.
+fn win_rate_effects(kept: &[Comparison], matrix: &Array2<f64>) -> WinRateEffects {
+    let n = matrix.nrows();
+    let rates = Array2::from_shape_fn((n, n), |(i, j)| {
+        win_rate(matrix[[i, j]], matrix[[j, i]]).unwrap_or(0.0)
+    });
+    let met = |(i, j): (usize, usize)| rates[[i, j]] + rates[[j, i]] > 0.0;
+    let opponents = Array1::from_shape_fn(n, |i| (0..n).filter(|&j| met((i, j))).count() as f64);
+
+    // Carter, Schnepel, and Steigerwald (2017), <https://doi.org/10.1162/REST_a_00639>: one over the effective
+    // number of clusters, here of those that compared each pair.
+    let mut shares: Vec<([usize; 3], f64)> = Vec::with_capacity(kept.len());
+
+    for comparison in kept {
+        for (winner, loser, points) in comparison.wins() {
+            let share = points / matrix[[winner, loser]] * rates[[winner, loser]];
+            let cell = [winner.min(loser), winner.max(loser), comparison.group];
+            shares.push((cell, share));
+        }
+    }
+
+    let mut concentration = Array2::<f64>::zeros((n, n));
+
+    shares.sort_by_key(|&(cell, _)| cell);
+
+    for cell in shares.chunk_by(|(left, _), (right, _)| left == right) {
+        let ([x, y, _], _) = cell[0];
+        let square = cell.iter().map(|(_, share)| share).sum::<f64>().powi(2);
+        concentration[[x, y]] += square;
+        concentration[[y, x]] += square;
+    }
+
+    // Agresti and Coull (1998), <https://doi.org/10.1080/00031305.1998.10480550>: add two successes and two failures.
+    let more = &concentration * 4.0 + 1.0;
+    let adjusted = Array2::from_shape_fn((n, n), |at| {
+        if met(at) {
+            (rates[at] + 2.0 * concentration[at]) / more[at]
+        } else {
+            0.0
+        }
+    });
+    let gains = Array2::from_shape_fn((n, n), |(i, j)| {
+        rates[[i, j]] * adjusted[[j, i]] / more[[i, j]].sqrt()
+    });
+    let mut added = Array2::<f64>::zeros((n, n));
+
+    for ((i, j), &factor) in more.indexed_iter().filter(|&(at, _)| met(at)) {
+        let rates = adjusted[[i, j]].powi(2) + adjusted[[j, i]].powi(2);
+        let variance = 2.0 * concentration[[i, j]].powi(2) * rates / factor;
+        added[[i, i]] += variance / opponents[i].powi(2);
+        added[[i, j]] -= variance / (opponents[i] * opponents[j]);
+    }
+
+    WinRateEffects {
+        gains,
+        opponents,
+        added,
+    }
+}
+
 /// The covariance of the scores of the other methods: Efron (1981), the infinitesimal jackknife,
 /// with clusters as in `svyrecvar` of the R package survey, after Binder (1983), <https://doi.org/10.2307/1402588>.
 ///
@@ -534,19 +568,19 @@ fn linearized(
         matrix[[winner, loser]] += points;
     }
 
+    let mut added = Array2::<f64>::zeros((n, n));
     let contribute: Box<dyn Fn(usize, ArrayViewMut1<f64>)> = match *method {
         Method::AverageWinRate => {
-            let rate = |(i, j)| win_rate(matrix[[i, j]], matrix[[j, i]]).unwrap_or(0.0);
-            let rates = Array2::from_shape_fn((n, n), rate);
-            let opponents = (&rates + &rates.t()).map_axis(Axis(1), |row| {
-                row.iter().filter(|&&share| share > 0.0).count() as f64
-            });
+            let WinRateEffects {
+                gains,
+                opponents,
+                added: more,
+            } = win_rate_effects(kept, &matrix);
+            added += &more;
 
-            // The derivative of the win rate W / (W + L) with respect to W is L / (W + L)².
             Box::new(move |i, mut row| {
                 for (winner, loser, points) in kept[i].wins() {
-                    let share = points / matrix[[winner, loser]];
-                    let effect = share * rates[[winner, loser]] * rates[[loser, winner]];
+                    let effect = points / matrix[[winner, loser]] * gains[[winner, loser]];
                     row[winner] += effect / opponents[winner];
                     row[loser] -= effect / opponents[loser];
                 }
@@ -596,14 +630,12 @@ fn linearized(
         }),
     };
 
-    // The effects on a sum add up to the sum itself; those on the other scores add up to zero.
+    // The effects of the clusters on a sum add up to the sum itself, not to zero.
     let ones = Array1::ones(n_clusters);
-    let mean = match method {
-        Method::Counting => scores / n_clusters as f64,
-        _ => Array1::zeros(n),
-    };
-    let shift = Some((&ones, &mean));
-    let mut cov = outer_products(kept, n_clusters, n, contribute, shift) * correction(n_clusters);
+    let mean = scores / n_clusters as f64;
+    let shift = matches!(method, Method::Counting).then_some((&ones, &mean));
+    let effects = outer_products(kept, n_clusters, n, contribute, shift);
+    let mut cov = (effects + added) * correction(n_clusters);
 
     for i in 0..n {
         if cov[[i, i]].sqrt() <= ROUNDING * scores[i].abs() {
@@ -635,11 +667,10 @@ fn check_squares(kept: &[Comparison]) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use approx::{assert_abs_diff_eq, assert_relative_eq};
-    use ndarray::ArrayView1;
+    use ndarray::{ArrayView1, array};
 
     use super::{
-        CLUSTERS_AT_ONCE, Comparison, Covariance, comparisons_per_opponent, covariance,
-        effective_clusters, sandwich,
+        CLUSTERS_AT_ONCE, Comparison, Covariance, covariance, effective_clusters, sandwich,
     };
     use crate::Winner;
     use crate::error::Error;
@@ -712,13 +743,7 @@ mod tests {
         let copies = 2 * CLUSTERS_AT_ONCE / once.len() + 1;
         let (xs, ys) = ([0, 1, 2, 0, 1, 2, 0], [1, 2, 0, 2, 0, 1, 1]);
 
-        for method in [
-            BRADLEY_TERRY,
-            NEWMAN,
-            Method::AverageWinRate,
-            EIGEN,
-            PAGERANK,
-        ] {
+        for method in [BRADLEY_TERRY, NEWMAN, EIGEN, PAGERANK] {
             let [single, many] = [1, copies].map(|times| {
                 let (xs, ys, winners) = (xs.repeat(times), ys.repeat(times), once.repeat(times));
                 let groups: Vec<usize> = (0..xs.len()).rev().collect();
@@ -767,15 +792,20 @@ mod tests {
     }
 
     #[test]
-    fn test_comparisons_per_opponent() {
-        let (xs, ys) = ([0, 1, 1, 2, 2], [1, 0, 2, 1, 2]);
-        let averages = |n: usize| {
-            let comparisons = Comparisons::new(&xs[..n], &ys[..n], &[Winner::X; 5][..n], 4);
-            comparisons_per_opponent(&Method::AverageWinRate, &comparisons)
-        };
+    fn test_covariance_of_one_win() {
+        // One win counts as three of five, so its variance is 0.6 · 0.4, times G/(G−1) = 2 for two clusters.
+        let comparisons = Comparisons::new(&[0, 2], &[1, 3], &[Winner::X; 2], 4);
+        let result = covariance(&Method::AverageWinRate, &comparisons, &[0, 1]).unwrap();
+        let expected = array![
+            [0.48, -0.48, 0.0, 0.0],
+            [-0.48, 0.48, 0.0, 0.0],
+            [0.0, 0.0, 0.48, -0.48],
+            [0.0, 0.0, -0.48, 0.48],
+        ];
 
-        assert_eq!(averages(5), [2.0, 2.0, 2.0, f64::INFINITY]);
-        assert_relative_eq!(averages(3)[1], 4.0 / 3.0);
+        for (&actual, &expected) in result.cov.iter().zip(&expected) {
+            assert_relative_eq!(actual, expected, epsilon = 1e-12);
+        }
     }
 
     #[test]

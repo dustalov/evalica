@@ -43,16 +43,6 @@ Cameron and Miller (2015), Section VI: with few clusters, the intervals are too 
 few means fewer than 20 to 50 clusters, and 30 lies in this range.
 """
 
-FEW_COMPARISONS = 10
-"""
-The number of comparisons per opponent below which the covariance of the average win rate gets a warning.
-
-A pair with few comparisons often has a win rate of 0 or 1, whose estimated variance is zero. The textbook rule for
-a proportion, quoted by Brown, Cai and DasGupta (2001), needs five expected successes and failures: ten comparisons
-at even odds. In the simulation of the documentation (Few Comparisons), 95% intervals cover 91% with five
-and 94% with ten.
-"""
-
 T = TypeVar("T", bound=Hashable)
 """The compared elements."""
 
@@ -298,29 +288,6 @@ def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> N
     if clustered and 0 < n_clusters < FEW_CLUSTERS:
         warnings.warn(
             f"only {n_clusters} clusters; with fewer than {FEW_CLUSTERS}, the intervals can be too narrow",
-            UserWarning,
-            stacklevel=3,
-        )
-
-
-def warn_if_few_comparisons(xs: npt.NDArray[np.uintp], ys: npt.NDArray[np.uintp], index: pd.Index) -> None:
-    """
-    Warn that the intervals can be too narrow for the elements with fewer than `FEW_COMPARISONS` per opponent.
-
-    The average is the harmonic mean, as the variance of a mean of proportions grows with the mean of 1/n.
-    """
-    pairs, counts = np.unique(np.sort(np.column_stack((xs, ys)), axis=1), axis=0, return_counts=True)
-    elements = pairs.astype(np.intp).T.ravel()
-    opponents = np.bincount(elements, minlength=len(index))
-    # The common factor keeps the sums exact when every pair has this number of comparisons.
-    sums = np.bincount(elements, np.tile(FEW_COMPARISONS / counts, 2), minlength=len(index))
-    few = sums > opponents
-
-    if few.any():
-        average = np.min(FEW_COMPARISONS * opponents[few] / sums[few])
-        warnings.warn(
-            f"only {average:.1f} comparisons per opponent on average for {index[few].tolist()}; "
-            f"with fewer than {FEW_COMPARISONS}, the intervals can be too narrow; use bootstrap",
             UserWarning,
             stacklevel=3,
         )
