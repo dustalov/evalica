@@ -218,18 +218,31 @@ def _warn_if_no_width(alpha: float, stderr: float) -> None:
         warn(ZeroWidthWarning(reason))
 
 
-def _warn_if_few_units(n_units: int, *, clustered: bool) -> None:
-    if n_units < FEW_CLUSTERS:
-        unit = "clusters" if clustered else "units with two or more ratings"
-        warn(SmallSampleWarning(n_units, FEW_CLUSTERS, unit))
+def few_units(groups: npt.NDArray[np.int64], *, clustered: bool) -> SmallSampleWarning | None:
+    """Return a warning when there are fewer than `FEW_CLUSTERS` units, or clusters of them."""
+    n_units = len(np.unique(groups))
+    unit = "clusters" if clustered else "units with two or more ratings"
+    return SmallSampleWarning(n_units, FEW_CLUSTERS, unit) if n_units < FEW_CLUSTERS else None
 
 
-def _warn_if_few_disagreements(codes: npt.NDArray[np.int64], groups: npt.NDArray[np.int64], *, clustered: bool) -> None:
+def few_disagreements(
+    codes: npt.NDArray[np.int64],
+    groups: npt.NDArray[np.int64],
+    *,
+    clustered: bool,
+) -> FewDisagreementsWarning | None:
+    """Return a warning when the raters disagree, but in fewer than `FEW_DISAGREEMENTS` units, or clusters of them."""
     disagreeing = len(np.unique(groups[_disagreeing(codes)]))
+    unit = "clusters" if clustered else "units"
+    few = 0 < disagreeing < FEW_DISAGREEMENTS
+    return FewDisagreementsWarning(disagreeing, FEW_DISAGREEMENTS, unit) if few else None
 
-    if 0 < disagreeing < FEW_DISAGREEMENTS:
-        unit = "clusters" if clustered else "units"
-        warn(FewDisagreementsWarning(disagreeing, FEW_DISAGREEMENTS, unit))
+
+def pairable_groups(data: pd.DataFrame, clusters: Collection[Hashable] | None) -> npt.NDArray[np.int64]:
+    """Return the codes from 0 of the clusters of the units with two or more ratings."""
+    pairable = data.notna().sum(axis=0).to_numpy() > 1
+    _, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
+    return groups
 
 
 def alpha(
@@ -316,8 +329,7 @@ def alpha_confidence_interval(
 
     data = _ratings(data)
     codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
-    pairable = data.notna().sum(axis=0).to_numpy() > 1
-    _, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
+    groups = pairable_groups(data, clusters)
 
     if solver == "pyo3":
         result = _brzo.alpha_confidence_interval(
@@ -333,8 +345,8 @@ def alpha_confidence_interval(
     _alpha, observed, expected, stderr, low, high = result
 
     _warn_if_no_width(_alpha, stderr)
-    _warn_if_few_units(len(np.unique(groups)), clustered=clusters is not None)
-    _warn_if_few_disagreements(codes, groups, clustered=clusters is not None)
+    warn(few_units(groups, clustered=clusters is not None))
+    warn(few_disagreements(codes, groups, clustered=clusters is not None))
 
     return AlphaConfidenceIntervalResult(
         alpha=_alpha,
@@ -399,9 +411,8 @@ def alpha_bootstrap(
     point = alpha(data, distance=distance, solver=solver)
 
     codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
-    pairable = data.notna().sum(axis=0).to_numpy() > 1
-    codes_of_groups, groups = np.unique(_clusters(clusters, data.shape[1], "unit")[pairable], return_inverse=True)
-    n_groups = len(codes_of_groups)
+    groups = pairable_groups(data, clusters)
+    n_groups = int(np.max(groups)) + 1
 
     if n_groups < 2:  # noqa: PLR2004
         msg = "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
@@ -435,8 +446,8 @@ def alpha_bootstrap(
 
     stderr = float(defined.std(ddof=1)) if len(defined) > 1 else 0.0
     _warn_if_no_width(point.alpha, stderr)
-    _warn_if_few_units(n_groups, clustered=clusters is not None)
-    _warn_if_few_disagreements(codes, groups, clustered=clusters is not None)
+    warn(few_units(groups, clustered=clusters is not None))
+    warn(few_disagreements(codes, groups, clustered=clusters is not None))
 
     tail = (1.0 - confidence_level) / 2.0
     low, high = np.quantile(defined, [tail, 1.0 - tail])

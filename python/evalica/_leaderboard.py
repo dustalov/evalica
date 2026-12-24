@@ -12,7 +12,7 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import stdtrit
 
-from ._errors import FewDrawsWarning, InsufficientDataError, SmallSampleWarning
+from ._errors import FewDrawsWarning, InsufficientDataError, SmallSampleWarning, ZeroWidthWarning
 from ._inputs import (
     FEW_CLUSTERS,
     ROUNDING,
@@ -20,11 +20,10 @@ from ._inputs import (
     check_positive,
     count_clusters,
     warn,
-    warn_if_constant,
 )
 from ._rankings import BradleyTerryResult, NewmanResult
 from ._solver import SOLVER, _brzo, _check_solver
-from ._uncertainty import BootstrapResult, CovarianceResult
+from ._uncertainty import BootstrapResult, CovarianceResult, float_series
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Hashable
@@ -528,6 +527,51 @@ def leaderboard(
         The leaderboard; missing is the share of the items without a score for each model.
 
     """
+    ratios, clusters, per_model, effective, missing = checked_ratios(scores, human)
+    models = missing.index
+    warn(few_items(per_model, effective, models, clustered="cluster" in scores.columns, human=human is not None))
+
+    def board_of(point: npt.NDArray[np.float64], covariance: npt.NDArray[np.float64]) -> Leaderboard:
+        return rank_intervals(
+            pd.Series(point, index=models, name="score"),
+            cov=pd.DataFrame(covariance, index=models, columns=models),
+            n_clusters=effective,
+            confidence_level=confidence_level,
+            simultaneous=simultaneous,
+            solver=solver,
+        )
+
+    point, covariance = estimated(ratios, clusters, per_model, extra=0)
+    warn(constant_scores(point, covariance, models))
+    board, tested = board_of(point, covariance), board_of(*estimated(ratios, clusters, per_model, extra=1))
+    order = board.scores.index
+
+    return dataclasses.replace(
+        board,
+        rank_low=tested.rank_low[order],
+        rank_high=tested.rank_high[order],
+        tied_with_leader=tested.tied_with_leader[order],
+        better=tested.better.loc[order, order],
+        missing=missing[order],
+    )
+
+
+def checked_ratios(
+    scores: pd.DataFrame,
+    human: pd.DataFrame | None,
+) -> tuple[list[_Ratio], npt.NDArray[np.intp], npt.NDArray[np.intp], npt.NDArray[np.intp], pd.Series[float]]:
+    """
+    Check the scores and return what a leaderboard needs of them.
+
+    Args:
+        scores: The long table of scores.
+        human: The long table of human scores on a subset of the items, or nothing.
+
+    Returns:
+        A tuple of (ratios whose sum is the score, cluster code of every item, clusters of every model,
+        effective clusters of every model, share of the items without a score of every model).
+
+    """
     numerator, denominator, clusters = _score_table(scores)
     models = numerator.index
 
@@ -543,7 +587,6 @@ def leaderboard(
     # Angelopoulos et al. (2023), arXiv:2311.01453, Section 2.2: a judge of weight 0 gives the classical estimate
     # from the human scores, so their clusters, not those of the judge, correct the variance.
     per_model, effective = ratios[0].count_clusters(clusters)
-
     single = models[per_model < 2]  # noqa: PLR2004
 
     if len(single) > 0:
@@ -551,35 +594,19 @@ def leaderboard(
         msg = f"every model needs {kind} in at least two clusters: {single.tolist()}"
         raise InsufficientDataError(msg)
 
-    _warn_if_few(per_model, effective, models, clustered="cluster" in scores.columns, human=human is not None)
-
-    def board_of(point: npt.NDArray[np.float64], covariance: npt.NDArray[np.float64]) -> Leaderboard:
-        return rank_intervals(
-            pd.Series(point, index=models, name="score"),
-            cov=pd.DataFrame(covariance, index=models, columns=models),
-            n_clusters=effective,
-            confidence_level=confidence_level,
-            simultaneous=simultaneous,
-            solver=solver,
-        )
-
-    point, covariance = _estimated(ratios, clusters, per_model, extra=0)
-    constant = np.sqrt(np.diag(covariance)) <= ROUNDING * np.abs(point)
-    warn_if_constant(models[constant], "the scores do not vary")
-
-    board, tested = board_of(point, covariance), board_of(*_estimated(ratios, clusters, per_model, extra=1))
-    order = board.scores.index
     counts = numerator.notna().sum(axis=1).to_numpy()
-    missing = pd.Series(1 - counts / scores["item"].nunique(), index=models, name="missing")
+    missing = float_series(1 - counts / scores["item"].nunique(), models, "missing")
+    return ratios, clusters, per_model, effective, missing
 
-    return dataclasses.replace(
-        board,
-        rank_low=tested.rank_low[order],
-        rank_high=tested.rank_high[order],
-        tied_with_leader=tested.tied_with_leader[order],
-        better=tested.better.loc[order, order],
-        missing=missing[order],
-    )
+
+def constant_scores(
+    point: npt.NDArray[np.float64],
+    covariance: npt.NDArray[np.float64],
+    models: pd.Index,
+) -> ZeroWidthWarning | None:
+    """Return a warning when the scores of some models do not vary, so that their intervals have no width."""
+    constant = models[np.sqrt(np.diag(covariance)) <= ROUNDING * np.abs(point)]
+    return ZeroWidthWarning("the scores do not vary", constant.tolist()) if len(constant) > 0 else None
 
 
 def _check_human(scores: pd.DataFrame, human: pd.DataFrame) -> None:
@@ -658,7 +685,7 @@ def _ratio(
     return _Ratio(numerator, denominator, (smallest[low], sizes[low]), (largest[high], sizes[high]))
 
 
-def _estimated(
+def estimated(
     ratios: list[_Ratio],
     clusters: npt.NDArray[np.intp],
     per_model: npt.NDArray[np.intp],
@@ -1085,21 +1112,24 @@ def _check_table(scores: pd.DataFrame) -> list[str]:
     return ["numerator", "denominator"] if ratio else ["score"]
 
 
-def _warn_if_few(
+def few_items(
     per_model: npt.NDArray[np.intp],
     effective: npt.NDArray[np.intp],
     models: pd.Index,
     *,
     clustered: bool,
     human: bool,
-) -> None:
+) -> SmallSampleWarning | None:
+    """Return a warning when some models have too few items, or effective clusters of them."""
     unit, threshold = ("clusters", FEW_CLUSTERS) if clustered else ("items", FEW_ITEMS)
     few = effective < threshold
 
-    if few.any():
-        uneven = "effective " if (effective < per_model)[few].any() else ""
-        counted = f"{uneven}{unit}{' with human scores' if human else ''}"
-        warn(SmallSampleWarning(int(np.min(effective[few])), threshold, counted, models[few].tolist()))
+    if not few.any():
+        return None
+
+    uneven = "effective " if (effective < per_model)[few].any() else ""
+    counted = f"{uneven}{unit}{' with human scores' if human else ''}"
+    return SmallSampleWarning(int(np.min(effective[few])), threshold, counted, models[few].tolist())
 
 
 def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confidence_level: float) -> None:

@@ -408,6 +408,7 @@ impl Method {
         }
     }
 
+    /// Counts the wins and ties of the comparisons after checking that the scores exist.
     fn compared(
         &self,
         comparisons: &Comparisons,
@@ -433,7 +434,44 @@ impl Method {
             }
         }
 
+        let Compared {
+            wins,
+            ties,
+            present,
+        } = &result;
+
+        match self {
+            Self::BradleyTerry(BradleyTerry { smoothing, .. }) => {
+                let matrix = wins + ties;
+                let scale = scale(&matrix);
+                check_links(&(matrix / scale), smoothing / scale, present)?;
+            }
+            Self::Newman(_) => {
+                if ties.iter().any(|&t| t > 0.0)
+                    && !tie_parameter_exists(&wins.view(), &ties.view())
+                {
+                    return Err(Error::UndefinedTieParameter);
+                }
+
+                let scale = scale(&(wins + ties));
+                check_links(&(wins / scale + ties / scale), 0.0, present)?;
+            }
+            _ => {}
+        }
+
         Ok(result)
+    }
+
+    /// Checks that the scores of the comparisons exist, without computing them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Method::fit`] unless only the iterations can show it.
+    pub fn check_comparisons(&self, comparisons: &Comparisons) -> Result<(), Error> {
+        let tie_weight = comparisons.tie_weight.unwrap_or_else(|| self.tie_weight());
+        self.check(comparisons.win_weight, tie_weight)?;
+        self.compared(comparisons, &comparisons.weights().view(), tie_weight)
+            .map(|_| ())
     }
 
     /// Ranks the comparisons, as the method of the same name in Python.
@@ -485,7 +523,6 @@ impl Method {
                 let scale = scale(&matrix);
                 let matrix = matrix / scale;
                 let smoothing = smoothing / scale;
-                check_links(&matrix, smoothing, &present)?;
                 let (scores, convergence) =
                     bradley_terry(&matrix.view(), smoothing, tolerance, limit)?;
                 Ok(fit(scores, present, Some(convergence), None))
@@ -500,16 +537,8 @@ impl Method {
                     ties,
                     present,
                 } = self.compared(comparisons, weights, tie_weight)?;
-
-                if ties.iter().any(|&t| t > 0.0)
-                    && !tie_parameter_exists(&wins.view(), &ties.view())
-                {
-                    return Err(Error::UndefinedTieParameter);
-                }
-
                 let scale = scale(&(&wins + &ties));
                 let (wins, ties) = (wins / scale, ties / scale);
-                check_links(&(&wins + &ties), 0.0, &present)?;
                 let (scores, v, convergence) =
                     newman(&wins.view(), &ties.view(), v_init, tolerance, limit)?;
                 Ok(fit(scores, present, Some(convergence), Some(v)))

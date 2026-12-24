@@ -22,7 +22,6 @@ from ._errors import (
     SmallSampleWarning,
     UnknownWinnerError,
     WeightError,
-    ZeroWidthWarning,
 )
 from ._solver import PYO3_AVAILABLE, _brzo
 
@@ -396,9 +395,3 @@ def warn(problem: EvalicaWarning | None) -> None:
         frame, stacklevel = frame.f_back, stacklevel + 1
 
     warnings.warn(problem, stacklevel=stacklevel)
-
-
-def warn_if_constant(elements: pd.Index, reason: str) -> None:
-    """Warn that the intervals of the elements have no width, for the given reason."""
-    if len(elements) > 0:
-        warn(ZeroWidthWarning(reason, elements.tolist()))

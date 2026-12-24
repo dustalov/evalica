@@ -79,7 +79,7 @@ myst_enable_extensions = ["colon_fence"]
 nitpicky = True
 nitpick_ignore = [
     *[("py:class", f"evalica.{name}") for name in ("_inputs.T", "_rankings.T_contra", "_agreement.T_distance_contra")],
-    ("py:class", "Basis"),
+    *[("py:class", name) for name in ("Basis", "T")],
 ]
 
 nbsphinx_execute = "always"

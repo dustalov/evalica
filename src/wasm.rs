@@ -4,18 +4,17 @@
 use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::checks::{
-    FEW_CLUSTERS, FEW_DISAGREEMENTS, check_confidence_level, few_draws, self_comparisons,
+    check_confidence_level, few_disagreements, few_draws, few_units, one_sided, self_comparisons,
 };
-use crate::counting::one_sided_pairs;
 use crate::covariance::{covariance, effective_clusters, few_clusters};
 use crate::error::Error;
 use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
+use crate::lint;
 use crate::method::{
     BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, Fit, INITIAL, K, LIMIT, Method, Newman,
     PageRank, SCALE, SMOOTHING, TOLERANCE, V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap,
     interval, resamples,
 };
-use crate::utils::{Compared, compared};
 use crate::warning::Warning;
 use js_sys::{Array, BigInt, Float64Array, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
@@ -39,6 +38,13 @@ extern "C" {
 /// Logs the warning with the name of its Python class, so that it can be told apart from the others.
 fn warn(warning: &Warning) {
     console_warn(&format!("{}: {warning}", warning.name()));
+}
+
+/// Logs the warnings that the checks return.
+fn warn_about(warnings: impl IntoIterator<Item = Option<Warning>>) {
+    for warning in warnings.into_iter().flatten() {
+        warn(&warning);
+    }
 }
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -96,6 +102,42 @@ export interface EloOptions {
 export interface CovarianceOptions extends ComparisonOptions {
     /** The group of each comparison, such as its prompt or user; by default, each comparison is its own. */
     clusters?: ArrayLike<number>;
+}
+
+/** The options of `lint.comparisons`. */
+export interface LintComparisonsOptions {
+    /** One weight per comparison; 1 by default. */
+    weights?: ArrayLike<number>;
+    /** The group of each comparison, such as its prompt or user; by default, each comparison is its own. */
+    clusters?: ArrayLike<number>;
+}
+
+/** The options of `lint.ratings`. */
+export interface LintRatingsOptions {
+    /** The group of each unit, such as its document; by default, each unit is its own. */
+    clusters?: ArrayLike<number>;
+}
+
+/** What is wrong with the data. */
+export interface Problem {
+    /** The name of the Python class, such as `SeparationError`; the warnings end with `Warning`. */
+    name: string;
+    /** What is wrong, and what helps. */
+    message: string;
+    /** The groups of elements of a `SeparationError`, each never losing to the groups after it. */
+    groups?: number[][];
+    /** The elements that a warning is about. */
+    elements?: number[];
+    /** The pairs of an `OneSidedPairsWarning`, each with the winner first. */
+    pairs?: [number, number][];
+}
+
+/** A problem of the data that `lint` finds. */
+export interface Finding {
+    /** The error or the warning that the functions in `affects` give. */
+    problem: Problem;
+    /** The names of these functions, with their default options. */
+    affects: string[];
 }
 
 /** The options of `bootstrap`. */
@@ -167,23 +209,45 @@ impl From<Error> for JsValue {
         let thrown = js_sys::Error::new(&error.to_string());
         thrown.set_name(error.name());
 
-        if let Error::Separated { groups, .. } = &error {
-            let groups: Array = groups
-                .iter()
-                .map(|group| {
-                    group
-                        .iter()
-                        .map(|&index| Self::from(index))
-                        .collect::<Array>()
-                })
-                .collect();
-
-            js_sys::Reflect::set(&thrown, &Self::from_str("groups"), &groups)
-                .expect("a new Error accepts any property");
-        }
-
+        set_error_details(&thrown, &error);
         thrown.into()
     }
+}
+
+fn set_error_details(object: &Object, error: &Error) {
+    if let Error::Separated { groups, .. } = error {
+        let groups: Array = groups.iter().map(|group| numbers(group)).collect();
+        set(object, "groups", &groups);
+    }
+}
+
+fn set_warning_details(object: &Object, warning: &Warning) {
+    match warning {
+        Warning::SmallSample { elements, .. }
+        | Warning::ZeroWidth { elements, .. }
+        | Warning::FewDraws { elements, .. } => set(object, "elements", &numbers(elements)),
+        Warning::OneSidedPairs { pairs } => {
+            let pairs: Array = pairs
+                .iter()
+                .map(|&pair| numbers(&<[usize; 2]>::from(pair)))
+                .collect();
+            set(object, "pairs", &pairs);
+        }
+        _ => {}
+    }
+}
+
+fn numbers(values: &[usize]) -> JsValue {
+    values
+        .iter()
+        .map(|&value| JsValue::from(value))
+        .collect::<Array>()
+        .into()
+}
+
+fn set(object: &Object, name: &str, value: &JsValue) {
+    js_sys::Reflect::set(object, &JsValue::from_str(name), value)
+        .expect("a new object accepts any property");
 }
 
 /// The scores of the elements compared with at least one other element.
@@ -634,9 +698,7 @@ impl Input {
             tie_weight,
         };
 
-        if let Some(warning) = self_comparisons(&input.comparisons()) {
-            warn(&warning);
-        }
+        warn_about([self_comparisons(&input.comparisons())]);
 
         Ok(input)
     }
@@ -1020,8 +1082,10 @@ pub fn alpha_confidence_interval_wasm(
 
     warn_if_no_width(result.alpha, result.stderr);
 
-    warn_if_few_units(result.n_clusters, clustered);
-    warn_if_few_disagreements(&codes.view(), &clusters, clustered);
+    warn_about([
+        few_units(result.n_clusters, clustered),
+        few_disagreements(&codes.view(), &clusters, clustered),
+    ]);
 
     Ok(AlphaConfidenceInterval {
         alpha: result.alpha,
@@ -1096,8 +1160,10 @@ pub fn alpha_bootstrap_wasm(
 
     warn_if_no_width(result.alpha, interval.stderr);
 
-    warn_if_few_units(n_groups, clustered);
-    warn_if_few_disagreements(&codes.view(), &groups, clustered);
+    warn_about([
+        few_units(n_groups, clustered),
+        few_disagreements(&codes.view(), &groups, clustered),
+    ]);
 
     Ok(AlphaBootstrap {
         alpha: result.alpha,
@@ -1290,60 +1356,6 @@ fn warn_if_no_width(alpha: f64, stderr: f64) {
     }
 }
 
-fn warn_if_few_units(n_units: usize, clustered: bool) {
-    if n_units < FEW_CLUSTERS {
-        warn(&Warning::SmallSample {
-            count: n_units,
-            threshold: FEW_CLUSTERS,
-            unit: if clustered {
-                "clusters"
-            } else {
-                "units with two or more ratings"
-            },
-            elements: Vec::new(),
-        });
-    }
-}
-
-fn warn_if_few_disagreements(codes: &ArrayView2<i64>, groups: &[usize], clustered: bool) {
-    let disagreeing = alpha::n_disagreeing(codes, groups);
-
-    if (1..FEW_DISAGREEMENTS).contains(&disagreeing) {
-        warn(&Warning::FewDisagreements {
-            count: disagreeing,
-            threshold: FEW_DISAGREEMENTS,
-            unit: if clustered { "clusters" } else { "units" },
-        });
-    }
-}
-
-fn warn_if_one_sided(comparisons: &Comparisons, tie_weight: f64) -> Result<(), Error> {
-    let Compared {
-        wins,
-        ties,
-        present,
-    } = compared(
-        &comparisons.xs,
-        &comparisons.ys,
-        &comparisons.winners,
-        &comparisons.weights().view(),
-        comparisons.total,
-        comparisons.win_weight,
-        tie_weight,
-    )?;
-    let elements: Vec<usize> = (0..comparisons.total).filter(|&i| present[i]).collect();
-    let pairs: Vec<(usize, usize)> = one_sided_pairs(&(&wins + &ties).view())
-        .into_iter()
-        .map(|(better, worse)| (elements[better], elements[worse]))
-        .collect();
-
-    if !pairs.is_empty() {
-        warn(&Warning::OneSidedPairs { pairs });
-    }
-
-    Ok(())
-}
-
 fn warn_if_constant(elements: Vec<usize>) {
     if !elements.is_empty() {
         warn(&Warning::ZeroWidth {
@@ -1453,12 +1465,15 @@ pub fn bootstrap_wasm(
         });
     }
 
-    if let Some(warning) = few_clusters(&method.0, &input.comparisons(), &groups, clustered)? {
-        warn(&warning);
-    }
+    warn_about([few_clusters(
+        &method.0,
+        &input.comparisons(),
+        &groups,
+        clustered,
+    )?]);
 
     if matches!(method.0, Method::AverageWinRate) {
-        warn_if_one_sided(&input.comparisons(), input.tie_weight)?;
+        warn_about([one_sided(&input.comparisons())?]);
     }
 
     let point = result.fit.expanded();
@@ -1520,9 +1535,12 @@ pub fn covariance_wasm(
     let result = covariance(method, &input.comparisons(), &groups)?;
     let ranking = Ranking::from_fit(method, &result.fit);
 
-    if let Some(warning) = few_clusters(method, &input.comparisons(), &groups, clustered)? {
-        warn(&warning);
-    }
+    warn_about([few_clusters(
+        method,
+        &input.comparisons(),
+        &groups,
+        clustered,
+    )?]);
 
     let constant = ranking.elements.iter().zip(result.cov.diag());
     let constant: Vec<usize> = constant
@@ -1541,6 +1559,96 @@ pub fn covariance_wasm(
         n_clusters: result.n_clusters,
         effective_clusters: result.effective_clusters.into_iter().collect(),
     })
+}
+
+/// Turns the findings into an array of plain objects.
+fn findings_of(findings: Vec<lint::Finding>) -> Array {
+    findings
+        .into_iter()
+        .map(|finding| {
+            let problem = Object::new();
+            set(&problem, "name", &finding.problem.name().into());
+            set(&problem, "message", &finding.problem.to_string().into());
+
+            match &finding.problem {
+                lint::Problem::Error(error) => set_error_details(&problem, error),
+                lint::Problem::Warning(warning) => set_warning_details(&problem, warning),
+            }
+
+            let object = Object::new();
+            let affects = finding.affects.into_iter().map(camel_case);
+            set(&object, "problem", &problem);
+            set(
+                &object,
+                "affects",
+                &affects.map(JsValue::from).collect::<Array>(),
+            );
+            object
+        })
+        .collect()
+}
+
+/// The JavaScript name of a Python function.
+fn camel_case(name: &str) -> String {
+    let mut words = name.split('_');
+    let first = words.next().unwrap_or_default().to_owned();
+
+    words.fold(first, |name, word| {
+        let (initial, rest) = word.split_at(1);
+        name + &initial.to_uppercase() + rest
+    })
+}
+
+/// Finds why comparisons may not support a ranking, before fitting any method, as `evalica.lint.comparisons` in Python.
+///
+/// No findings do not mean that the data are good: no check can see that comparisons are related without `clusters`.
+///
+/// # Errors
+///
+/// Throws an `Error` named after the Python exception when the input is malformed.
+#[wasm_bindgen(js_namespace = lint, js_name = "comparisons", unchecked_return_type = "Finding[]")]
+pub fn lint_comparisons_wasm(
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] xs: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] ys: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] winners: &[f64],
+    total: usize,
+    #[wasm_bindgen(unchecked_optional_param_type = "LintComparisonsOptions")] options: &JsValue,
+) -> Result<Array, Error> {
+    let mut options = Options::new(options)?;
+    let clusters = options.indices("clusters")?;
+    let weights = options.numbers("weights")?;
+    options.finish()?;
+
+    let (xs, ys, winners) = (indices("xs", xs)?, indices("ys", ys)?, winners_of(winners)?);
+    let comparisons = Comparisons {
+        weights: weights.as_ref().map(ArrayView1::from),
+        ..Comparisons::new(&xs, &ys, &winners, total)
+    };
+    lint::comparisons(&comparisons, clusters.as_deref()).map(findings_of)
+}
+
+/// Finds why ratings may not support an interval of Krippendorff's alpha, as `evalica.lint.ratings` in Python.
+///
+/// No findings do not mean that the data are good: no check can see that units are related without `clusters`.
+///
+/// # Errors
+///
+/// Throws an `Error` named after the Python exception when the input is malformed.
+#[wasm_bindgen(js_namespace = lint, js_name = "ratings", unchecked_return_type = "Finding[]")]
+pub fn lint_ratings_wasm(
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>")] codes: &[f64],
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number>", js_name = "values")]
+    unique_values: &[f64],
+    #[wasm_bindgen(js_name = "units")] n_units: usize,
+    #[wasm_bindgen(js_name = "raters")] n_raters: usize,
+    #[wasm_bindgen(unchecked_optional_param_type = "LintRatingsOptions")] options: &JsValue,
+) -> Result<Array, Error> {
+    let mut options = Options::new(options)?;
+    let clusters = options.indices("clusters")?;
+    options.finish()?;
+
+    let codes = codes_of(codes, n_units, n_raters)?;
+    lint::ratings(&codes.view(), unique_values, clusters.as_deref()).map(findings_of)
 }
 
 #[cfg(test)]
@@ -2383,6 +2491,73 @@ mod tests {
         assert_eq!(
             run(&both, &[2.0, 1.0], &[1.0, 2.0], 2, 1, 1).unwrap_err(),
             value("rank_low and rank_high must satisfy 1 <= rank_low <= rank_high <= 2")
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn test_lint() {
+        let get =
+            |object: &JsValue, name: &str| js_sys::Reflect::get(object, &name.into()).unwrap();
+        let list = |object: &JsValue, name: &str| {
+            Array::from(&get(object, name))
+                .join(" ")
+                .as_string()
+                .unwrap()
+        };
+
+        let options = options! { clusters: vec![0.0, 1.0, 2.0, 3.0], weights: vec![1.0; 4] };
+        let (xs, ys) = ([0.0, 1.0, 2.0, 2.0], [1.0, 2.0, 2.0, 1.0]);
+        let findings = lint_comparisons_wasm(&xs, &ys, &[1.0; 4], 3, &options).unwrap();
+        let expected = [
+            (
+                "SeparationError",
+                "bradleyTerry eigen newman",
+                "groups",
+                "0 1,2",
+            ),
+            (
+                "SelfComparisonWarning",
+                "averageWinRate bradleyTerry counting eigen elo newman pagerank",
+                "elements",
+                "",
+            ),
+            (
+                "SmallSampleWarning",
+                "bootstrap covariance",
+                "elements",
+                "0 1 2",
+            ),
+            (
+                "OneSidedPairsWarning",
+                "bootstrap(averageWinRate)",
+                "pairs",
+                "0,1",
+            ),
+        ];
+        assert_eq!(findings.length(), 4);
+
+        for (finding, (name, affects, detail, value)) in findings.iter().zip(expected) {
+            let problem = get(&finding, "problem");
+            assert_eq!(get(&problem, "name"), name);
+            assert_eq!(list(&finding, "affects"), affects);
+
+            if value.is_empty() {
+                assert!(get(&problem, detail).is_undefined());
+            } else {
+                assert_eq!(list(&problem, detail), value);
+            }
+        }
+
+        let findings = lint_ratings_wasm(&CODES, &VALUES, 11, 4, &NONE).unwrap();
+        let names: Vec<_> = findings
+            .iter()
+            .map(|finding| get(&get(&finding, "problem"), "name").as_string().unwrap())
+            .collect();
+        assert_eq!(names, ["SmallSampleWarning", "FewDisagreementsWarning"]);
+
+        assert_eq!(
+            lint_ratings_wasm(&CODES, &VALUES, 11, 4, &options! { cluster: 1 }).unwrap_err(),
+            value("unknown option \"cluster\"")
         );
     }
 }

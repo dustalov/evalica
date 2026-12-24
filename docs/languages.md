@@ -12,6 +12,7 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Eigenvector, PageRank | ✓ | ✓ | ✓ |
 | Krippendorff's alpha, its confidence interval and its bootstrap | ✓ | ✓ | ✓ |
 | Named errors, checked before the computation | ✓ | ✓ | ✓ |
+| [Checks of the data](lint.md) before a method runs | ✓ | ✓³ | ✓³ |
 | Any labels, not only indices | ✓ | | |
 | Rank intervals from bootstrap draws | ✓ | ✓ | ✓ |
 | Rank intervals from a covariance or standard errors | ✓ | ✓¹ | ✓¹ |
@@ -25,6 +26,8 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 ¹ Standard errors are a diagonal covariance.
 
 ² Percentile and basic intervals; BCa needs SciPy and is only in Python.
+
+³ Comparisons and ratings; the checks of per-item scores are only in Python, as their leaderboards are.
 
 The features only in Python are thin statistical layers over the Rust core, built on NumPy, SciPy and pandas. The Rust crate and the WebAssembly module have the methods themselves.
 
@@ -62,7 +65,7 @@ The options have the defaults of Python; set the others by name, as in `BradleyT
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance` and `nextPairs`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance`, `nextPairs`, `lint.comparisons` and `lint.ratings`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
 
 ```javascript
 const { Winner, bradleyTerry } = require("evalica");
