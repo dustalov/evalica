@@ -134,7 +134,7 @@ result.elements.forEach((element, i) =>
 // sushi 1.284 0.682 2.027
 ```
 
-The results of `bootstrap` and `covariance` rank themselves: `result.rankIntervals()` is `rank_intervals(result)` in Python. Its options are `confidenceLevel` and `simultaneous`. For your own scores, `rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python; for Bradley–Terry and Newman, pass the [logarithms](methods.md#getting-intervals-for-any-method) of both. Its option `nClusters` is the number of [clusters](uncertainty.md#dependent-items) behind the draws, one for all the elements or one per element. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
+The results of `bootstrap` and `covariance` rank themselves: `result.rankIntervals()` is `rank_intervals(result)` in Python. Its options are `confidenceLevel` and `simultaneous`. For your own scores, `rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python; for Bradley–Terry and Newman, pass the [logarithms](methods.md#getting-intervals-for-any-method) of both. Its option `nClusters` is the number of [clusters](uncertainty.md#dependent-items) behind the draws, one for all the elements, one per element, or `n * n` with one per difference, row by row and symmetric, as in `effectiveClusters`. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
 
 ```javascript
 const { rankIntervals } = require("evalica");
@@ -146,7 +146,7 @@ console.log(Array.from(result.rankLow), Array.from(result.rankHigh));
 // [ 1, 2, 3 ] [ 1, 2, 3 ]
 ```
 
-`covariance(method, xs, ys, winners, total)` fits any method except `Method.elo()` and returns its `scores`, which are logarithms for `Method.bradleyTerry()` and `Method.newman()`, their `cov`, row-major, and `nClusters`, `effectiveClusters`, `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options are `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous` and `nClusters`, for which the results give `effectiveClusters`.
+`covariance(method, xs, ys, winners, total)` fits any method except `Method.elo()` and returns its `scores`, which are logarithms for `Method.bradleyTerry()` and `Method.newman()`, their `cov`, row-major, and `nClusters`, `effectiveClusters`, `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options are `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous` and `nClusters`, for which the results give `effectiveClusters`, row-major, one per [difference](uncertainty.md#dependent-items) of two scores. [What the intervals assume](uncertainty.md#what-the-intervals-assume) and the warnings are the same in every language.
 
 ```javascript
 const { Method, covariance } = require("evalica");

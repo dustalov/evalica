@@ -4,7 +4,7 @@ use std::f64::consts::{FRAC_2_PI, FRAC_PI_2};
 use std::hash::Hash;
 use std::ops::AddAssign;
 
-use ndarray::{Array2, Array3, ArrayView1, ArrayView2, Axis, Zip, s};
+use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, Axis, Zip, s};
 use num_traits::{Float, Num};
 
 use crate::Winner;
@@ -315,6 +315,49 @@ pub fn separation(matrix: &ArrayView2<f64>) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// Whether some cycle of results has more wins than ties, so the tie parameter of tied elements is finite.
+///
+/// A cycle follows a win from the winner to the loser and a tie either way.
+#[must_use]
+pub fn tie_parameter_exists(win_matrix: &ArrayView2<f64>, tie_matrix: &ArrayView2<f64>) -> bool {
+    let n = win_matrix.nrows();
+
+    if (0..n).any(|i| (0..i).any(|j| win_matrix[[i, j]] > 0.0 && win_matrix[[j, i]] > 0.0)) {
+        return true;
+    }
+
+    // Albert and Anderson (1984), doi:10.1093/biomet/71.1.1: the estimate is finite unless some direction makes no
+    // result less likely. In Davidson's model, it raises log v by 1, keeps the log-scores of tied elements within 2,
+    // and puts every winner at least 2 above the loser; Bellman (1958), doi:10.1090/qam/102435, finds such log-scores
+    // unless a cycle of these limits is negative.
+    let limits = Zip::from(win_matrix)
+        .and(tie_matrix)
+        .map_collect(|&wins, &ties| match (wins > 0.0, ties > 0.0) {
+            (true, _) => -2.0,
+            (_, true) => 2.0,
+            _ => f64::INFINITY,
+        });
+    let mut distances = Array1::<f64>::zeros(n);
+
+    for _ in 0..n {
+        let mut shorter = distances.clone();
+
+        for (row, &distance) in limits.rows().into_iter().zip(&distances) {
+            shorter.zip_mut_with(&row, |shortest, &limit| {
+                *shortest = shortest.min(distance + limit);
+            });
+        }
+
+        if shorter == distances {
+            return false;
+        }
+
+        distances = shorter;
+    }
+
+    true
+}
+
 /// The exactly rounded sum of finite values, as Python's `math.fsum` computes it.
 ///
 /// Shewchuk, J.R.: Adaptive Precision Floating-Point Arithmetic and Fast Robust Geometric Predicates.
@@ -580,7 +623,7 @@ pub mod fixtures {
 mod tests {
     use super::{
         Array2, Error, Winner, compared, fsum, index, matrices, ndtri, pairwise_scores, quantile,
-        separation, student_quantile, weakly_linked,
+        separation, student_quantile, tie_parameter_exists, weakly_linked,
     };
 
     #[test]
@@ -805,5 +848,21 @@ mod tests {
 
         let cycle = array![[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
         assert_eq!(separation(&cycle.view()), vec![vec![0, 1, 2]]);
+    }
+
+    #[test]
+    fn test_tie_parameter_exists() {
+        let none = Array2::<f64>::zeros((3, 3));
+        let tied = array![[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        let cycle = array![[0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        let chain = array![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]];
+        let pair = array![[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        let exists = |wins: &Array2<f64>| tie_parameter_exists(&wins.view(), &tied.view());
+
+        assert!(exists(&cycle) && exists(&chain) && exists(&pair));
+
+        // One win and one tie are as many wins as ties, and without wins, every cycle has only ties.
+        let win = array![[0.0, 5.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        assert!(!exists(&win) && !exists(&none));
     }
 }

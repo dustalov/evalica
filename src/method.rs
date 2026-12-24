@@ -8,7 +8,7 @@ use crate::counting::{average_win_rate, counting};
 use crate::elo::elo;
 use crate::error::Error;
 use crate::linalg::{eigen, pagerank};
-use crate::utils::{Compared, compared, quantile, separation, weakly_linked};
+use crate::utils::{Compared, compared, quantile, separation, tie_parameter_exists, weakly_linked};
 use crate::{Convergence, Winner};
 
 /// The default weight of a win.
@@ -19,8 +19,9 @@ pub const TIE_WEIGHT: f64 = 0.5;
 pub const NEWMAN_TIE_WEIGHT: f64 = 1.0;
 /// The default convergence tolerance of the iterative methods.
 pub const TOLERANCE: f64 = 1e-6;
-/// The default iteration limit of the iterative methods.
-pub const LIMIT: usize = 100;
+/// The default iteration limit of the iterative methods, as in choix: a few comparisons that link two groups can take
+/// thousands of iterations.
+pub const LIMIT: usize = 10_000;
 /// The default smoothing of Bradley–Terry.
 pub const SMOOTHING: f64 = 0.0;
 /// The default initial tie parameter of Newman's method.
@@ -500,8 +501,10 @@ impl Method {
                     present,
                 } = self.compared(comparisons, weights, tie_weight)?;
 
-                if ties.iter().any(|&t| t > 0.0) && !wins.iter().any(|&w| w > 0.0) {
-                    return Err(Error::TiesWithoutWins);
+                if ties.iter().any(|&t| t > 0.0)
+                    && !tie_parameter_exists(&wins.view(), &ties.view())
+                {
+                    return Err(Error::UndefinedTieParameter);
                 }
 
                 let scale = scale(&(&wins + &ties));
@@ -639,7 +642,7 @@ pub fn bootstrap<S: Data<Elem = f64>>(
                 Error::Separated { .. }
                 | Error::WeaklyLinked { .. }
                 | Error::ScoreRange
-                | Error::TiesWithoutWins,
+                | Error::UndefinedTieParameter,
             ) => {
                 draws.resize(draws.len() + comparisons.total, f64::NAN);
                 continue;

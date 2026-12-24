@@ -23,7 +23,9 @@ use crate::method::{
     BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, INITIAL, K, LIMIT, Method, Newman,
     PageRank, SCALE, SMOOTHING, TOLERANCE, V_INIT, bootstrap,
 };
-use crate::utils::{compared, matrices, pairwise_scores, separation, weakly_linked};
+use crate::utils::{
+    compared, matrices, pairwise_scores, separation, tie_parameter_exists, weakly_linked,
+};
 
 import_exception!(evalica, LengthMismatchError);
 import_exception!(evalica, InsufficientRatingsError);
@@ -71,7 +73,7 @@ impl From<Error> for PyErr {
                 WeightError::new_err(message)
             }
             Error::ScoreRange => ScoreRangeError::new_err(message),
-            Error::WeaklyLinked { .. } | Error::TiesWithoutWins => {
+            Error::WeaklyLinked { .. } | Error::UndefinedTieParameter => {
                 ScoresUndefinedError::new_err(message)
             }
             Error::Separated { groups, hint } => SeparationError::new_err((groups, hint)),
@@ -146,6 +148,15 @@ fn compared_pyo3<'py>(
 #[pyfunction(name = "separation")]
 fn separation_pyo3(matrix: PyArrayLike2<'_, f64>) -> Vec<Vec<usize>> {
     separation(&matrix.as_array())
+}
+
+/// Returns whether some cycle of results has more wins than ties, so the tie parameter of tied elements is finite.
+#[pyfunction(name = "tie_parameter_exists")]
+fn tie_parameter_exists_pyo3(
+    win_matrix: PyArrayLike2<'_, f64>,
+    tie_matrix: PyArrayLike2<'_, f64>,
+) -> bool {
+    tie_parameter_exists(&win_matrix.as_array(), &tie_matrix.as_array())
 }
 
 /// Returns the groups of elements that were hardly compared with each other; the scores can be found with one group.
@@ -585,7 +596,7 @@ fn covariance_pyo3<'py>(
     smoothing: Option<f64>,
     v_init: Option<f64>,
     damping: Option<f64>,
-) -> PyResult<Bound<'py, PyArray2<f64>>> {
+) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<usize>>)> {
     let method = method_from(
         method, tolerance, limit, smoothing, v_init, damping, None, None, None, None,
     )?;
@@ -600,7 +611,10 @@ fn covariance_pyo3<'py>(
     };
     let result = covariance(&method, &comparisons, groups.as_slice()?)?;
 
-    Ok(result.cov.into_pyarray(py))
+    Ok((
+        result.cov.into_pyarray(py),
+        result.effective_clusters.into_pyarray(py),
+    ))
 }
 
 /// The Rust core of Evalica.
@@ -613,7 +627,7 @@ mod brzo {
         bootstrap_pyo3, bradley_terry_pyo3, compared_pyo3, counting_pyo3, covariance_pyo3,
         eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3, next_pairs_pyo3,
         pagerank_pyo3, pairwise_scores_pyo3, rank_covariance_pyo3, rank_draws_pyo3,
-        separation_pyo3, weakly_linked_pyo3,
+        separation_pyo3, tie_parameter_exists_pyo3, weakly_linked_pyo3,
     };
 
     /// The version of the Rust core.

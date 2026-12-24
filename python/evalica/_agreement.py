@@ -21,6 +21,7 @@ from ._alpha import (
     _as_unit_matrix,
     _check_span,
     _custom_distance,
+    _disagreeing,
 )
 from ._errors import NonNumericRatingsError
 from ._inputs import FEW_CLUSTERS, _check_confidence_level, _clusters, check_positive, warn_if_few_clusters
@@ -29,6 +30,10 @@ from ._solver import SOLVER, SolverName, _brzo, _check_solver
 
 T_distance_contra = TypeVar("T_distance_contra", bound=float, contravariant=True)
 """The ratings that a distance function takes."""
+
+FEW_DISAGREEMENTS = 10
+"""Disagreeing units below which the interval of alpha is unreliable; textbooks ask for ten cases before they take
+a proportion as normal (Brown et al., 2001, doi:10.1214/ss/1009213286)."""
 
 DistanceName = Literal["interval", "nominal", "ordinal", "ratio"]
 """The built-in distances of alpha."""
@@ -221,6 +226,18 @@ def _warn_if_few_units(n_units: int) -> None:
         )
 
 
+def _warn_if_few_disagreements(codes: npt.NDArray[np.int64], groups: npt.NDArray[np.int64], *, clustered: bool) -> None:
+    disagreeing = len(np.unique(groups[_disagreeing(codes)]))
+
+    if 0 < disagreeing < FEW_DISAGREEMENTS:
+        warnings.warn(
+            f"the raters disagree in only {disagreeing} {'clusters' if clustered else 'units'}; "
+            f"with fewer than {FEW_DISAGREEMENTS}, the interval can be too narrow",
+            UserWarning,
+            stacklevel=3,
+        )
+
+
 def alpha(
     data: pd.DataFrame | npt.ArrayLike,
     distance: DistanceFunc[float] | DistanceName = "nominal",
@@ -278,7 +295,9 @@ def alpha_confidence_interval(
     many units; the ordinal distance adds how every unit moves the ranks; and with clusters, the changes
     are summed within them. The interval is symmetric for Fisher's z = atanh(alpha) and not for alpha, so it stays
     between -1 and 1, and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
-    The units, or the clusters, are taken as independent, and fewer than 30 of them raise a warning.
+    The units, or the clusters, are taken as independent, and fewer than 30 of them raise a warning, as do
+    fewer than 10 where the raters disagree: the disagreement that few of them decide is as uncertain as a proportion
+    of few cases, however many units agree.
     When the raters never disagree, or every unit changes alpha equally, the interval has no width, and a warning says
     that it does not mean certainty. Alpha at -1 or below, possible only with a custom distance, has no interval.
 
@@ -326,6 +345,8 @@ def alpha_confidence_interval(
     else:
         warn_if_few_clusters(groups, clustered=True)
 
+    _warn_if_few_disagreements(codes, groups, clustered=clusters is not None)
+
     return AlphaConfidenceIntervalResult(
         alpha=_alpha,
         observed=observed,
@@ -357,7 +378,8 @@ def alpha_bootstrap(
     disagreement: Zapf et al. (2016) found that its 95% intervals contain the true alpha in only 60% of the cases.
     A resample whose ratings do not vary has no alpha: it is NaN in the distribution and left out of the interval,
     and a warning counts such resamples. When units are related, their clusters are drawn whole instead.
-    Fewer than 30 units with two or more ratings, or clusters of them, raise a warning.
+    Fewer than 30 units with two or more ratings, or clusters of them, raise a warning, as do fewer than 10
+    where the raters disagree.
     When the raters never disagree, or every unit changes alpha equally, all the resamples have the same alpha,
     so the interval has no width, and a warning says that it does not mean certainty.
     alpha_confidence_interval gives an interval without resampling.
@@ -434,6 +456,8 @@ def alpha_bootstrap(
         _warn_if_few_units(n_groups)
     else:
         warn_if_few_clusters(groups, clustered=True)
+
+    _warn_if_few_disagreements(codes, groups, clustered=clusters is not None)
 
     tail = (1.0 - confidence_level) / 2.0
     low, high = np.quantile(defined, [tail, 1.0 - tail])

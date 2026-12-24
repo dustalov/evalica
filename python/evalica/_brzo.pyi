@@ -28,6 +28,7 @@ __all__ = [
     "rank_covariance",
     "rank_draws",
     "separation",
+    "tie_parameter_exists",
     "weakly_linked",
 ]
 
@@ -138,7 +139,7 @@ def covariance(
     smoothing: SupportsFloat | SupportsIndex | None = None,
     v_init: SupportsFloat | SupportsIndex | None = None,
     damping: SupportsFloat | SupportsIndex | None = None,
-) -> Incomplete:
+) -> tuple[Incomplete, Incomplete]:
     """
     Returns the clustered covariance of the scores, or of their logarithms for Bradley-Terry and Newman.
     """
@@ -249,6 +250,11 @@ def rank_draws(
 def separation(matrix: Incomplete) -> list[list[int]]:
     """
     Returns the groups of elements that never lose to the groups after them; the scores exist with one group.
+    """
+
+def tie_parameter_exists(win_matrix: Incomplete, tie_matrix: Incomplete) -> bool:
+    """
+    Returns whether some cycle of results has more wins than ties, so the tie parameter of tied elements is finite.
     """
 
 def weakly_linked(matrix: Incomplete, smoothing: SupportsFloat | SupportsIndex) -> list[list[int]]:

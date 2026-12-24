@@ -35,6 +35,9 @@ class Winner(IntEnum):
 WINNERS = list(Winner)
 """Known values of Winner."""
 
+ROUNDING = 1e-12
+"""A standard error this small, relative to the score, is a rounding error."""
+
 FEW_CLUSTERS = 30
 """
 The number of clusters below which the intervals get a warning.
@@ -249,36 +252,74 @@ def _clusters(
 
 
 def count_clusters(
-    elements: npt.NDArray[Any],
-    clusters: npt.NDArray[Any],
+    elements: npt.NDArray[np.intp],
+    clusters: npt.NDArray[np.intp],
     sizes: npt.NDArray[np.float64],
+    amounts: npt.NDArray[np.float64],
     total: int,
-) -> tuple[npt.NDArray[np.intp], npt.NDArray[np.intp]]:
+) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
     """
-    Return the number of clusters of every element, and how many equal clusters are worth as much, but at least 2.
+    Return the number of clusters of every element, and the number of equal ones worth as much, but at least 2.
 
-    Every entry adds its positive size to one cluster of one element. A few large clusters decide the variance
-    alone, so t-tests with one degree of freedom less than all the clusters claim too much.
-
-    Quote:
-        Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
-        Heterogeneity. The Review of Economics and Statistics 99(4), 698--709 (2017).
-        https://doi.org/10.1162/REST_a_00639
+    Every entry adds a positive size and an amount to one cluster of one element, and the score of the element is
+    the sum of its amounts over the sum of its sizes.
     """
     n_clusters = int(np.max(clusters, initial=0)) + 1
     codes, pairs = pd.factorize(elements.astype(np.int64) * n_clusters + clusters.astype(np.int64))
-    owners = np.asarray(pairs, dtype=np.int64) // n_clusters
+    owners = pairs // n_clusters
 
-    # A common factor of the sizes of an element changes nothing but keeps their squares in range.
-    largest = np.zeros(total)
-    np.maximum.at(largest, elements, sizes)
-    sums = np.bincount(codes, sizes / largest[elements])
-    totals, squares = np.bincount(owners, sums, total), np.bincount(owners, sums**2, total)
+    def scaled(values: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        # A common factor of the values of an element changes nothing but keeps their squares in range.
+        largest = np.zeros(total)
+        np.maximum.at(largest, elements, np.abs(values))
+        return np.divide(values, largest[elements], out=np.zeros_like(values), where=largest[elements] > 0)
 
-    # Carter, Schnepel and Steigerwald (2017): with a common correlation inside the clusters, G equal clusters
-    # are worth (sum of n)^2 / (sum of n^2); rounded down, but not for a rounding error.
-    effective = np.divide(totals**2, squares, out=np.zeros(total), where=squares > 0) * (1 + 1e-9)
-    return np.bincount(owners, minlength=total), np.maximum(effective.astype(np.intp), 2)
+    sizes, amounts = scaled(sizes), scaled(amounts)
+    means = np.bincount(elements, amounts, total) / np.maximum(np.bincount(elements, sizes, total), 1.0)
+    residuals = amounts - means[elements] * sizes
+    residuals[np.abs(residuals) <= ROUNDING] = 0.0
+
+    # Residuals that do not vary say nothing about the correlation, so it is taken as perfect.
+    spread = np.bincount(elements, residuals**2, total)
+    varies = spread > 0
+    ratio = np.divide(np.bincount(elements, sizes**2, total), spread, out=np.zeros(total), where=varies)
+    apart, together = np.bincount(codes, sizes**2), np.bincount(codes, sizes) ** 2
+    observed = np.where(varies[owners], ratio[owners] * np.bincount(codes, residuals) ** 2, together)
+
+    sums = [np.bincount(owners, part, total) for part in (apart, together, observed)]
+    products = [np.bincount(owners, part, total) for part in (apart**2, apart * together, together**2)]
+    return np.bincount(owners, minlength=total), effective_number(*sums, *products)
+
+
+def effective_number(
+    apart: npt.NDArray[np.float64],
+    together: npt.NDArray[np.float64],
+    observed: npt.NDArray[np.float64],
+    apart_apart: npt.NDArray[np.float64],
+    apart_together: npt.NDArray[np.float64],
+    together_together: npt.NDArray[np.float64],
+) -> npt.NDArray[np.int64]:
+    """
+    Return the number of equal clusters worth as much as the given ones, rounded down, but at least 2.
+
+    The arguments are sums over the clusters of the variance that a cluster would add if its entries were independent,
+    if they were perfectly correlated, and as observed, and of the squares and the product of the first two.
+    """
+    # Imbens and Kolesar (2016), doi:10.1162/REST_a_00552, Section 4: the entries of a cluster share one correlation,
+    # estimated from the products of their residuals.
+    excess = together - apart
+    correlation = np.divide(observed - apart, excess, out=np.zeros(excess.shape), where=excess > 0).clip(0, 1)
+    total = apart + correlation * excess
+    squares = (
+        (1 - correlation) ** 2 * apart_apart
+        + 2 * correlation * (1 - correlation) * apart_together
+        + correlation**2 * together_together
+    )
+    # Carter, Schnepel, and Steigerwald (2017), doi:10.1162/REST_a_00639: clusters that add the variances v are worth
+    # (sum of v)^2 / (sum of v^2) equal ones; 1e-6 is for rounding errors.
+    effective = np.divide(total**2, squares, out=np.zeros(total.shape), where=squares > 0)
+    number: npt.NDArray[np.int64] = np.maximum((effective * (1 + 1e-6)).astype(np.int64), 2)
+    return number
 
 
 def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> None:

@@ -4,6 +4,7 @@ import io
 import re
 import string
 import unittest.mock
+import warnings
 from functools import partial
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,7 @@ from evalica._alpha import _coincidence_matrix, _compute_expected_matrix
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Sequence
 
+    import numpy.typing as npt
     from pytest_codspeed import BenchmarkFixture
 
 
@@ -1041,3 +1043,33 @@ def test_alpha_confidence_interval_warns_about_few_units(codings: pd.DataFrame, 
 
     with pytest.warns(UserWarning, match="only 4 clusters"):
         evalica.alpha_confidence_interval(codings, solver=solver, clusters=np.arange(n_units) % 4)
+
+
+@pytest.mark.parametrize("solver", ["pyo3", "naive"])
+@pytest.mark.parametrize("function", [evalica.alpha_confidence_interval, evalica.alpha_bootstrap])
+def test_alpha_warns_of_few_disagreements(
+    function: Callable[..., AlphaConfidenceIntervalResult | AlphaBootstrapResult],
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    first = np.tile([0, 1], 50)
+
+    def messages(disagreeing: int, clusters: npt.NDArray[np.int64] | None = None) -> list[str]:
+        second = np.where(np.arange(100) < disagreeing, 1 - first, first)
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            function(pd.DataFrame([first, second]), clusters=clusters, solver=solver)
+
+        return [str(warning.message) for warning in caught if "disagree in only" in str(warning.message)]
+
+    assert messages(9) == [
+        "the raters disagree in only 9 units; with fewer than 10, the interval can be too narrow",
+    ]
+    assert not messages(10)
+    assert not messages(20, np.arange(100) // 2)
+    assert messages(18, np.arange(100) // 2) == [
+        "the raters disagree in only 9 clusters; with fewer than 10, the interval can be too narrow",
+    ]

@@ -18,9 +18,26 @@ pub struct Covariance {
     pub cov: Array2<f64>,
     /// The number of groups that have comparisons.
     pub n_clusters: usize,
-    /// The effective number of groups of every present element, for [`crate::leaderboard::rank_covariance`];
-    /// see [`effective_clusters`].
-    pub effective_clusters: Vec<usize>,
+    /// The number of equal groups worth as much as those that decide the difference of two scores, at least 2;
+    /// on the diagonal, one score. It is the `n_clusters` of [`crate::leaderboard::rank_covariance`].
+    ///
+    /// A few large groups, or the few that link two parts of the comparisons, decide the variance of a difference
+    /// alone, so t-tests with one degree of freedom less than all the groups claim too much. Groups that add
+    /// the variances v to the difference are worth (Σv)² / Σv² equal ones (Carter et al., 2017), where the comparisons
+    /// of a group share one correlation, estimated from their effects on the difference (Imbens and Kolesár, 2016).
+    /// MacKinnon and Webb (2017) test this choice, and find it more often accurate than counting all the groups.
+    ///
+    /// Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
+    /// Heterogeneity. The Review of Economics and Statistics 99(4), 698--709 (2017).
+    /// <https://doi.org/10.1162/REST_a_00639>
+    ///
+    /// Imbens, G.W., Kolesár, M.: Robust Standard Errors in Small Samples: Some Practical Advice.
+    /// The Review of Economics and Statistics 98(4), 701--712 (2016). <https://doi.org/10.1162/REST_a_00552>
+    ///
+    /// MacKinnon, J.G., Webb, M.D.: Wild Bootstrap Inference for Wildly Different Cluster Sizes.
+    /// Journal of Applied Econometrics 32(2), 233--254 (2017). <https://doi.org/10.1002/jae.2508>
+    #[expect(clippy::doc_markdown, reason = "MacKinnon is a name")]
+    pub effective_clusters: Array2<usize>,
 }
 
 /// The number of clusters whose contributions are held in memory at once.
@@ -47,6 +64,12 @@ impl Comparison {
         [(self.x, self.y, self.win), (self.y, self.x, self.loss)]
             .into_iter()
             .filter(|&(_, _, points)| points > 0.0)
+    }
+
+    /// The elements and the outcome: comparisons with the same ones have effects proportional to their weights.
+    fn kind(&self) -> (usize, usize, bool, bool, bool) {
+        let Self { win, loss, tie, .. } = *self;
+        (self.x, self.y, win > 0.0, loss > 0.0, tie > 0.0)
     }
 }
 
@@ -131,7 +154,7 @@ fn outer_products(
     kept: &[Comparison],
     n_clusters: usize,
     n: usize,
-    contribute: impl Fn(usize, ArrayViewMut1<f64>),
+    contribute: &impl Fn(usize, ArrayViewMut1<f64>),
     shift: Option<(&Array1<f64>, &Array1<f64>)>,
 ) -> Array2<f64> {
     let mut order: Vec<usize> = (0..kept.len()).collect();
@@ -164,38 +187,112 @@ fn outer_products(
     product
 }
 
-/// The number of equal clusters worth as much as those of the comparisons of every element, but at least 2.
+/// The effective number of groups of every difference of two scores of a method, for the `n_clusters`
+/// of [`crate::leaderboard::rank_draws`], in the order of the present elements in the index.
 ///
-/// A few large clusters decide the variance alone, so the t-tests with one degree of freedom less than all
-/// the clusters claim too much. With a common correlation inside the clusters, clusters of n comparisons each,
-/// counted by their weights, are worth (Σn)² / Σn² equal ones.
-///
-/// Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
-/// Heterogeneity. The Review of Economics and Statistics 99(4), 698--709 (2017).
-/// <https://doi.org/10.1162/REST_a_00639>
+/// It is that of [`Covariance`]. For Elo, which has no closed form, it is the smaller number of the two elements,
+/// from the shares that each won; where the covariance has none with these weights, it is 2.
 ///
 /// `groups` maps every comparison to its group.
 ///
 /// # Errors
 ///
-/// Returns an error if the numbers of comparisons and groups differ.
+/// Returns an error if the numbers of comparisons and groups differ or the method cannot be fitted.
 pub fn effective_clusters(
     method: &Method,
     comparisons: &Comparisons,
     groups: &[usize],
-) -> Result<Vec<usize>, Error> {
+) -> Result<Array2<usize>, Error> {
     if groups.len() != comparisons.xs.len() {
         return Err(Error::LengthMismatch);
     }
 
-    let present = vec![true; comparisons.total];
-    let (kept, _) = counted(method, comparisons, groups, &present);
-    Ok(effective(&kept, comparisons.total))
+    let present = method.fit(comparisons)?.present;
+    let (kept, n_clusters) = counted(method, comparisons, groups, &present);
+    let n = present.iter().filter(|&&present| present).count();
+
+    if matches!(method, Method::Elo(_)) {
+        let own = own_clusters(&kept, n);
+        return Ok(Array2::from_shape_fn((n, n), |(i, j)| own[i].min(own[j])));
+    }
+
+    if n_clusters < 2 {
+        return Ok(Array2::from_elem((n, n), 2));
+    }
+
+    match covariance(method, comparisons, groups) {
+        Ok(result) => Ok(result.effective_clusters),
+        Err(Error::ScoreRange | Error::WeightRange) => Ok(Array2::from_elem((n, n), 2)),
+        Err(error) => Err(error),
+    }
 }
 
-/// The effective number of clusters of `n` elements from the comparisons that the method counts.
-#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn effective(kept: &[Comparison], n: usize) -> Vec<usize> {
+/// Sums over the clusters of the variance that a cluster would add to a score or a difference if its comparisons
+/// were independent, if they were perfectly correlated, and as observed.
+#[derive(Clone, Copy, Default)]
+struct Variance {
+    apart: f64,
+    together: f64,
+    observed: f64,
+    /// The sum of the squares of the first.
+    apart_apart: f64,
+    /// The sum of the products of the first two.
+    apart_together: f64,
+    /// The sum of the squares of the second.
+    together_together: f64,
+}
+
+impl Variance {
+    /// Adds a cluster.
+    fn add(&mut self, apart: f64, together: f64, observed: f64) {
+        self.apart += apart;
+        self.together += together;
+        self.observed += observed;
+        self.apart_apart += apart * apart;
+        self.apart_together += apart * together;
+        self.together_together += together * together;
+    }
+
+    /// Adds clusters with one effect, whose sums of such variances and of their squares are in `sums`.
+    fn add_scaled(&mut self, effect: f64, sums: &Self) {
+        let square = effect * effect;
+        let fourth = square * square;
+        self.apart += square * sums.apart;
+        self.together += square * sums.together;
+        self.observed += square * sums.observed;
+        self.apart_apart += fourth * sums.apart_apart;
+        self.apart_together += fourth * sums.apart_together;
+        self.together_together += fourth * sums.together_together;
+    }
+
+    /// The number of equal clusters worth as much as these, rounded down, but at least 2.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn effective_number(&self) -> usize {
+        // Imbens and Kolesár (2016), <https://doi.org/10.1162/REST_a_00552>, Section 4: the entries of a cluster
+        // share one correlation, estimated from the products of their residuals.
+        let excess = self.together - self.apart;
+        let correlation = if excess > 0.0 {
+            ((self.observed - self.apart) / excess).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let total = self.apart + correlation * excess;
+        let squares = (1.0 - correlation).powi(2) * self.apart_apart
+            + 2.0 * correlation * (1.0 - correlation) * self.apart_together
+            + correlation.powi(2) * self.together_together;
+
+        // Carter, Schnepel, and Steigerwald (2017), <https://doi.org/10.1162/REST_a_00639>: clusters that add
+        // the variances v are worth (Σv)² / Σv² equal ones; 1e-6 is for rounding errors.
+        if squares > 0.0 {
+            ((total * total / squares * (1.0 + 1e-6)) as usize).max(2)
+        } else {
+            2
+        }
+    }
+}
+
+/// The effective number of clusters of the comparisons of each of `n` elements, from the shares that they won.
+fn own_clusters(kept: &[Comparison], n: usize) -> Vec<usize> {
     let mut largest = vec![0.0_f64; n];
 
     for &Comparison { x, y, weight, .. } in kept {
@@ -206,39 +303,263 @@ fn effective(kept: &[Comparison], n: usize) -> Vec<usize> {
     let mut order: Vec<&Comparison> = kept.iter().collect();
     order.sort_by_key(|comparison| comparison.group);
 
-    let (mut totals, mut squares) = (vec![0.0; n], vec![0.0; n]);
-    let mut sums = vec![0.0; n];
+    // A common factor of the weights of an element changes nothing but keeps their squares in range.
+    let entries = |&&Comparison {
+                       x,
+                       y,
+                       win,
+                       loss,
+                       weight,
+                       ..
+                   }: &&Comparison| {
+        let won = win_rate(win, loss).unwrap_or(0.5);
+        [
+            (x, weight / largest[x], won),
+            (y, weight / largest[y], 1.0 - won),
+        ]
+    };
+    let (mut sizes, mut wins) = (vec![0.0; n], vec![0.0; n]);
+
+    for (element, size, won) in order.iter().flat_map(entries) {
+        sizes[element] += size;
+        wins[element] += size * won;
+    }
+
+    let residual = |element: usize, size: f64, won: f64| {
+        let residual = size * won - wins[element] / sizes[element] * size;
+        if residual.abs() <= ROUNDING {
+            0.0
+        } else {
+            residual
+        }
+    };
+    let (mut spreads, mut squares) = (vec![0.0; n], vec![0.0; n]);
+
+    for (element, size, won) in order.iter().flat_map(entries) {
+        spreads[element] += residual(element, size, won).powi(2);
+        squares[element] += size.powi(2);
+    }
+
+    let mut variances = vec![Variance::default(); n];
+    let mut cluster_sums = vec![(0.0_f64, 0.0_f64, 0.0_f64); n];
 
     for cluster in order.chunk_by(|a, b| a.group == b.group) {
-        for &&Comparison { x, y, weight, .. } in cluster {
-            // A common factor of the weights of an element changes nothing but keeps their squares in range.
-            sums[x] += weight / largest[x];
-            sums[y] += weight / largest[y];
+        for (element, size, won) in cluster.iter().flat_map(entries) {
+            let sums = &mut cluster_sums[element];
+            sums.0 += size.powi(2);
+            sums.1 += size;
+            sums.2 += residual(element, size, won);
         }
 
-        for element in cluster
-            .iter()
-            .flat_map(|comparison| [comparison.x, comparison.y])
-        {
-            let sum = std::mem::take(&mut sums[element]);
-            totals[element] += sum;
-            squares[element] += sum * sum;
+        for (element, ..) in cluster.iter().flat_map(entries) {
+            let (apart, size, change) = std::mem::take(&mut cluster_sums[element]);
+
+            if apart > 0.0 {
+                // Residuals that do not vary say nothing about the correlation, so it is taken as perfect.
+                let observed = if spreads[element] > 0.0 {
+                    squares[element] / spreads[element] * change.powi(2)
+                } else {
+                    size.powi(2)
+                };
+                variances[element].add(apart, size.powi(2), observed);
+            }
         }
     }
 
-    totals
-        .iter()
-        .zip(&squares)
-        .map(|(total, square)| {
-            // Rounded down, but not for a rounding error.
-            let effective = if *square > 0.0 {
-                total * total / square
-            } else {
-                0.0
-            };
-            ((effective * (1.0 + 1e-9)) as usize).max(2)
+    variances.iter().map(Variance::effective_number).collect()
+}
+
+/// The comparisons of one cluster between the same elements with the same outcome, whose effects are proportional.
+struct Repeated {
+    /// The comparison with the largest weight.
+    comparison: usize,
+    /// The sum of their weights, relative to that comparison.
+    times: f64,
+    /// The sum of the squares of these weights.
+    squares: f64,
+}
+
+/// What the comparisons of one cluster add to the differences of the scores, and to the scores on the diagonal,
+/// in the rows of a lower triangle.
+struct Sums {
+    /// The sums of the squared effects.
+    apart: Vec<f64>,
+    /// The sums of the absolute effects.
+    together: Vec<f64>,
+    /// The sums of the effects on the scores.
+    change: Array1<f64>,
+}
+
+impl Sums {
+    /// Creates empty sums for `n` scores.
+    fn new(n: usize) -> Self {
+        let size = n * (n + 1) / 2;
+        Self {
+            apart: vec![0.0; size],
+            together: vec![0.0; size],
+            change: Array1::zeros(n),
+        }
+    }
+
+    /// Adds repeated comparisons with the effect of one of them.
+    fn add(&mut self, effect: &[f64], entry: &Repeated) {
+        let (mut apart, mut together) = (&mut self.apart[..], &mut self.together[..]);
+
+        for (i, (&own, change)) in effect.iter().zip(&mut self.change).enumerate() {
+            let (apart_row, apart_rest) = apart.split_at_mut(i + 1);
+            let (together_row, together_rest) = together.split_at_mut(i + 1);
+
+            for ((apart, together), other) in apart_row
+                .iter_mut()
+                .zip(&mut *together_row)
+                .zip(&effect[..i])
+            {
+                let difference = own - other;
+                *apart += difference * difference * entry.squares;
+                *together += difference.abs() * entry.times;
+            }
+
+            apart_row[i] += own * own * entry.squares;
+            together_row[i] += own.abs() * entry.times;
+            *change += own * entry.times;
+            (apart, together) = (apart_rest, together_rest);
+        }
+    }
+
+    /// Moves the sums to the variances of the differences.
+    fn finish(&mut self, variances: &mut [Variance]) {
+        let differences = self.change.iter().enumerate().flat_map(|(i, own)| {
+            let others = self.change.iter().take(i);
+            others.map(move |other| own - other).chain([*own])
+        });
+
+        for (((variance, apart), together), observed) in variances
+            .iter_mut()
+            .zip(&mut self.apart)
+            .zip(&mut self.together)
+            .zip(differences)
+        {
+            variance.add(
+                std::mem::take(apart),
+                std::mem::take(together).powi(2),
+                observed.powi(2),
+            );
+        }
+
+        self.change.fill(0.0);
+    }
+}
+
+/// The comparisons of every cluster, with the repeated ones together.
+fn repeated(kept: &[Comparison]) -> Vec<Repeated> {
+    let mut order: Vec<usize> = (0..kept.len()).collect();
+    order.sort_by_key(|&i| (kept[i].group, kept[i].kind()));
+
+    order
+        .chunk_by(|&i, &j| kept[i].group == kept[j].group && kept[i].kind() == kept[j].kind())
+        .filter_map(|chunk| {
+            let comparison = *chunk
+                .iter()
+                .max_by(|&&i, &&j| kept[i].weight.total_cmp(&kept[j].weight))?;
+            let weights = chunk
+                .iter()
+                .map(|&i| kept[i].weight / kept[comparison].weight);
+            Some(Repeated {
+                comparison,
+                times: weights.clone().sum(),
+                squares: weights.map(|weight| weight * weight).sum(),
+            })
         })
         .collect()
+}
+
+/// The effective number of clusters of every difference of two scores, and of the scores on the diagonal.
+///
+/// `contribute` adds the effect of a comparison on the scores of `n` elements, which is proportional to its weight.
+fn difference_clusters(
+    kept: &[Comparison],
+    n: usize,
+    contribute: impl Fn(usize, ArrayViewMut1<f64>),
+) -> Array2<usize> {
+    let repeated = repeated(kept);
+    let mut effect = vec![0.0; n];
+    let set_effect = |effect: &mut Vec<f64>, comparison: usize, scale: f64| {
+        effect.fill(0.0);
+        contribute(comparison, effect.as_mut_slice().into());
+        for change in effect.iter_mut() {
+            *change /= scale;
+        }
+    };
+    let mut largest = 0.0_f64;
+
+    for entry in &repeated {
+        set_effect(&mut effect, entry.comparison, 1.0);
+        largest = effect
+            .iter()
+            .fold(largest, |max, change| max.max(change.abs()));
+    }
+
+    let scale = if largest > 0.0 { largest } else { 1.0 };
+    let mut variances = vec![Variance::default(); n * (n + 1) / 2];
+    let mut sums = Sums::new(n);
+    let mut alone: Vec<&Repeated> = Vec::new();
+
+    for cluster in repeated.chunk_by(|a, b| kept[a.comparison].group == kept[b.comparison].group) {
+        if let [entry] = cluster {
+            // Clusters with proportional effects are added together below.
+            alone.push(entry);
+            continue;
+        }
+
+        for entry in cluster {
+            set_effect(&mut effect, entry.comparison, scale);
+            sums.add(&effect, entry);
+        }
+
+        sums.finish(&mut variances);
+    }
+
+    alone.sort_by_key(|entry| kept[entry.comparison].kind());
+
+    for chunk in alone.chunk_by(|a, b| kept[a.comparison].kind() == kept[b.comparison].kind()) {
+        let heaviest = chunk.iter().fold(chunk[0].comparison, |best, entry| {
+            if kept[entry.comparison].weight > kept[best].weight {
+                entry.comparison
+            } else {
+                best
+            }
+        });
+        let mut total = Variance::default();
+
+        for entry in chunk {
+            let weight = kept[entry.comparison].weight / kept[heaviest].weight;
+            let together = (weight * entry.times).powi(2);
+            total.add(weight * weight * entry.squares, together, together);
+        }
+
+        set_effect(&mut effect, heaviest, scale);
+        let differences = effect.iter().enumerate().flat_map(|(i, own)| {
+            let others = effect[..i].iter();
+            others.map(move |other| own - other).chain([*own])
+        });
+
+        for (variance, difference) in variances.iter_mut().zip(differences) {
+            variance.add_scaled(difference, &total);
+        }
+    }
+
+    Array2::from_shape_fn((n, n), |(i, j)| {
+        let at = |i: usize, j: usize| &variances[i * (i + 1) / 2 + j];
+        let variance = at(i.max(j), i.min(j));
+        // What rounding leaves of two equal effects is not an effect.
+        let rounding = ROUNDING.powi(2) * (at(i, i).apart + at(j, j).apart);
+
+        if variance.apart > rounding {
+            variance.effective_number()
+        } else {
+            2
+        }
+    })
 }
 
 /// Estimates the covariance of the scores of a method, as `evalica.covariance` in Python.
@@ -288,7 +609,7 @@ pub fn covariance(
         ));
     }
 
-    let (scores, cov) = if method.compares_ratios() {
+    let (scores, cov, effective_clusters) = if method.compares_ratios() {
         let smoothing = match method {
             Method::BradleyTerry(options) => options.smoothing,
             _ => 0.0,
@@ -296,11 +617,9 @@ pub fn covariance(
 
         sandwich(&fit, &kept, n_clusters, smoothing)?
     } else {
-        let cov = linearized(method, &fit.scores, &kept, n_clusters)?;
-        (fit.scores.clone(), cov)
+        let (cov, effective_clusters) = linearized(method, &fit.scores, &kept, n_clusters)?;
+        (fit.scores.clone(), cov, effective_clusters)
     };
-
-    let effective_clusters = effective(&kept, scores.len());
 
     Ok(Covariance {
         fit,
@@ -350,13 +669,13 @@ fn rescaled(laplacian: &mut Array2<f64>) -> Result<Array1<f64>, Error> {
     Ok(rescale)
 }
 
-/// The log-scores of Bradley–Terry or Newman with their sandwich covariance.
+/// The log-scores of Bradley–Terry or Newman with their sandwich covariance and effective clusters.
 fn sandwich(
     fit: &Fit,
     kept: &[Comparison],
     n_clusters: usize,
     smoothing: f64,
-) -> Result<(Array1<f64>, Array2<f64>), Error> {
+) -> Result<(Array1<f64>, Array2<f64>, Array2<usize>), Error> {
     let scores = fit.scores.mapv(f64::ln);
     let n = scores.len();
     let v = fit.v.unwrap_or(0.0);
@@ -369,7 +688,7 @@ fn sandwich(
 
     let mut information = Array2::<f64>::zeros((n, n));
     let mut residuals = Vec::with_capacity(kept.len());
-    let mut tie_residuals = Array1::<f64>::zeros(n_clusters);
+    let mut tie_residuals = Vec::with_capacity(kept.len());
     let mut cross = Array1::<f64>::zeros(n);
     let mut tie_information = 0.0;
 
@@ -379,7 +698,6 @@ fn sandwich(
         win,
         loss,
         tie,
-        group,
         ..
     } in kept
     {
@@ -412,7 +730,7 @@ fn sandwich(
         cross[x] -= tie_curvature * lead;
         cross[y] += tie_curvature * lead;
         tie_information += tie_curvature;
-        tie_residuals[group] += tie * decided - (win + loss) * tied;
+        tie_residuals.push(tie * decided - (win + loss) * tied);
     }
 
     if smoothing > 0.0 {
@@ -452,8 +770,14 @@ fn sandwich(
         row[x] += residuals[i] * rescale[x];
         row[y] -= residuals[i] * rescale[y];
     };
-    let shift = slope.as_ref().map(|slope| (&tie_residuals, slope));
-    let meat = outer_products(kept, n_clusters, n, contribute, shift) * correction(n_clusters);
+    let mut factors = Array1::<f64>::zeros(n_clusters);
+
+    for (comparison, residual) in kept.iter().zip(&tie_residuals) {
+        factors[comparison.group] += residual;
+    }
+
+    let shift = slope.as_ref().map(|slope| (&factors, slope));
+    let meat = outer_products(kept, n_clusters, n, &contribute, shift) * correction(n_clusters);
 
     for (mut row, &factor) in bread.rows_mut().into_iter().zip(&rescale) {
         row *= factor;
@@ -466,7 +790,18 @@ fn sandwich(
     let cov = bread.dot(&meat).dot(&bread.t());
     let cov = (&cov + &cov.t()) / 2.0;
 
-    Ok((scores, cov))
+    let tie_effect = slope.map(|slope| bread.dot(&slope));
+    let effective_clusters = difference_clusters(kept, n, |i, mut row| {
+        let Comparison { x, y, .. } = kept[i];
+        row.scaled_add(residuals[i] * rescale[x], &bread.column(x));
+        row.scaled_add(-residuals[i] * rescale[y], &bread.column(y));
+
+        if let Some(effect) = &tie_effect {
+            row.scaled_add(-tie_residuals[i], effect);
+        }
+    });
+
+    Ok((scores, cov, effective_clusters))
 }
 
 /// What [`linearized`] needs for the average win rate.
@@ -491,8 +826,8 @@ fn win_rate_effects(kept: &[Comparison], matrix: &Array2<f64>) -> WinRateEffects
     let met = |(i, j): (usize, usize)| rates[[i, j]] + rates[[j, i]] > 0.0;
     let opponents = Array1::from_shape_fn(n, |i| (0..n).filter(|&j| met((i, j))).count() as f64);
 
-    // Carter, Schnepel, and Steigerwald (2017), <https://doi.org/10.1162/REST_a_00639>: one over the effective
-    // number of clusters, here of those that compared each pair.
+    // Cameron and Miller (2015), Section II, <https://doi.org/10.3368/jhr.50.2.317>: the variance of a mean of clusters
+    // that are perfectly correlated inside is that of one comparison times the sum of the squared shares of the clusters.
     let mut shares: Vec<([usize; 3], f64)> = Vec::with_capacity(kept.len());
 
     for comparison in kept {
@@ -542,7 +877,7 @@ fn win_rate_effects(kept: &[Comparison], matrix: &Array2<f64>) -> WinRateEffects
     }
 }
 
-/// The covariance of the scores of the other methods: Efron (1981), the infinitesimal jackknife,
+/// The covariance of the scores of the other methods, with their effective clusters: Efron (1981), the infinitesimal jackknife,
 /// with clusters as in `svyrecvar` of the R package survey, after Binder (1983), <https://doi.org/10.2307/1402588>.
 ///
 /// The effect of a comparison is its weight times the derivative of the scores with respect to this weight.
@@ -551,11 +886,11 @@ fn linearized(
     scores: &Array1<f64>,
     kept: &[Comparison],
     n_clusters: usize,
-) -> Result<Array2<f64>, Error> {
+) -> Result<(Array2<f64>, Array2<usize>), Error> {
     let n = scores.len();
 
     if n == 0 {
-        return Ok(Array2::zeros((0, 0)));
+        return Ok((Array2::zeros((0, 0)), Array2::zeros((0, 0))));
     }
 
     if matches!(method, Method::Counting) {
@@ -634,7 +969,7 @@ fn linearized(
     let ones = Array1::ones(n_clusters);
     let mean = scores / n_clusters as f64;
     let shift = matches!(method, Method::Counting).then_some((&ones, &mean));
-    let effects = outer_products(kept, n_clusters, n, contribute, shift);
+    let effects = outer_products(kept, n_clusters, n, &contribute, shift);
     let mut cov = (effects + added) * correction(n_clusters);
 
     for i in 0..n {
@@ -644,7 +979,9 @@ fn linearized(
         }
     }
 
-    Ok((&cov + &cov.t()) / 2.0)
+    let effective_clusters = difference_clusters(kept, n, contribute);
+
+    Ok(((&cov + &cov.t()) / 2.0, effective_clusters))
 }
 
 /// Checks that the variance of a sum of the points fits in floating-point numbers.
@@ -821,11 +1158,15 @@ mod tests {
             effective_clusters(&BRADLEY_TERRY, comparisons, groups).unwrap()
         };
 
-        // evalica.covariance(...).effective_clusters; an element without comparisons has the smallest number too.
-        assert_eq!(effective(&comparisons, &groups), [2, 2, 2, 2]);
+        // evalica.covariance(..., solver="naive").effective_clusters
+        assert_eq!(
+            effective(&comparisons, &groups),
+            array![[2; 3], [2; 3], [2; 3]]
+        );
 
         let alone: Vec<usize> = (0..12).collect();
-        assert_eq!(effective(&comparisons, &alone), [12, 6, 6, 2]);
+        let expected = array![[12, 6, 6], [6, 8, 12], [6, 12, 8]];
+        assert_eq!(effective(&comparisons, &alone), expected);
 
         for factor in [1.0, 1e-300, 1e300] {
             let weights = [4.0, 4.0, 1.0, 1.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1];
@@ -834,15 +1175,50 @@ mod tests {
                 weights: Some((&weights).into()),
                 ..comparisons
             };
-            assert_eq!(effective(&weighted, &alone), [4, 4, 6, 2]);
+            assert_eq!(
+                effective(&weighted, &alone),
+                array![[5, 2, 6], [2, 3, 5], [6, 5, 8]]
+            );
         }
 
         let result = covariance(&BRADLEY_TERRY, &comparisons, &alone).unwrap();
-        assert_eq!(result.effective_clusters, [12, 6, 6]);
+        assert_eq!(result.effective_clusters, expected);
         assert_eq!(
             effective_clusters(&BRADLEY_TERRY, &comparisons, &[0]).unwrap_err(),
             Error::LengthMismatch
         );
+    }
+
+    #[test]
+    fn test_effective_clusters_of_elo() {
+        use Winner::{Draw, X, Y};
+
+        let winners = [X, X, Y, Y, Y, Draw, X, X, X, Y, Y, Y];
+        let ys = [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2];
+        let groups = [0, 0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5];
+        let comparisons = Comparisons::new(&[0; 12], &ys, &winners, 4);
+        let effective = |comparisons: &Comparisons| {
+            effective_clusters(&Method::Elo(Elo::default()), comparisons, &groups).unwrap()
+        };
+
+        // evalica.bootstrap(evalica.elo, ...).effective_clusters
+        assert_eq!(
+            effective(&comparisons),
+            array![[5, 2, 3], [2, 2, 2], [3, 2, 3]]
+        );
+
+        for factor in [1.0, 1e-300, 1e300] {
+            let weights = [4.0, 4.0, 1.0, 1.0, 1.0, 1.0, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1];
+            let weights = weights.map(|weight| weight * factor);
+            let weighted = Comparisons {
+                weights: Some((&weights).into()),
+                ..comparisons
+            };
+            assert_eq!(
+                effective(&weighted),
+                array![[2, 2, 2], [2, 2, 2], [2, 2, 3]]
+            );
+        }
     }
 
     #[test]

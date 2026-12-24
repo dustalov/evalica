@@ -11,7 +11,7 @@ import hypothesis.strategies as st
 import numpy as np
 import pandas as pd
 import pytest
-from hypothesis import assume, example, given, reject, settings
+from hypothesis import assume, example, given, settings
 from scipy.sparse.csgraph import connected_components
 
 import evalica
@@ -20,6 +20,7 @@ from evalica import WINNERS, SolverName, Winner
 from evalica._pairwise import compared as compared_naive
 from evalica._pairwise import sandwich
 from evalica._pairwise import separation as separation_naive
+from evalica._pairwise import tie_parameter_exists as tie_parameter_exists_naive
 from evalica._pairwise import weakly_linked as weakly_linked_naive
 
 if TYPE_CHECKING:
@@ -744,6 +745,7 @@ def test_compared_solver_parity(data: Games, weights: list[float], win_weight: f
 
     matrix = naive[0] + naive[1]
     assert _brzo.separation(matrix) == separation_naive(matrix)
+    assert _brzo.tie_parameter_exists(*naive[:2]) == tie_parameter_exists_naive(*naive[:2])
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -844,8 +846,6 @@ def test_bootstrap_keeps_scale_of_missing_draws(data: Games, name: str) -> None:
         )
     except ValueError:
         return
-    except evalica.ConvergenceWarning:
-        reject()
 
     norm = SCALE_NORMS[name]
     point = result.result.scores.to_numpy(dtype=np.float64)
@@ -855,6 +855,41 @@ def test_bootstrap_keeps_scale_of_missing_draws(data: Games, name: str) -> None:
 
         if shared.any():
             np.testing.assert_allclose(norm(draw[shared]), norm(point[shared]), rtol=1e-9)
+
+
+@pytest.mark.filterwarnings("ignore:.*resamples have no scores:UserWarning")
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", ["bradley_terry", "newman", "eigen", "pagerank"])
+def test_too_few_iterations_warn(name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    votes = [*"aaabc"], [*"bbbca"], [Winner.X, Winner.X, Winner.Draw, Winner.X, Winner.X]
+    method = partial(_method(name), solver=solver, limit=1)
+    message = f"{name} did not converge in 1 iterations; increase limit"
+
+    with pytest.warns(evalica.ConvergenceWarning, match=message):
+        method(*votes)
+
+    with pytest.warns(evalica.ConvergenceWarning, match=message):
+        evalica.bootstrap(method, *votes, n_resamples=10, random_state=0, solver=solver)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@given(data=games(max_models=4, max_games=8))
+def test_newman_finds_the_maximum_or_raises(data: Games, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+
+    try:
+        result = evalica.newman(data.xs, data.ys, data.winners, weights=data.weights, solver=solver)
+    except evalica.ScoresUndefinedError:
+        return
+
+    # At the maximum of the likelihood of an exponential family, the expected ties are the observed ones.
+    left, right = result.scores[data.xs].to_numpy(), result.scores[data.ys].to_numpy()
+    ties = 2 * result.v * np.sqrt(left * right)
+    expected = np.sum(np.asarray(data.weights) * ties / (left + right + ties))
+    observed = sum(w for w, winner in zip(data.weights, data.winners, strict=True) if winner == Winner.Draw)
+
+    np.testing.assert_allclose(expected, observed, atol=1e-3)
 
 
 @pytest.mark.filterwarnings("ignore:.*resamples have no scores:UserWarning")
@@ -878,8 +913,6 @@ def test_bootstrap_in_rust_matches_the_loop(data: Games, name: str) -> None:
             )
         except ValueError as error:
             return type(error), str(error)
-        except evalica.ConvergenceWarning:
-            reject()
 
     native = run(method)
     loop = run(lambda *args, **kwargs: method(*args, **kwargs))  # noqa: PLW0108
@@ -946,7 +979,12 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     "ties without wins": (
         partial(evalica.newman, ["a", "b"], ["b", "c"], [Winner.Draw, Winner.Draw]),
         evalica.ScoresUndefinedError,
-        "ties but no wins",
+        "the tie parameter does not exist because no cycle of results has more wins than ties; use bradley_terry",
+    ),
+    "as many ties as wins in the only cycle": (
+        partial(evalica.newman, ["a", "a"], ["b", "b"], [Winner.X, Winner.Draw]),
+        evalica.ScoresUndefinedError,
+        "no cycle of results has more wins than ties",
     ),
     "unknown winner": (
         partial(evalica.counting, ["a", "b"], ["b", "a"], cast("list[Winner]", [Winner.X, "b"])),
@@ -1189,7 +1227,17 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     "ragged clusters": (
         partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), cov=np.eye(2), n_clusters=[2, 2, 2]),
         ValueError,
-        r"n_clusters must be one number or have 2 values, not \(3,\)",
+        r"n_clusters must be one number, or have 2 or 2 x 2 values, not \(3,\)",
+    ),
+    "asymmetric clusters": (
+        partial(
+            evalica.rank_intervals,
+            pd.Series([1.0, 0.0], index=["a", "b"]),
+            cov=np.eye(2),
+            n_clusters=[[9, 2], [3, 9]],
+        ),
+        ValueError,
+        "n_clusters must be symmetric",
     ),
     "pair size": (
         partial(evalica.next_pairs, BOARD, top=1, size=0),

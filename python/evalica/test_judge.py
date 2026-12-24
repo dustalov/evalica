@@ -42,6 +42,17 @@ def test_bad_judge_fails() -> None:
     assert result.advantage == 0
 
 
+@pytest.mark.parametrize(("n_items", "passed"), [(10, False), (30, True)])
+def test_a_judge_without_mistakes_is_not_certain(n_items: int, *, passed: bool) -> None:
+    truth = np.arange(n_items) % 2
+    humans = pd.DataFrame([truth, truth, truth])
+    result = evalica.judge_check(pd.Series(truth), humans, epsilon=0.1, min_items=10)
+
+    # Humans who win 10% of the items win none of 10 in 35% of the cases, and none of 30 in 4%.
+    assert (result.annotators["p_value"] > 0.01).all()
+    assert result.passed == passed
+
+
 def test_errors() -> None:
     humans = pd.DataFrame([[1, 2], [1, 2]])
     judge = pd.Series([1, 2])
@@ -78,9 +89,11 @@ def test_neg_rmse_by_hand() -> None:
     humans = pd.DataFrame([[1, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]], index=["a", "b", "c"], dtype=float)
     result = evalica.judge_check(pd.Series([0, 0, 1, 0, 0], dtype=float), humans, scoring="neg_rmse", min_items=5)
 
-    # Calderon et al. (2025), by hand: the differences are [-1, 0, 1, 0, 0] for a and [0, 0, 1, 0, 0] for b and c.
-    a = float(student.cdf((0 - 0.2) / np.sqrt(0.5 / 5), 4))
-    assert result.annotators["p_value"].tolist() == pytest.approx([a, 0.5, 0.5])
+    # Calderon et al. (2025), by hand: the differences are [-1, 0, 1, 0, 0] for a and [0, 0, 1, 0, 0] for b and c,
+    # and Bonett and Price (2012) add -1 and 1 to each.
+    a = float(student.cdf((0 - 0.2) / np.sqrt(4 / 6 / 7), 4))
+    b = float(student.cdf((1 / 7 - 0.2) / np.sqrt((3 - 1 / 7) / 6 / 7), 4))
+    assert result.annotators["p_value"].tolist() == pytest.approx([a, b, b])
     assert result.annotators["judge_advantage"].tolist() == pytest.approx([0.8, 0.8, 0.8])
     assert result.annotators["human_advantage"].tolist() == pytest.approx([0.8, 1.0, 1.0])
     assert not result.annotators["replaced"].any()

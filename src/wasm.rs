@@ -3,7 +3,8 @@
 
 use crate::Winner;
 use crate::alpha::{self, Distance};
-use crate::checks::{FEW_CLUSTERS, check_confidence_level, few_draws};
+use crate::checks::{FEW_CLUSTERS, FEW_DISAGREEMENTS, check_confidence_level, few_draws};
+use crate::counting::one_sided_pairs;
 use crate::covariance::{covariance, effective_clusters};
 use crate::error::Error;
 use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
@@ -12,6 +13,7 @@ use crate::method::{
     PageRank, SCALE, SMOOTHING, TOLERANCE, V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap,
     interval, resamples,
 };
+use crate::utils::{Compared, compared};
 use js_sys::{Array, BigInt, Float64Array, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
 use rand::rngs::StdRng;
@@ -46,9 +48,9 @@ export interface ComparisonOptions {
 
 /** The options of the iterative methods. */
 export interface IterationOptions {
-    /** The convergence tolerance; 1e-6 by default. */
+    /** How much the scores, or the log-scores of Bradley–Terry and Newman, can change in the last iteration, and Newman's tie parameter relative to it; 1e-6 by default. */
     tolerance?: number;
-    /** The maximum number of iterations; 100 by default. */
+    /** The maximum number of iterations; 10000 by default. */
     limit?: number;
 }
 
@@ -112,7 +114,9 @@ export interface ResultRankIntervalsOptions {
 export interface RankIntervalsOptions extends ResultRankIntervalsOptions {
     /**
      * The number of independent clusters behind the draws or the covariance, or of items when they are independent:
-     * one for all the elements, or one per element. By default, it is taken as large, and the t-tests become normal.
+     * one for all the elements, one per element, or a symmetric row-major matrix with one per difference and those
+     * of the elements on the diagonal, such as `effectiveClusters`. By default, it is taken as large,
+     * and the t-tests become normal.
      */
     nClusters?: number | ArrayLike<number>;
 }
@@ -321,7 +325,8 @@ pub struct Covariance {
     /// The number of clusters that have comparisons; without clusters, of these comparisons.
     #[wasm_bindgen(js_name = "nClusters")]
     pub n_clusters: usize,
-    /// The number of equal clusters worth as much as those of the comparisons of each element, at least 2.
+    /// The number of equal clusters worth as much as those that decide the difference of two scores, at least 2;
+    /// row-major, with those of each score on the diagonal.
     #[wasm_bindgen(js_name = "effectiveClusters")]
     pub effective_clusters: Vec<usize>,
 }
@@ -367,7 +372,8 @@ pub struct Bootstrap {
     /// The number of clusters that the resamples draw from; without clusters, of the comparisons.
     #[wasm_bindgen(js_name = "nClusters")]
     pub n_clusters: usize,
-    /// The number of equal clusters worth as much as those of the comparisons of each element, at least 2.
+    /// The number of equal clusters worth as much as those that decide the difference of two scores, at least 2;
+    /// row-major, with those of each score on the diagonal.
     #[wasm_bindgen(js_name = "effectiveClusters")]
     pub effective_clusters: Vec<usize>,
     compares_ratios: bool,
@@ -989,11 +995,13 @@ pub fn alpha_confidence_interval_wasm(
     options.finish()?;
 
     let clustered = clusters.is_some();
+    let clusters = clusters.unwrap_or_else(|| (0..n_units).collect());
+    let codes = codes_of(codes, n_units, n_raters)?;
     let result = alpha::alpha_confidence_interval_from_factorized(
-        &codes_of(codes, n_units, n_raters)?.view(),
+        &codes.view(),
         unique_values,
         distance,
-        &clusters.unwrap_or_else(|| (0..n_units).collect()),
+        &clusters,
         confidence_level,
     )?;
 
@@ -1004,6 +1012,8 @@ pub fn alpha_confidence_interval_wasm(
     } else {
         warn_if_few_units(result.n_clusters);
     }
+
+    warn_if_few_disagreements(&codes.view(), &clusters, clustered);
 
     Ok(AlphaConfidenceInterval {
         alpha: result.alpha,
@@ -1053,8 +1063,9 @@ pub fn alpha_bootstrap_wasm(
         units.len(),
     )?;
     let n_groups = groups.iter().max().map_or(0, |&group| group + 1);
+    let codes = codes.select(Axis(0), &units);
     let result = alpha::alpha_bootstrap_from_factorized(
-        &codes.select(Axis(0), &units).view(),
+        &codes.view(),
         unique_values,
         distance,
         &groups,
@@ -1080,6 +1091,8 @@ pub fn alpha_bootstrap_wasm(
     } else {
         warn_if_few_units(n_groups);
     }
+
+    warn_if_few_disagreements(&codes.view(), &groups, clustered);
 
     Ok(AlphaBootstrap {
         alpha: result.alpha,
@@ -1274,6 +1287,38 @@ fn warn_if_few_units(n_units: usize) {
     }
 }
 
+fn warn_if_few_disagreements(codes: &ArrayView2<i64>, groups: &[usize], clustered: bool) {
+    let disagreeing = alpha::n_disagreeing(codes, groups);
+
+    if (1..FEW_DISAGREEMENTS).contains(&disagreeing) {
+        let kind = if clustered { "clusters" } else { "units" };
+        warn(&format!(
+            "the raters disagree in only {disagreeing} {kind}; with fewer than {FEW_DISAGREEMENTS}, the interval can be too narrow"
+        ));
+    }
+}
+
+fn warn_if_one_sided(comparisons: &Comparisons, tie_weight: f64) -> Result<(), Error> {
+    let Compared { wins, ties, .. } = compared(
+        &comparisons.xs,
+        &comparisons.ys,
+        &comparisons.winners,
+        &comparisons.weights().view(),
+        comparisons.total,
+        comparisons.win_weight,
+        tie_weight,
+    )?;
+    let one_sided = one_sided_pairs(&(&wins + &ties).view());
+
+    if one_sided > 0 {
+        warn(&format!(
+            "{one_sided} pairs have a win rate of 0 or 1 that no resample changes, so the intervals can be too narrow; covariance corrects this"
+        ));
+    }
+
+    Ok(())
+}
+
 fn warn_if_few_clusters(n_clusters: usize) {
     if n_clusters < FEW_CLUSTERS {
         warn(&format!(
@@ -1393,14 +1438,13 @@ pub fn bootstrap_wasm(
         warn_if_few_clusters(n_groups);
     }
 
+    if matches!(method.0, Method::AverageWinRate) {
+        warn_if_one_sided(&input.comparisons(), input.tie_weight)?;
+    }
+
     let point = result.fit.expanded();
     let ranking = Ranking::from_fit(&method.0, &result.fit);
     let effective = effective_clusters(&method.0, &input.comparisons(), &groups)?;
-    let effective = ranking
-        .elements
-        .iter()
-        .map(|&element| effective[element])
-        .collect();
     let draws = result.draws.select(Axis(1), &ranking.elements);
     let mut bootstrap = Bootstrap {
         scores: ranking.scores,
@@ -1412,7 +1456,7 @@ pub fn bootstrap_wasm(
         missing: Vec::new(),
         distribution: draws.iter().copied().collect(),
         n_clusters: n_groups,
-        effective_clusters: effective,
+        effective_clusters: effective.into_iter().collect(),
         compares_ratios: method.0.compares_ratios(),
     };
 
@@ -1476,7 +1520,7 @@ pub fn covariance_wasm(
         v: ranking.v,
         cov: result.cov.iter().copied().collect(),
         n_clusters: result.n_clusters,
-        effective_clusters: result.effective_clusters,
+        effective_clusters: result.effective_clusters.into_iter().collect(),
     })
 }
 
@@ -1684,8 +1728,8 @@ mod tests {
         let ys = [1.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0.0].repeat(10);
         let winners = [1.0, 2.0, 0.0, 1.0, 2.0, 1.0, 1.0, 2.0].repeat(10);
         let seed = options! { randomState: 0 };
-        // The elements have 60, 60 and 40 of the comparisons.
-        let clusters = options! { nClusters: vec![60.0, 60.0, 40.0] };
+        let floats =
+            |counts: &[usize]| counts.iter().map(|&count| count as f64).collect::<Vec<_>>();
         let logarithms = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
         let bootstrap =
             |method: &MethodJs| bootstrap_wasm(method, &xs, &ys, &winners, 3, &seed).unwrap();
@@ -1695,6 +1739,7 @@ mod tests {
             MethodJs::newman(&NONE).unwrap(),
         ] {
             let result = bootstrap(&method);
+            let clusters = options! { nClusters: floats(&result.effective_clusters) };
             assert_eq!(
                 result.rank_intervals(&NONE).unwrap(),
                 rank_intervals_wasm(
@@ -1706,6 +1751,7 @@ mod tests {
             );
 
             let fit = covariance_wasm(&method, &xs, &ys, &winners, 3, &NONE).unwrap();
+            assert_eq!(fit.effective_clusters, result.effective_clusters);
             assert_eq!(
                 fit.rank_intervals(&NONE).unwrap(),
                 rank_intervals_from_covariance_wasm(&fit.scores, &fit.cov, &clusters).unwrap()
@@ -1714,7 +1760,7 @@ mod tests {
 
         let result = bootstrap(&MethodJs::counting());
         let options = options! { confidenceLevel: 0.9, simultaneous: false };
-        let clustered = options! { confidenceLevel: 0.9, simultaneous: false, nClusters: vec![60.0, 60.0, 40.0] };
+        let clustered = options! { confidenceLevel: 0.9, simultaneous: false, nClusters: floats(&result.effective_clusters) };
         assert_eq!(
             result.rank_intervals(&options).unwrap(),
             rank_intervals_wasm(&result.scores, &result.distribution, &clustered).unwrap()
@@ -1998,7 +2044,10 @@ mod tests {
         );
 
         let tied = newman_wasm(&[0.0, 1.0], &[1.0, 2.0], &[0.0, 0.0], 3, &NONE);
-        assert_eq!(tied.unwrap_err(), Error::TiesWithoutWins);
+        assert_eq!(tied.unwrap_err(), Error::UndefinedTieParameter);
+
+        let one_sided = newman_wasm(&[0.0, 0.0], &[1.0, 1.0], &[1.0, 0.0], 2, &NONE);
+        assert_eq!(one_sided.unwrap_err(), Error::UndefinedTieParameter);
     }
 
     #[wasm_bindgen_test]
@@ -2066,7 +2115,11 @@ mod tests {
         );
         assert_eq!(
             error(options! { nClusters: vec![2.0; 3] }),
-            value("n_clusters must be one number or have 2 values, not (3,)")
+            value("n_clusters must be one number, or have 2 or 2 x 2 values, not (3,)")
+        );
+        assert_eq!(
+            error(options! { nClusters: vec![9.0, 2.0, 3.0, 9.0] }),
+            value("n_clusters must be symmetric")
         );
     }
 

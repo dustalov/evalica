@@ -37,8 +37,8 @@ pub enum Error {
     },
     /// The scores do not fit in floating-point numbers.
     ScoreRange,
-    /// The tie parameter of Newman's method does not exist because there are ties but no wins.
-    TiesWithoutWins,
+    /// The tie parameter of Newman's method does not exist because no cycle of results has more wins than ties.
+    UndefinedTieParameter,
     /// An argument is invalid.
     Value(String),
 }
@@ -57,7 +57,7 @@ impl Error {
             Self::InvalidWeight | Self::WeightOverflow | Self::WeightRange => "WeightError",
             Self::Separated { .. } => "SeparationError",
             Self::ScoreRange => "ScoreRangeError",
-            Self::WeaklyLinked { .. } | Self::TiesWithoutWins => "ScoresUndefinedError",
+            Self::WeaklyLinked { .. } | Self::UndefinedTieParameter => "ScoresUndefinedError",
             Self::Value(_) => "ValueError",
         }
     }
@@ -99,8 +99,8 @@ impl fmt::Display for Error {
                     listing.join(", ")
                 )
             }
-            Self::TiesWithoutWins => f.write_str(
-                "the tie parameter does not exist because there are ties but no wins; use bradley_terry",
+            Self::UndefinedTieParameter => f.write_str(
+                "the tie parameter does not exist because no cycle of results has more wins than ties; use bradley_terry",
             ),
             Self::ScoreRange => f.write_str(
                 "the scores do not fit in floating-point numbers; use bradley_terry with smoothing > 0",
