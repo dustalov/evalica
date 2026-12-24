@@ -116,6 +116,8 @@ pub mod method;
 mod python;
 /// Contains utility functions and macros.
 pub mod utils;
+/// Defines the warnings of every binding.
+pub mod warning;
 /// Binds the core to JavaScript.
 #[cfg(feature = "wasm")]
 pub mod wasm;
@@ -124,6 +126,7 @@ pub use error::Error;
 pub use method::{BradleyTerry, Comparisons, Eigen, Elo, Fit, Method, Newman, PageRank};
 /// The version of `ndarray` whose arrays the functions take.
 pub use ndarray;
+pub use warning::Warning;
 
 /// How an iterative solver stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

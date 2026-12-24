@@ -11,7 +11,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.special import stdtrit
 
-from ._errors import InsufficientRatingsError, NoVariationError, UnknownDistanceError
+from ._errors import InsufficientDataError, InsufficientRatingsError, NoVariationError, UnknownDistanceError
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -43,7 +43,7 @@ def _as_unit_matrix(data: pd.DataFrame) -> npt.NDArray[np.object_]:
     frame = data.loc[:, valid_counts > 1].T
 
     if frame.empty:
-        raise InsufficientRatingsError()  # noqa: RSE102
+        raise InsufficientRatingsError
 
     return frame.to_numpy()
 
@@ -448,7 +448,7 @@ def _alpha_confidence_interval_naive(
 
     if n_clusters < 2:  # noqa: PLR2004
         msg = "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     ratio = observed / expected
 

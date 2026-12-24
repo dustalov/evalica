@@ -1,4 +1,8 @@
-"""The errors and the warnings of every function."""
+"""
+The errors and the warnings of every function.
+
+Each passes its arguments on to `Exception` and builds its message from the attributes, so that it can be pickled.
+"""
 
 from __future__ import annotations
 
@@ -32,6 +36,7 @@ class SeparationError(ScoresUndefinedError):
 
     Attributes:
         groups: The groups of elements, each never losing to the groups after it.
+        hint: The suggested remedy.
 
     """
 
@@ -44,25 +49,34 @@ class SeparationError(ScoresUndefinedError):
             hint: The suggested remedy.
 
         """
+        super().__init__(groups, hint)
         self.groups = [pd.Index(list(group)) for group in groups]
+        self.hint = hint
+
+    def __str__(self) -> str:
+        """Return the message."""
         listing = " > ".join(str(group.tolist()) for group in self.groups)
-        super().__init__(f"the scores do not exist because each group never lost to a later one: {listing}; {hint}")
+        return f"the scores do not exist because each group never lost to a later one: {listing}; {self.hint}"
 
 
-class InsufficientRatingsError(ValueError):
+class InsufficientDataError(ValueError):
+    """There are too few items, units, comparisons, or clusters of them to compute anything."""
+
+
+class InsufficientRatingsError(InsufficientDataError):
     """Raised when no units have at least 2 ratings."""
 
-    def __init__(self) -> None:
-        """Create and return a new object."""
-        super().__init__("No units have at least 2 ratings.")
+    def __str__(self) -> str:
+        """Return the message."""
+        return "No units have at least 2 ratings."
 
 
 class NoVariationError(ValueError):
     """Raised when the ratings do not vary, so Krippendorff's alpha is undefined."""
 
-    def __init__(self) -> None:
-        """Create and return a new object."""
-        super().__init__("alpha is undefined because the expected disagreement is zero: the ratings do not vary")
+    def __str__(self) -> str:
+        """Return the message."""
+        return "alpha is undefined because the expected disagreement is zero: the ratings do not vary"
 
 
 class UnknownDistanceError(ValueError):
@@ -76,7 +90,12 @@ class UnknownDistanceError(ValueError):
             distance: The distance metric name.
 
         """
-        super().__init__(f"Unknown distance '{distance}'")
+        super().__init__(distance)
+        self.distance = distance
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return f"Unknown distance '{self.distance}'"
 
 
 class NonNumericRatingsError(TypeError):
@@ -91,9 +110,15 @@ class NonNumericRatingsError(TypeError):
             value: The first non-numeric rating.
 
         """
-        super().__init__(
-            f"The '{distance}' distance requires numeric ratings, got {value!r}; "
-            "convert the data first, e.g., with pd.to_numeric",
+        super().__init__(distance, value)
+        self.distance = distance
+        self.value = value
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return (
+            f"The '{self.distance}' distance requires numeric ratings, got {self.value!r}; "
+            "convert the data first, e.g., with pd.to_numeric"
         )
 
 
@@ -122,15 +147,243 @@ class ScoreDimensionError(ValueError):
             ndim: The given number of dimensions.
 
         """
-        super().__init__(f"scores should be one-dimensional, {ndim} was provided")
+        super().__init__(ndim)
+        self.ndim = ndim
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return f"scores should be one-dimensional, {self.ndim} was provided"
 
 
-class RustExtensionWarning(RuntimeWarning):
+class EvalicaWarning(UserWarning):
+    """The base of all the warnings of Evalica."""
+
+
+class AssumptionWarning(EvalicaWarning):
+    """
+    The data seem to violate an assumption of the method, so that the intervals can be wrong.
+
+    To fail instead of going on, turn these warnings into errors:
+
+        >>> warnings.simplefilter("error", evalica.AssumptionWarning)
+    """
+
+
+class SmallSampleWarning(AssumptionWarning):
+    """
+    There are too few independent items, units, or clusters for reliable intervals.
+
+    Attributes:
+        count: How many there are; for several elements, the smallest number.
+        threshold: How many there should be at least.
+        unit: What is counted, such as clusters.
+        elements: The elements that have too few, or none when all the data are counted together.
+
+    """
+
+    def __init__(self, count: int, threshold: int, unit: str, elements: Collection[Hashable] = ()) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            count: How many there are; for several elements, the smallest number.
+            threshold: How many there should be at least.
+            unit: What is counted, such as clusters.
+            elements: The elements that have too few, or none when all the data are counted together.
+
+        """
+        super().__init__(count, threshold, unit, elements)
+        self.count = count
+        self.threshold = threshold
+        self.unit = unit
+        self.elements = list(elements)
+
+    def __str__(self) -> str:
+        """Return the message."""
+        elements = f" for {self.elements}" if self.elements else ""
+        return (
+            f"only {self.count} {self.unit}{elements}; with fewer than {self.threshold}, "
+            "the intervals can be too narrow"
+        )
+
+
+class FewDisagreementsWarning(AssumptionWarning):
+    """
+    The raters disagree in too few units for a reliable interval of alpha.
+
+    Attributes:
+        count: The number of units, or of clusters, where the raters disagree.
+        threshold: How many there should be at least.
+        unit: What is counted: units or clusters.
+
+    """
+
+    def __init__(self, count: int, threshold: int, unit: str) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            count: The number of units, or of clusters, where the raters disagree.
+            threshold: How many there should be at least.
+            unit: What is counted: units or clusters.
+
+        """
+        super().__init__(count, threshold, unit)
+        self.count = count
+        self.threshold = threshold
+        self.unit = unit
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return (
+            f"the raters disagree in only {self.count} {self.unit}; with fewer than {self.threshold}, "
+            "the interval can be too narrow"
+        )
+
+
+class OneSidedPairsWarning(AssumptionWarning):
+    """
+    One element won every comparison of a pair, which no resample of the bootstrap changes.
+
+    Attributes:
+        pairs: The pairs, each with the winner first.
+
+    """
+
+    def __init__(self, pairs: Collection[tuple[Hashable, Hashable]]) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            pairs: The pairs, each with the winner first.
+
+        """
+        super().__init__(pairs)
+        self.pairs = list(pairs)
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return (
+            f"{len(self.pairs)} pairs have a win rate of 0 or 1 that no resample changes, so the intervals can be "
+            "too narrow; covariance corrects this"
+        )
+
+
+class ZeroWidthWarning(AssumptionWarning):
+    """
+    The data do not vary, so the interval has no width, which does not mean certainty.
+
+    Attributes:
+        reason: Why the interval has no width.
+        elements: The elements whose intervals have no width, or none for alpha.
+
+    """
+
+    def __init__(self, reason: str, elements: Collection[Hashable] = ()) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            reason: Why the interval has no width.
+            elements: The elements whose intervals have no width, or none for alpha.
+
+        """
+        super().__init__(reason, elements)
+        self.reason = reason
+        self.elements = list(elements)
+
+    def __str__(self) -> str:
+        """Return the message."""
+        if self.elements:
+            return (
+                f"the intervals of {self.elements} have no width, which does not mean that their scores "
+                f"are certain: {self.reason}"
+            )
+
+        return f"the interval has no width, which does not mean that alpha is certain: {self.reason}"
+
+
+class FewDrawsWarning(EvalicaWarning):
+    """
+    There are too few bootstrap draws for reliable intervals.
+
+    Attributes:
+        count: The number of draws of the element with the fewest.
+        threshold: How many there should be at least.
+        elements: The elements with too few draws.
+
+    """
+
+    def __init__(self, count: int, threshold: int, elements: Collection[Hashable]) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            count: The number of draws of the element with the fewest.
+            threshold: How many there should be at least.
+            elements: The elements with too few draws.
+
+        """
+        super().__init__(count, threshold, elements)
+        self.count = count
+        self.threshold = threshold
+        self.elements = list(elements)
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return (
+            f"only {self.count} draws for {self.elements}; with fewer than {self.threshold}, "
+            "the intervals can be too narrow"
+        )
+
+
+class UndefinedResamplesWarning(EvalicaWarning):
+    """
+    Some resamples of the bootstrap have no estimate and are left out.
+
+    Attributes:
+        count: The number of such resamples.
+        total: The number of all the resamples.
+        estimate: What they do not have: scores or an alpha.
+
+    """
+
+    def __init__(self, count: int, total: int, estimate: str) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            count: The number of such resamples.
+            total: The number of all the resamples.
+            estimate: What they do not have: scores or an alpha.
+
+        """
+        super().__init__(count, total, estimate)
+        self.count = count
+        self.total = total
+        self.estimate = estimate
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return (
+            f"{self.count} of {self.total} resamples have no {self.estimate} and are left out, "
+            "which can narrow the intervals"
+        )
+
+
+class RustExtensionWarning(EvalicaWarning, RuntimeWarning):
     """The Rust extension could not be imported."""
 
 
-class ConvergenceWarning(RuntimeWarning):
-    """An iterative method stopped at its iteration limit before converging."""
+class ConvergenceWarning(EvalicaWarning, RuntimeWarning):
+    """
+    An iterative method stopped at its iteration limit before converging.
+
+    Attributes:
+        method: The method name.
+        limit: The maximum number of iterations.
+
+    """
 
     def __init__(self, method: str, limit: int) -> None:
         """
@@ -141,4 +394,10 @@ class ConvergenceWarning(RuntimeWarning):
             limit: The maximum number of iterations.
 
         """
-        super().__init__(f"{method} did not converge in {limit} iterations; increase limit")
+        super().__init__(method, limit)
+        self.method = method
+        self.limit = limit
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return f"{self.method} did not converge in {self.limit} iterations; increase limit"

@@ -727,7 +727,7 @@ def test_alpha_bootstrap_leaves_out_undefined(solver: SolverName) -> None:
 
     data = pd.DataFrame([[1, 1], [1, 2]])
 
-    with pytest.warns(UserWarning, match="have no alpha") as caught:
+    with pytest.warns(evalica.UndefinedResamplesWarning, match="have no alpha") as caught:
         result = evalica.alpha_bootstrap(data, n_resamples=100, random_state=0, solver=solver)
 
     undefined = int(result.distribution.isna().sum())
@@ -1022,7 +1022,9 @@ def test_alpha_warns_about_intervals_without_width(
     else:
         data = pd.DataFrame([[0, 3], [3, 0]] * codes.shape[0])
 
-    with pytest.warns(UserWarning, match="the interval has no width, which does not mean that alpha is certain"):
+    reason = "the raters never disagree" if agree else "every unit changes alpha equally"
+
+    with pytest.warns(evalica.ZeroWidthWarning, match=f"does not mean that alpha is certain: {reason}"):
         result = function(data, distance, solver=solver)
 
     point = evalica.alpha(data, distance, solver=solver).alpha
@@ -1038,10 +1040,10 @@ def test_alpha_confidence_interval_warns_about_few_units(codings: pd.DataFrame, 
 
     n_units = codings.shape[1]
 
-    with pytest.warns(UserWarning, match=r"only \d+ units with two or more ratings"):
+    with pytest.warns(evalica.SmallSampleWarning, match=r"only \d+ units with two or more ratings"):
         evalica.alpha_confidence_interval(codings, solver=solver)
 
-    with pytest.warns(UserWarning, match="only 4 clusters"):
+    with pytest.warns(evalica.SmallSampleWarning, match="only 4 clusters"):
         evalica.alpha_confidence_interval(codings, solver=solver, clusters=np.arange(n_units) % 4)
 
 
@@ -1063,7 +1065,7 @@ def test_alpha_warns_of_few_disagreements(
             warnings.simplefilter("always")
             function(pd.DataFrame([first, second]), clusters=clusters, solver=solver)
 
-        return [str(warning.message) for warning in caught if "disagree in only" in str(warning.message)]
+        return [str(item.message) for item in caught if issubclass(item.category, evalica.FewDisagreementsWarning)]
 
     assert messages(9) == [
         "the raters disagree in only 9 units; with fewer than 10, the interval can be too narrow",

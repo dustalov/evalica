@@ -28,6 +28,7 @@ use crate::utils::{
 };
 
 import_exception!(evalica, LengthMismatchError);
+import_exception!(evalica, InsufficientDataError);
 import_exception!(evalica, InsufficientRatingsError);
 import_exception!(evalica, NoVariationError);
 import_exception!(evalica, UnknownDistanceError);
@@ -67,6 +68,7 @@ impl From<Error> for PyErr {
             Error::IndexOutOfRange => PyIndexError::new_err(message),
             Error::UnknownWinner(_) => UnknownWinnerError::new_err(message),
             Error::UnknownDistance(distance) => UnknownDistanceError::new_err(distance),
+            Error::InsufficientData(_) => InsufficientDataError::new_err(message),
             Error::InsufficientRatings => InsufficientRatingsError::new_err(()),
             Error::NoVariation => NoVariationError::new_err(()),
             Error::InvalidWeight | Error::WeightOverflow | Error::WeightRange => {

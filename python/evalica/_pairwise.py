@@ -8,7 +8,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.special import expit
 
-from ._errors import LengthMismatchError, ScoreRangeError, WeightError
+from ._errors import InsufficientDataError, LengthMismatchError, ScoreRangeError, WeightError
 from ._inputs import ROUNDING, Winner, _check_non_negative, effective_number
 
 SCORES_OUT_OF_RANGE = "the scores do not fit in floating-point numbers; use bradley_terry with smoothing > 0"
@@ -590,7 +590,7 @@ def sandwich(
 
     if n_clusters < 2:  # noqa: PLR2004
         msg = "the comparisons must come from at least two clusters"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     scale = float(np.max(wins + losses + ties, initial=0.0)) or 1.0
     wins, losses, ties = wins / scale, losses / scale, ties / scale
@@ -723,7 +723,7 @@ def linearized(
 
     if n_clusters < 2:  # noqa: PLR2004
         msg = "the comparisons must come from at least two clusters"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     points = np.concatenate((wins, losses))
     won = points > 0

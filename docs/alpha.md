@@ -260,8 +260,8 @@ When the raters never disagree, alpha is 1, and the interval is [1, 1]. This doe
 ...     result = alpha_confidence_interval(agreement)
 >>> (result.low, result.high)
 (1.0, 1.0)
->>> print(caught[0].message)
-the interval has no width, which does not mean that alpha is certain: the raters never disagree, or every unit changes alpha equally
+>>> print(caught[0].category.__name__, caught[0].message, sep=": ")
+ZeroWidthWarning: the interval has no width, which does not mean that alpha is certain: the raters never disagree
 
 ```
 

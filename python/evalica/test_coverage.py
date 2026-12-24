@@ -437,10 +437,8 @@ def test_alpha_needs_disagreements(n_units: int, *, rare: bool) -> None:
             except evalica.NoVariationError:
                 return True
 
-        warned += any(
-            "the raters disagree in only" in str(warning.message) or "no width" in str(warning.message)
-            for warning in caught
-        )
+        kinds = (evalica.FewDisagreementsWarning, evalica.ZeroWidthWarning)
+        warned += any(issubclass(warning.category, kinds) for warning in caught)
         return result.low <= truth <= result.high
 
     if rare:

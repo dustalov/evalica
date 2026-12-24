@@ -10,6 +10,8 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import stdtr
 
+from ._errors import InsufficientDataError
+
 MIN_ITEMS = 30
 """The items that an annotator needs to be tested, by default."""
 
@@ -134,7 +136,7 @@ def judge_check(
 
     if not rows:
         msg = f"no annotator has {min_items} items with a judge label and another human label; lower min_items"
-        raise ValueError(msg)
+        raise InsufficientDataError(msg)
 
     table = pd.DataFrame(rows).set_index("annotator")
     adjusted = _benjamini_yekutieli(table["p_value"].to_numpy())

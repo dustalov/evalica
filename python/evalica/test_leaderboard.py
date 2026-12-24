@@ -489,7 +489,7 @@ def test_leaderboard_item_without_scores() -> None:
         columns=["model", "item", "score"],
     )
 
-    with pytest.warns(UserWarning, match="with fewer than"):
+    with pytest.warns(evalica.SmallSampleWarning, match="with fewer than"):
         board = evalica.leaderboard(scores)
 
     assert board.missing.to_dict() == {"a": 0.25, "b": 0.25}
@@ -516,7 +516,7 @@ def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
     full = pd.DataFrame({"model": "a", "item": range(60), "cluster": np.arange(60) // 2, "score": rng.random(60)})
     part = pd.DataFrame({"model": "b", "item": range(20), "cluster": np.arange(20) // 2, "score": rng.random(20)})
 
-    with pytest.warns(UserWarning, match=r"only 10 clusters for \['b'\]"):
+    with pytest.warns(evalica.SmallSampleWarning, match=r"only 10 clusters for \['b'\]"):
         board = evalica.leaderboard(pd.concat([full, part]))
 
     sums = (part["score"] - part["score"].mean()).groupby(part["cluster"]).sum()
@@ -662,7 +662,7 @@ def test_leaderboard_counts_effective_clusters(shared: float) -> None:
         [pd.DataFrame({"model": m, "item": range(240), "cluster": cluster, "score": values[:, m]}) for m in range(2)]
     )
 
-    with pytest.warns(UserWarning, match=f"only {min(effective)} effective clusters"):
+    with pytest.warns(evalica.SmallSampleWarning, match=f"only {min(effective)} effective clusters"):
         board = evalica.leaderboard(table)
 
     for model in range(2):
@@ -677,7 +677,7 @@ def test_leaderboard_warns_about_intervals_without_width(score: float) -> None:
     df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster")
     df.loc[df["model"] == "m0", "score"] = score
 
-    with pytest.warns(UserWarning, match=r"the intervals of \['m0'\] have no width"):
+    with pytest.warns(evalica.ZeroWidthWarning, match=r"the intervals of \['m0'\] have no width"):
         board = evalica.leaderboard(df)
 
     np.testing.assert_allclose([board.low["m0"], board.high["m0"]], score, rtol=1e-12)
@@ -686,7 +686,7 @@ def test_leaderboard_warns_about_intervals_without_width(score: float) -> None:
 def test_leaderboard_warns_on_few_items() -> None:
     df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster")
 
-    with pytest.warns(UserWarning, match="only 50 items"):
+    with pytest.warns(evalica.SmallSampleWarning, match="only 50 items"):
         evalica.leaderboard(df)
 
 
@@ -897,7 +897,8 @@ def test_corrected_warns_on_few_human_scores() -> None:
     few = human[human["item"].isin(human["item"].unique()[:12])]
 
     with pytest.warns(
-        UserWarning, match=r"only 12 items with human scores for \['m0', 'm1', 'm2'\]; with fewer than 300"
+        evalica.SmallSampleWarning,
+        match=r"only 12 items with human scores for \['m0', 'm1', 'm2'\]; with fewer than 300",
     ):
         evalica.leaderboard(judge, human=few)
 
@@ -907,7 +908,9 @@ def test_corrected_needs_two_human_clusters() -> None:
     judge = judge.assign(cluster=judge["item"] // 100)
     human = pd.DataFrame({"model": "m0", "item": [0, 1, 2], "score": [1.0, 0.0, 1.0]})
 
-    with pytest.raises(ValueError, match=r"every model needs human scores in at least two clusters: \['m0'\]"):
+    with pytest.raises(
+        evalica.InsufficientDataError, match=r"every model needs human scores in at least two clusters: \['m0'\]"
+    ):
         evalica.leaderboard(judge, human=human)
 
 
@@ -923,7 +926,9 @@ def test_few_draws_warn(level: float, threshold: int) -> None:
 
     draws[0, 1] = np.nan
 
-    with pytest.warns(UserWarning, match=rf"only {threshold - 1} draws for \['b'\]; with fewer than {threshold}"):
+    with pytest.warns(
+        evalica.FewDrawsWarning, match=rf"only {threshold - 1} draws for \['b'\]; with fewer than {threshold}"
+    ):
         evalica.rank_intervals(scores, draws=draws, confidence_level=level)
 
 

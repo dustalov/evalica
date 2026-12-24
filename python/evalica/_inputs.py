@@ -15,7 +15,7 @@ import numpy as np
 import numpy.typing as npt
 import pandas as pd
 
-from ._errors import LengthMismatchError, UnknownWinnerError, WeightError
+from ._errors import LengthMismatchError, SmallSampleWarning, UnknownWinnerError, WeightError, ZeroWidthWarning
 from ._solver import PYO3_AVAILABLE, _brzo
 
 
@@ -327,19 +327,10 @@ def warn_if_few_clusters(groups: npt.NDArray[np.int64], *, clustered: bool) -> N
     n_clusters = len(np.unique(groups))
 
     if clustered and 0 < n_clusters < FEW_CLUSTERS:
-        warnings.warn(
-            f"only {n_clusters} clusters; with fewer than {FEW_CLUSTERS}, the intervals can be too narrow",
-            UserWarning,
-            stacklevel=3,
-        )
+        warnings.warn(SmallSampleWarning(n_clusters, FEW_CLUSTERS, "clusters"), stacklevel=3)
 
 
 def warn_if_constant(elements: pd.Index, reason: str) -> None:
     """Warn that the intervals of the elements have no width, for the given reason."""
     if len(elements) > 0:
-        warnings.warn(
-            f"the intervals of {elements.tolist()} have no width, which does not mean that their scores "
-            f"are certain: {reason}",
-            UserWarning,
-            stacklevel=3,
-        )
+        warnings.warn(ZeroWidthWarning(reason, elements.tolist()), stacklevel=3)

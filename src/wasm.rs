@@ -14,6 +14,7 @@ use crate::method::{
     interval, resamples,
 };
 use crate::utils::{Compared, compared};
+use crate::warning::Warning;
 use js_sys::{Array, BigInt, Float64Array, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
 use rand::rngs::StdRng;
@@ -29,8 +30,13 @@ const BOOTSTRAP_METHOD: &str = "percentile";
 
 #[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_namespace = console)]
-    fn warn(message: &str);
+    #[wasm_bindgen(js_namespace = console, js_name = "warn")]
+    fn console_warn(message: &str);
+}
+
+/// Logs the warning with the name of its Python class, so that it can be told apart from the others.
+fn warn(warning: &Warning) {
+    console_warn(&format!("{}: {warning}", warning.name()));
 }
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -200,11 +206,10 @@ impl Ranking {
         let (elements, absent) = (0..fit.present.len()).partition(|&i| fit.present[i]);
 
         if let Some(convergence) = fit.convergence.filter(|convergence| !convergence.converged) {
-            warn(&format!(
-                "{} did not converge in {} iterations; increase limit",
-                method.name(),
-                convergence.iterations
-            ));
+            warn(&Warning::Convergence {
+                method: method.name(),
+                limit: convergence.iterations,
+            });
         }
 
         Self {
@@ -1079,9 +1084,11 @@ pub fn alpha_bootstrap_wasm(
         .count();
 
     if undefined > 0 {
-        warn(&format!(
-            "{undefined} of {n_resamples} resamples have no alpha and are left out, which can narrow the interval"
-        ));
+        warn(&Warning::UndefinedResamples {
+            count: undefined,
+            total: n_resamples,
+            estimate: "alpha",
+        });
     }
 
     warn_if_no_width(result.alpha, interval.stderr);
@@ -1154,9 +1161,11 @@ fn ranks_from_draws(
     let few: Vec<usize> = (0..n).filter(|&i| present[i] < threshold).collect();
 
     if let Some(fewest) = few.iter().map(|&i| present[i]).min() {
-        warn(&format!(
-            "only {fewest} draws for {few:?}; with fewer than {threshold}, the intervals can be too narrow"
-        ));
+        warn(&Warning::FewDraws {
+            count: fewest,
+            threshold,
+            elements: few,
+        });
     }
 
     Ok(RankIntervals::from_ranks(
@@ -1272,18 +1281,25 @@ pub fn next_pairs_wasm(
 
 fn warn_if_no_width(alpha: f64, stderr: f64) {
     if alpha::has_no_width(alpha, stderr) {
-        warn(
-            "the interval has no width, which does not mean that alpha is certain: \
-             the raters never disagree, or every unit changes alpha equally",
-        );
+        warn(&Warning::ZeroWidth {
+            reason: if alpha < 1.0 {
+                "every unit changes alpha equally"
+            } else {
+                "the raters never disagree"
+            },
+            elements: Vec::new(),
+        });
     }
 }
 
 fn warn_if_few_units(n_units: usize) {
     if n_units < FEW_CLUSTERS {
-        warn(&format!(
-            "only {n_units} units with two or more ratings; with fewer than {FEW_CLUSTERS}, the interval can be too narrow"
-        ));
+        warn(&Warning::SmallSample {
+            count: n_units,
+            threshold: FEW_CLUSTERS,
+            unit: "units with two or more ratings",
+            elements: Vec::new(),
+        });
     }
 }
 
@@ -1291,15 +1307,20 @@ fn warn_if_few_disagreements(codes: &ArrayView2<i64>, groups: &[usize], clustere
     let disagreeing = alpha::n_disagreeing(codes, groups);
 
     if (1..FEW_DISAGREEMENTS).contains(&disagreeing) {
-        let kind = if clustered { "clusters" } else { "units" };
-        warn(&format!(
-            "the raters disagree in only {disagreeing} {kind}; with fewer than {FEW_DISAGREEMENTS}, the interval can be too narrow"
-        ));
+        warn(&Warning::FewDisagreements {
+            count: disagreeing,
+            threshold: FEW_DISAGREEMENTS,
+            unit: if clustered { "clusters" } else { "units" },
+        });
     }
 }
 
 fn warn_if_one_sided(comparisons: &Comparisons, tie_weight: f64) -> Result<(), Error> {
-    let Compared { wins, ties, .. } = compared(
+    let Compared {
+        wins,
+        ties,
+        present,
+    } = compared(
         &comparisons.xs,
         &comparisons.ys,
         &comparisons.winners,
@@ -1308,12 +1329,14 @@ fn warn_if_one_sided(comparisons: &Comparisons, tie_weight: f64) -> Result<(), E
         comparisons.win_weight,
         tie_weight,
     )?;
-    let one_sided = one_sided_pairs(&(&wins + &ties).view());
+    let elements: Vec<usize> = (0..comparisons.total).filter(|&i| present[i]).collect();
+    let pairs: Vec<(usize, usize)> = one_sided_pairs(&(&wins + &ties).view())
+        .into_iter()
+        .map(|(better, worse)| (elements[better], elements[worse]))
+        .collect();
 
-    if one_sided > 0 {
-        warn(&format!(
-            "{one_sided} pairs have a win rate of 0 or 1 that no resample changes, so the intervals can be too narrow; covariance corrects this"
-        ));
+    if !pairs.is_empty() {
+        warn(&Warning::OneSidedPairs { pairs });
     }
 
     Ok(())
@@ -1321,17 +1344,21 @@ fn warn_if_one_sided(comparisons: &Comparisons, tie_weight: f64) -> Result<(), E
 
 fn warn_if_few_clusters(n_clusters: usize) {
     if n_clusters < FEW_CLUSTERS {
-        warn(&format!(
-            "only {n_clusters} clusters; with fewer than {FEW_CLUSTERS}, the intervals can be too narrow"
-        ));
+        warn(&Warning::SmallSample {
+            count: n_clusters,
+            threshold: FEW_CLUSTERS,
+            unit: "clusters",
+            elements: Vec::new(),
+        });
     }
 }
 
-fn warn_if_constant(elements: &[usize]) {
+fn warn_if_constant(elements: Vec<usize>) {
     if !elements.is_empty() {
-        warn(&format!(
-            "the intervals of {elements:?} have no width, which does not mean that their scores are certain: all comparisons, or clusters, change them equally"
-        ));
+        warn(&Warning::ZeroWidth {
+            reason: "all comparisons, or clusters, change them equally",
+            elements,
+        });
     }
 }
 
@@ -1414,11 +1441,10 @@ pub fn bootstrap_wasm(
     )?;
 
     if let Some(convergence) = result.unconverged {
-        warn(&format!(
-            "{} did not converge in {} iterations; increase limit",
-            method.0.name(),
-            convergence.iterations
-        ));
+        warn(&Warning::Convergence {
+            method: method.0.name(),
+            limit: convergence.iterations,
+        });
     }
 
     let undefined = result
@@ -1429,9 +1455,11 @@ pub fn bootstrap_wasm(
         .count();
 
     if undefined > 0 && !result.fit.scores.is_empty() {
-        warn(&format!(
-            "{undefined} of {n_resamples} resamples have no scores and are left out, which can narrow the intervals"
-        ));
+        warn(&Warning::UndefinedResamples {
+            count: undefined,
+            total: n_resamples,
+            estimate: "scores",
+        });
     }
 
     if clustered {
@@ -1510,7 +1538,7 @@ pub fn covariance_wasm(
         .filter(|&(_, &variance)| variance == 0.0)
         .map(|(&element, _)| element)
         .collect();
-    warn_if_constant(&constant);
+    warn_if_constant(constant);
 
     Ok(Covariance {
         scores: result.scores.to_vec(),
@@ -2131,7 +2159,7 @@ mod tests {
         let smoothed = MethodJs::bradley_terry(&options! { smoothing: 1.0 }).unwrap();
         assert_eq!(
             covariance_of(&smoothed, options! { clusters: vec![7.0, 7.0] }),
-            value("the comparisons must come from at least two clusters")
+            Error::InsufficientData("the comparisons must come from at least two clusters")
         );
         assert_eq!(
             covariance_of(&smoothed, options! { clusters: vec![7.0] }),
@@ -2171,7 +2199,7 @@ mod tests {
         };
         assert_eq!(
             bootstrap_error(options! { clusters: vec![0.0, 0.0] }),
-            value("bootstrap needs at least two comparisons, or two clusters")
+            Error::InsufficientData("bootstrap needs at least two comparisons, or two clusters")
         );
         assert_eq!(
             bootstrap_error(options! { clusters: vec![0.0] }),
@@ -2266,7 +2294,7 @@ mod tests {
         };
         assert_eq!(
             interval(options! { clusters: vec![0.0, 0.0] }),
-            value(
+            Error::InsufficientData(
                 "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
             )
         );
@@ -2278,7 +2306,7 @@ mod tests {
         let unit = alpha_bootstrap_wasm(&[0.0, 1.0, 0.0, -1.0], &[1.0, 2.0], 2, 2, &NONE);
         assert_eq!(
             unit.unwrap_err(),
-            value(
+            Error::InsufficientData(
                 "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
             )
         );
