@@ -22,7 +22,7 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Judge check | ✓ | | |
 | Command line and web app | ✓ | | |
 
-¹ The normal draws come from another generator than NumPy's, so the ranks agree with Python's in distribution, not draw for draw. Standard errors are a diagonal covariance.
+¹ Standard errors are a diagonal covariance.
 
 ² Percentile and basic intervals; BCa needs SciPy and is only in Python.
 
