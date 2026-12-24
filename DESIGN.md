@@ -48,6 +48,6 @@ Evalica is used for high-stakes decision making, so correctness comes first: we 
 
 19. **Reproduce first, then add.** A case study first reproduces a published number, then shows what Evalica adds to it. When the numbers differ, the docs say by how much and why.
 
-20. **Honest and short.** Say what a method assumes, where it breaks and what Evalica does not do. Every claim is either cited or computed when the docs are built. Plain words, short sentences, runnable code; no marketing.
+20. **Honest and short.** Say what a method assumes, where it breaks and what Evalica does not do. Every claim is either cited or computed when the docs are built. Plain words, short sentences, runnable code; no marketing. We do not make the user think.
 
 21. **Every language tells the same story.** An example appears in every language that has the feature, side by side, with the same data and the same answer. Where a language lacks a feature, the docs say so plainly instead of leaving it out silently.
