@@ -218,12 +218,12 @@ class SmallSampleWarning(AssumptionWarning):
 
 class FewDisagreementsWarning(AssumptionWarning):
     """
-    The raters disagree in too few units for a reliable interval of alpha.
+    The raters disagree in too few units for a reliable interval of alpha, or on too few items to test a judge.
 
     Attributes:
-        count: The number of units, or of clusters, where the raters disagree.
+        count: The number of units, of clusters, or of items, where the raters disagree.
         threshold: How many there should be at least.
-        unit: What is counted: units or clusters.
+        unit: What is counted: units, clusters, or items.
 
     """
 
@@ -232,9 +232,9 @@ class FewDisagreementsWarning(AssumptionWarning):
         Create and return a new object.
 
         Args:
-            count: The number of units, or of clusters, where the raters disagree.
+            count: The number of units, of clusters, or of items, where the raters disagree.
             threshold: How many there should be at least.
-            unit: What is counted: units or clusters.
+            unit: What is counted: units, clusters, or items.
 
         """
         super().__init__(count, threshold, unit)
@@ -246,7 +246,7 @@ class FewDisagreementsWarning(AssumptionWarning):
         """Return the message."""
         return (
             f"the raters disagree in only {self.count} {self.unit}; with fewer than {self.threshold}, "
-            "the interval can be too narrow"
+            "the result can look more certain than it is"
         )
 
 

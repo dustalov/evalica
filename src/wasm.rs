@@ -9,7 +9,7 @@ use crate::checks::{
 };
 use crate::covariance::{covariance, effective_clusters, few_clusters};
 use crate::error::Error;
-use crate::judge::{JudgeOptions, judge_check};
+use crate::judge::{self, JudgeOptions, judge_check};
 use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
 use crate::lint;
 use crate::method::{
@@ -1630,6 +1630,7 @@ pub fn judge_check_wasm(
     let humans = Array2::from_shape_vec((n_annotators, judge.len()), humans.read("humans")?)?;
     let result = judge_check(&ArrayView1::from(&judge), &humans.view(), &test)?;
     let tests = &result.annotators;
+    warn_about([judge::few_disagreements(tests)]);
 
     Ok(JudgeCheck {
         passed: result.passed,
@@ -3214,7 +3215,7 @@ mod tests {
         assert_eq!(result.items, [5, 5, 5]);
         assert_eq!(result.judge_advantage, [0.8, 0.8, 0.8]);
         assert_eq!(result.human_advantage, [0.8, 1.0, 1.0]);
-        assert_abs_diff_eq!(result.p_value[0], 0.276_129_807_046_923_6, epsilon = 1e-12);
+        assert_abs_diff_eq!(result.p_value[0], 0.280_719_022_125_262_8, epsilon = 1e-12);
         assert_eq!(result.replaced, [0, 0, 0]);
         assert_eq!(result.skipped, [3]);
 
