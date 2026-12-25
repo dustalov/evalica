@@ -38,10 +38,10 @@ The example below simulates four models on 400 items.
 >>> board = evalica.leaderboard(scores)
 >>> board.to_frame().round(3)
          score    low   high  rank_low  rank_high  tied_with_leader  missing
-model-b  0.602  0.554  0.651         1          3              True      0.0
-model-a  0.578  0.529  0.626         1          3              True      0.0
+model-b  0.602  0.554  0.649         1          3              True      0.0
+model-a  0.578  0.528  0.625         1          3              True      0.0
 model-c  0.535  0.486  0.584         1          3              True      0.0
-model-d  0.425  0.376  0.474         4          4             False      0.0
+model-d  0.425  0.377  0.474         4          4             False      0.0
 
 ```
 

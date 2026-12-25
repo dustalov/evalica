@@ -198,6 +198,17 @@ def test_bootstrap_coverage() -> None:
     assert hits / 100 >= 2 * LEVEL - 1 - 0.01 - 3 * np.sqrt(0.1 * 0.9 / 100)
 
 
+@pytest.mark.parametrize(("accuracy", "n_items"), [(0.95, 50), (0.99, 100), (0.99, 300), (0.997, 1000), (0.5, 300)])
+def test_leaderboard_score_coverage(accuracy: float, n_items: int) -> None:
+    def study(rng: np.random.Generator) -> bool:
+        correct = np.concatenate([rng.random(n_items) < accuracy, np.arange(n_items) % 2 == 0])
+        table = pd.DataFrame({"model": np.repeat(["a", "b"], n_items), "item": np.tile(np.arange(n_items), 2)})
+        board = evalica.leaderboard(table.assign(score=correct.astype(float)))
+        return bool(board.low["a"] <= accuracy <= board.high["a"])
+
+    _covers(study, 400)
+
+
 @pytest.mark.parametrize("clustered", [False, True])
 def test_leaderboard_coverage(*, clustered: bool) -> None:
     def study(rng: np.random.Generator) -> bool:

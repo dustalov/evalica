@@ -27,9 +27,9 @@ Three models answered twelve questions, and `leaderboard` ranks them by the shar
 >>> board = leaderboard(scores)
 >>> board.to_frame()[["score", "low", "high", "rank_low", "rank_high"]].round(2)
         score   low  high  rank_low  rank_high
-large    0.92  0.73  1.10         1          2
-medium   0.75  0.46  1.04         1          2
-small    0.17 -0.08  0.41         3          3
+large    0.92  0.59  1.04         1          2
+medium   0.75  0.42  0.95         1          2
+small    0.17  0.00  0.49         3          3
 
 ```
 :::
@@ -57,9 +57,9 @@ fn main() -> Result<(), evalica::Error> {
         let (best, worst) = (1 + board.ranks.n_better[i], models.len() - board.ranks.n_worse[i]);
         println!("{model} {score:.2}, 95% CI [{low:.2}, {high:.2}], rank {best} to {worst}");
     }
-    // large 0.92, 95% CI [0.73, 1.10], rank 1 to 2
-    // medium 0.75, 95% CI [0.46, 1.04], rank 1 to 2
-    // small 0.17, 95% CI [-0.08, 0.41], rank 3 to 3
+    // large 0.92, 95% CI [0.59, 1.04], rank 1 to 2
+    // medium 0.75, 95% CI [0.42, 0.95], rank 1 to 2
+    // small 0.17, 95% CI [0.00, 0.49], rank 3 to 3
 
     Ok(())
 }
@@ -86,14 +86,14 @@ models.forEach((model, i) => {
     const [score, low, high] = [board.scores[i], board.low[i], board.high[i]].map((value) => value.toFixed(2));
     console.log(`${model} ${score}, 95% CI [${low}, ${high}], rank ${board.rankLow[i]} to ${board.rankHigh[i]}`);
 });
-// large 0.92, 95% CI [0.73, 1.10], rank 1 to 2
-// medium 0.75, 95% CI [0.46, 1.04], rank 1 to 2
-// small 0.17, 95% CI [-0.08, 0.41], rank 3 to 3
+// large 0.92, 95% CI [0.59, 1.04], rank 1 to 2
+// medium 0.75, 95% CI [0.42, 0.95], rank 1 to 2
+// small 0.17, 95% CI [0.00, 0.49], rank 3 to 3
 ```
 :::
 ::::
 
-`large` and `medium` share the first place, whatever their scores: twelve questions cannot tell them apart. An interval can pass 0 or 1, as it is normal; the [ranks](uncertainty.md), not the intervals, compare the models.
+`large` and `medium` share the first place, whatever their scores: twelve questions cannot tell them apart. An interval is not symmetric around its score, as it [allows for the few items](uncertainty.md#few-items-and-perfect-scores), and it can pass 0 or 1; the [ranks](uncertainty.md), not the intervals, compare the models.
 
 Python takes a table with one row per model and item, and averages the repeated runs in its `sample` column. Rust and JavaScript take one row per model and one column per item, so average the runs first. The options are the same: `human` scores that correct an [LLM judge](judges.md), the denominators of a ratio such as the word error rate, and the [clusters](uncertainty.md#dependent-items) of the items.
 

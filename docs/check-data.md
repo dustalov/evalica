@@ -123,7 +123,6 @@ No findings are an empty result, so a script can stop when there are any:
 >>> if findings:
 ...     print(*findings, sep="\n")
 SmallSampleWarning: only 40 items for ['large', 'small']; with fewer than 300, the intervals can be too narrow (affects leaderboard)
-ZeroWidthWarning: the intervals of ['large'] have no width, which does not mean that their scores are certain: the scores do not vary (affects leaderboard)
 
 ```
 

@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 from hypothesis import assume, given
 from hypothesis.extra.numpy import arrays
-from scipy.special import stdtr, stdtrit
+from scipy.special import ndtri, stdtr, stdtrit
 
 import evalica
 
@@ -416,16 +416,47 @@ def test_rank_intervals_needs_series() -> None:
         evalica.rank_intervals([1.0, 0.0], stderr=[1.0, 1.0])  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
 
 
-def test_leaderboard_matches_inspect_stderr() -> None:
+def _agresti_coull(
+    values: npt.ArrayLike,
+    clusters: npt.ArrayLike | None = None,
+    extremes: tuple[float, float] = (0.0, 1.0),
+    effective: int | None = None,
+) -> tuple[float, float]:
+    """Return the interval of a mean with half of the squared quantile of clusters of each extreme score."""
+    values = np.asarray(values, dtype=np.float64)
+    names, clusters = np.unique(np.arange(len(values)) if clusters is None else clusters, return_inverse=True)
+    added, n_clusters = ndtri(0.975) ** 2 / 2, len(names)
+    size = len(values) / n_clusters
+    total = len(values) + 2 * added * size
+    centre = (values.sum() + added * size * sum(extremes)) / total
+    squares = (np.bincount(clusters, values - centre) ** 2).sum()
+    squares += added * sum(((extreme - centre) * size) ** 2 for extreme in extremes)
+    count = n_clusters + 2 * added
+    half = _half_width(effective or n_clusters) * np.sqrt(count / (count - 1) * squares) / total
+
+    return centre - half, centre + half
+
+
+def test_leaderboard_is_agresti_coull() -> None:
     df = _table(np.random.default_rng(0)).drop(columns="cluster")
     board = evalica.leaderboard(df)
 
-    grouped = df.groupby("model")["score"]
-    expected: pd.Series[float] = grouped.std(ddof=1) / np.sqrt(grouped.size())
+    np.testing.assert_allclose(board.scores.sort_index(), df.groupby("model")["score"].mean(), rtol=1e-12)
 
-    np.testing.assert_allclose(board.scores.sort_index(), grouped.mean(), rtol=1e-12)
-    stderr = (board.high - board.low) / (2 * _half_width(400))
-    np.testing.assert_allclose(stderr.sort_index(), expected, rtol=1e-7)
+    for model, rows in df.groupby("model"):
+        assert (board.low[model], board.high[model]) == pytest.approx(_agresti_coull(rows["score"]), rel=1e-7)
+
+
+def test_leaderboard_matches_the_published_formula_of_agresti_coull() -> None:
+    n, successes, z = 100_000, 99_900, ndtri(0.975)
+    scores = pd.DataFrame({"model": "a", "item": range(n), "score": (np.arange(n) < successes).astype(float)})
+    board = evalica.leaderboard(scores)
+
+    # Agresti and Coull (1998), Section 4, for so many items that t is z and that n / (n - 1) is one.
+    share = (successes + z**2 / 2) / (n + z**2)
+    half = z * np.sqrt(share * (1 - share) / (n + z**2))
+
+    assert (board.low["a"], board.high["a"]) == pytest.approx((share - half, share + half), abs=1e-8)
 
 
 def test_leaderboard_clustered_is_cr1() -> None:
@@ -433,12 +464,8 @@ def test_leaderboard_clustered_is_cr1() -> None:
     board = evalica.leaderboard(df)
 
     for model, rows in df.groupby("model"):
-        residuals = rows["score"] - rows["score"].mean()
-        sums = residuals.groupby(rows["cluster"]).sum()
-        clusters, n = len(sums), len(rows)
-        expected = np.sqrt(clusters / (clusters - 1) * (sums**2).sum()) / n
-
-        assert (board.high[model] - board.low[model]) / (2 * _half_width(clusters)) == pytest.approx(expected, rel=1e-7)
+        expected = _agresti_coull(rows["score"], rows["cluster"])
+        assert (board.low[model], board.high[model]) == pytest.approx(expected, rel=1e-7)
 
 
 def test_leaderboard_samples_are_averaged() -> None:
@@ -509,9 +536,7 @@ def test_leaderboard_ragged() -> None:
 
     m0 = ragged.loc[ragged["model"] == "m0", "score"]
     assert board.scores["m0"] == pytest.approx(m0.mean())
-    residuals = m0 - m0.mean()
-    expected = np.sqrt(len(m0) / (len(m0) - 1) * (residuals**2).sum()) / len(m0)
-    assert (board.high["m0"] - board.low["m0"]) / (2 * _half_width(len(m0))) == pytest.approx(expected, rel=1e-7)
+    assert (board.low["m0"], board.high["m0"]) == pytest.approx(_agresti_coull(m0), rel=1e-7)
 
 
 def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
@@ -522,9 +547,9 @@ def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
     with pytest.warns(evalica.SmallSampleWarning, match=r"only 10 clusters for \['b'\]"):
         board = evalica.leaderboard(pd.concat([full, part]))
 
-    sums = (part["score"] - part["score"].mean()).groupby(part["cluster"]).sum()
-    expected = np.sqrt(10 / 9 * (sums**2).sum()) / len(part)
-    assert (board.high["b"] - board.low["b"]) / (2 * _half_width(10)) == pytest.approx(expected, rel=1e-7)
+    both = np.concatenate([full["score"], part["score"]])
+    expected = _agresti_coull(part["score"], part["cluster"], (both.min(), both.max()))
+    assert (board.low["b"], board.high["b"]) == pytest.approx(expected, rel=1e-7)
 
 
 def _own_items(successes: dict[str, tuple[int, int]]) -> pd.DataFrame:
@@ -669,21 +694,35 @@ def test_leaderboard_counts_effective_clusters(shared: float) -> None:
         board = evalica.leaderboard(table)
 
     for model in range(2):
-        sums = np.bincount(cluster, residuals[:, model])
-        stderr = np.sqrt(41 / 40 * (sums**2).sum()) / 240
-        width = (board.high[model] - board.low[model]) / (2 * _half_width(max(2, effective[model])))
-        assert width == pytest.approx(stderr, rel=1e-7)
+        expected = _agresti_coull(
+            values[:, model],
+            cluster,
+            (float(np.min(values)), float(np.max(values))),
+            effective=max(2, effective[model]),
+        )
+        assert (board.low[model], board.high[model]) == pytest.approx(expected, rel=1e-7)
 
 
 @pytest.mark.parametrize("score", [0.0, 0.1, 1.0])
 def test_leaderboard_warns_about_intervals_without_width(score: float) -> None:
-    df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster")
-    df.loc[df["model"] == "m0", "score"] = score
+    df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster").assign(score=score)
 
-    with pytest.warns(evalica.ZeroWidthWarning, match=r"the intervals of \['m0'\] have no width"):
+    with pytest.warns(evalica.ZeroWidthWarning, match=r"the intervals of \['m0', 'm1'.*\] have no width"):
         board = evalica.leaderboard(df)
 
-    np.testing.assert_allclose([board.low["m0"], board.high["m0"]], score, rtol=1e-12)
+    np.testing.assert_allclose([board.low, board.high], score, rtol=1e-12)
+
+
+@pytest.mark.parametrize("score", [0.0, 1.0])
+def test_leaderboard_perfect_scores_have_a_width(score: float) -> None:
+    df = _table(np.random.default_rng(6)).drop(columns="cluster")
+    df.loc[df["model"] == "m0", "score"] = score
+    board = evalica.leaderboard(df)
+
+    assert (board.low["m0"], board.high["m0"]) == pytest.approx(
+        (min(_agresti_coull(np.full(400, score))[0], score), max(_agresti_coull(np.full(400, score))[1], score))
+    )
+    assert board.high["m0"] - board.low["m0"] > 0.01
 
 
 @pytest.mark.filterwarnings("ignore::evalica.AssumptionWarning")
@@ -1017,7 +1056,7 @@ def test_few_draws_warn(level: float, threshold: int) -> None:
         evalica.rank_intervals(scores, draws=draws, confidence_level=level)
 
 
-def test_perfect_judge_matches_judge_alone() -> None:
+def test_perfect_judge_is_close_to_the_judge_alone() -> None:
     judge, _, _, _ = _judged(4)
     human = judge[judge["item"] % 5 == 0]
 
@@ -1025,11 +1064,9 @@ def test_perfect_judge_matches_judge_alone() -> None:
     alone = evalica.leaderboard(judge)
 
     np.testing.assert_allclose(corrected.scores.sort_index(), alone.scores.sort_index(), atol=1e-3)
-    np.testing.assert_allclose(
-        (corrected.high - corrected.low).sort_index(),
-        (alone.high - alone.low).sort_index(),
-        rtol=1e-2,
-    )
+    # That the judge agrees with all of 160 human scores does not prove that it is always right.
+    wider = ((corrected.high - corrected.low) / (alone.high - alone.low)).to_numpy()
+    assert ((wider > 1) & (wider < 1.25)).all()
 
 
 def test_corrected_coverage() -> None:

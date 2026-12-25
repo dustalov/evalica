@@ -4,6 +4,7 @@ use num_traits::Float;
 use crate::alpha::n_disagreeing;
 use crate::counting::one_sided_pairs;
 use crate::error::Error;
+use crate::leaderboard::ROUNDING;
 use crate::method::{Comparisons, TIE_WEIGHT};
 use crate::utils::{Compared, compared};
 use crate::warning::Warning;
@@ -121,12 +122,14 @@ pub fn few_items(
     })
 }
 
-/// Warns when the scores of some models do not vary, so that their intervals have no width; `stderr` is that
-/// of a [`crate::scores::Leaderboard`].
+/// Warns when no score in the data differs from those of a model, so that its interval has no width; `low` and `high`
+/// are those of a [`crate::scores::Leaderboard`].
 #[must_use]
-pub fn constant_scores(stderr: &ArrayView1<f64>) -> Option<Warning> {
-    let elements: Vec<usize> = (0..stderr.len())
-        .filter(|&model| stderr[model] <= 0.0)
+pub fn constant_scores(low: &ArrayView1<f64>, high: &ArrayView1<f64>) -> Option<Warning> {
+    let elements: Vec<usize> = (0..low.len())
+        .filter(|&model| {
+            high[model] - low[model] <= ROUNDING * low[model].abs().max(high[model].abs())
+        })
         .collect();
 
     (!elements.is_empty()).then_some(Warning::ZeroWidth {

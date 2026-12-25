@@ -8,6 +8,7 @@ use crate::checks::check_confidence_level;
 use crate::clusters::{Entry, count_clusters};
 use crate::error::Error;
 use crate::leaderboard::{CovarianceRanks, ROUNDING, Ranks, rank_checked_covariance};
+use crate::utils::ndtri;
 
 /// The scores of models on the items of a benchmark, as `evalica.leaderboard` in Python takes in a table.
 ///
@@ -44,7 +45,7 @@ pub struct Leaderboard {
     pub scores: Array1<f64>,
     /// The standard errors of the scores; 0 when the scores of a model do not vary, which does not mean certainty.
     pub stderr: Array1<f64>,
-    /// The lower bounds of the intervals of the scores, for reading them, not for comparing the models.
+    /// The lower bounds of the pointwise intervals of the scores, for reading them, not for comparing the models.
     pub low: Array1<f64>,
     /// The upper bounds of the intervals of the scores.
     pub high: Array1<f64>,
@@ -484,12 +485,12 @@ impl Checked {
     /// The scores of the models with their clustered covariance.
     ///
     /// With `extra`, every ratio also has that many clusters of copies of its lowest and of its highest item, each
-    /// with as many items as its average cluster. Agresti and Caffo (2000) add one success and one failure to each
-    /// of two proportions; for other scores, this is our extension, which the documentation tests by simulation.
-    pub(crate) fn estimated(&self, extra: usize) -> (Array1<f64>, Array2<f64>) {
+    /// with as many items as its average cluster. Agresti and Coull (1998) add successes and failures to one
+    /// proportion, and Agresti and Caffo (2000) one of each to both of two; for other scores, this is our extension,
+    /// which the documentation tests by simulation.
+    pub(crate) fn estimated(&self, extra: f64) -> (Array1<f64>, Array2<f64>) {
         let n_models = self.n_clusters.len();
         let n_clusters = self.clusters.iter().max().map_or(0, |&code| code + 1);
-        let extra_copies = extra as f64;
         let mut point = Array1::<f64>::zeros(n_models);
         let mut variance = Array1::<f64>::zeros(n_models);
         let mut sums = Array2::<f64>::zeros((n_models, n_clusters));
@@ -507,7 +508,8 @@ impl Checked {
                     continue;
                 }
 
-                let copies = extra_copies * n_items as f64 / own[model].max(1) as f64;
+                let average = n_items as f64 / own[model].max(1) as f64;
+                let copies = extra * average;
                 let (low, low_size) = (ratio.lowest.0[model], ratio.lowest.1[model]);
                 let (high, high_size) = (ratio.highest.0[model], ratio.highest.1[model]);
                 let total = denominators.sum() + copies * (low_size + high_size);
@@ -520,7 +522,8 @@ impl Checked {
                     sums[[model, cluster]] += residual(*amount, part * size) / total;
                 }
 
-                variance[model] += (copies / total).powi(2)
+                variance[model] += extra
+                    * (average / total).powi(2)
                     * (residual(low, part * low_size).powi(2)
                         + residual(high, part * high_size).powi(2));
                 point[model] += part;
@@ -532,7 +535,7 @@ impl Checked {
             .n_clusters
             .iter()
             .map(|&count| {
-                let count = (count + 2 * extra) as f64;
+                let count = count as f64 + 2.0 * extra;
                 (count / (count - 1.0)).sqrt()
             })
             .collect();
@@ -566,16 +569,25 @@ pub(crate) fn stderr_of(scores: &ArrayView1<f64>, covariance: &ArrayView2<f64>) 
 /// word error rate, give the `denominators`: the score is the sum of the numerators over that of the denominators, and
 /// its uncertainty comes from the delta method. The covariance of the scores is clustered (Cameron and Miller, 2015),
 /// and Student's t has one degree of freedom less than the effective number of clusters (Carter et al., 2017).
-/// The tests behind the ranks, but neither the scores nor their intervals, give every model one more item with
-/// the lowest and one with the highest score in the data, or clusters of the average size: Agresti and Caffo (2000)
-/// do this for two proportions, and it allows for a model that solves all of a few items.
+/// The intervals and the tests behind the ranks, but not the scores, count every model with more items that have
+/// the lowest and the highest score in the data, or with clusters of the average size, which allows for a model that
+/// solves all of a few items: half of the squared normal quantile of each for the intervals, or two at 95%, as Agresti
+/// and Coull (1998) do for one proportion, and one of each for the tests, as Agresti and Caffo (2000) do for two.
+/// The intervals are pointwise: they do not allow for the choice of the best of several models, whose score is too high
+/// on average (Andrews et al., 2024).
 ///
 /// The `human` scores correct those of a judge with PPI++ (Angelopoulos et al., 2023). Their items must be a random
 /// sample of all, which no code can check.
 ///
+/// Agresti, A., Coull, B.A.: Approximate Is Better than "Exact" for Interval Estimation of Binomial Proportions.
+/// The American Statistician 52(2), 119--126 (1998). <https://doi.org/10.1080/00031305.1998.10480550>
+///
 /// Agresti, A., Caffo, B.: Simple and Effective Confidence Intervals for Proportions and Differences of Proportions
 /// Result from Adding Two Successes and Two Failures. The American Statistician 54(4), 280--288 (2000).
 /// <https://doi.org/10.1080/00031305.2000.10474560>
+///
+/// Andrews, I., Kitagawa, T., `McCloskey`, A.: Inference on Winners.
+/// The Quarterly Journal of Economics 139(1), 305--358 (2024). <https://doi.org/10.1093/qje/qjad043>
 ///
 /// Angelopoulos, A.N., Duchi, J.C., Zrnic, T.: PPI++: Efficient Prediction-Powered Inference (2023).
 /// <https://arxiv.org/abs/2311.01453>
@@ -599,7 +611,7 @@ pub fn leaderboard(
     check_confidence_level(confidence_level)?;
 
     let checked = Checked::new(scores)?;
-    let ranked = |extra: usize| {
+    let estimated = |extra: f64| {
         let (point, covariance) = checked.estimated(extra);
 
         if !point.iter().all(|score| score.is_finite()) {
@@ -610,20 +622,33 @@ pub fn leaderboard(
             return Err(Error::Value("cov must be finite".to_owned()));
         }
 
-        let board = rank_checked_covariance(
+        Ok((point, covariance))
+    };
+    let ranked = |extra: f64| {
+        let (point, covariance) = estimated(extra)?;
+
+        rank_checked_covariance(
             &point.view(),
             &covariance.view(),
             Some(&checked.effective_clusters),
             confidence_level,
             simultaneous,
-        )?;
-
-        Ok((point, covariance, board))
+        )
     };
 
-    let (scores, covariance, CovarianceRanks { low, high, .. }) = ranked(0)?;
-    let (_, _, CovarianceRanks { ranks, .. }) = ranked(1)?;
+    // Agresti and Coull (1998), doi:10.1080/00031305.1998.10480550: half of the squared quantile, or two at 95%.
+    let extra = ndtri((1.0 - confidence_level) / 2.0).powi(2) / 2.0;
+    let CovarianceRanks { low, high, .. } = ranked(extra)?;
+    let CovarianceRanks { ranks, .. } = ranked(1.0)?;
+    let (scores, covariance) = estimated(0.0)?;
     let stderr = stderr_of(&scores.view(), &covariance.view());
+    // The copies move the centre away from the score; an interval that also contains the score covers no less.
+    let low = Zip::from(&low)
+        .and(&scores)
+        .map_collect(|low, score| low.min(*score));
+    let high = Zip::from(&high)
+        .and(&scores)
+        .map_collect(|high, score| high.max(*score));
 
     Ok(Leaderboard {
         scores,
@@ -674,9 +699,9 @@ mod tests {
                 plain,
                 [0.75, 0.428_571_428_571_428_55, 0.142_857_142_857_142_85],
                 [
-                    0.362_997_513_462_420_15,
-                    -0.065_779_417_974_383_53,
-                    -0.206_701_693_020_711_29,
+                    0.330_927_377_169_787_1,
+                    0.065_548_719_275_720_15,
+                    -0.076_638_509_872_467_29,
                 ],
                 [8, 7, 7],
             ),
@@ -687,9 +712,9 @@ mod tests {
                 },
                 [0.75, 0.428_571_428_571_428_55, 0.142_857_142_857_142_85],
                 [
-                    0.290_653_442_240_730_36,
-                    0.077_334_471_040_860_28,
-                    -0.448_362_754_995_398_2,
+                    0.125_904_938_015_405_6,
+                    -0.135_750_485_640_675_38,
+                    -0.384_180_007_976_625_94,
                 ],
                 [4, 4, 4],
             ),
@@ -700,9 +725,9 @@ mod tests {
                 },
                 [0.25, 0.130_434_782_608_695_65, 0.047_619_047_619_047_616],
                 [
-                    0.044_912_037_788_610_89,
-                    -0.044_663_143_125_271_28,
-                    -0.122_082_210_116_570_58,
+                    0.020_535_525_548_796_535,
+                    -0.030_930_875_537_829_666,
+                    -0.099_669_368_436_742_61,
                 ],
                 [8, 7, 7],
             ),
@@ -713,9 +738,9 @@ mod tests {
                 },
                 [0.5, 0.718_75, 0.25],
                 [
-                    -0.339_957_603_718_151_15,
-                    -0.015_815_619_663_237_745,
-                    -0.545_611_576_320_926_8,
+                    -0.192_578_593_632_067_36,
+                    -0.023_527_393_891_001_003,
+                    -0.215_761_481_708_298_18,
                 ],
                 [4, 4, 4],
             ),
@@ -752,7 +777,7 @@ mod tests {
                 assert!(!result.ranks.better.iter().any(|&better| better));
                 assert_eq!(result.stderr, array![0.0, 0.0, 0.0]);
                 assert_eq!(
-                    constant_scores(&result.stderr.view()),
+                    constant_scores(&result.low.view(), &result.high.view()),
                     Some(Warning::ZeroWidth {
                         reason: "the scores do not vary",
                         elements: vec![0, 1, 2],

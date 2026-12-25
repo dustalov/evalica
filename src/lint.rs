@@ -244,8 +244,8 @@ fn undefined_scores(comparisons: &Comparisons) -> Result<Vec<Finding>, Error> {
 
 /// Finds why scores on the items of a benchmark may not support a leaderboard.
 ///
-/// There can be too few items, or clusters of them, for a model, or its scores do not vary, so that its interval
-/// has no width. No finding does not mean that the data are good: no check can see that the items are related
+/// There can be too few items, or clusters of them, for a model, or all the scores are the same, so that the intervals
+/// have no width. No finding does not mean that the data are good: no check can see that the items are related
 /// when there are no clusters, or that they leaked into the training data.
 ///
 /// # Errors
@@ -257,7 +257,8 @@ pub fn scores(scores: &ItemScores) -> Result<Vec<Finding>, Error> {
         Err(error @ Error::InsufficientData(_)) => return Ok(vec![Finding::new(error, affects)]),
         checked => checked?,
     };
-    let (point, covariance) = checked.estimated(0);
+    let (point, covariance) = checked.estimated(1.0);
+    let stderr = stderr_of(&point.view(), &covariance.view());
 
     Ok([
         few_items(
@@ -266,7 +267,7 @@ pub fn scores(scores: &ItemScores) -> Result<Vec<Finding>, Error> {
             scores.clusters.is_some(),
             scores.human.is_some(),
         ),
-        constant_scores(&stderr_of(&point.view(), &covariance.view()).view()),
+        constant_scores(&(&point - &stderr).view(), &(&point + &stderr).view()),
     ]
     .into_iter()
     .flatten()
@@ -555,11 +556,14 @@ mod tests {
                 .collect()
         };
 
+        let few = "only 40 items for [0, 1]; with fewer than 300, the intervals can be too narrow";
+
+        assert_eq!(findings(&ItemScores::new(&table)), [few]);
         assert_eq!(
-            findings(&ItemScores::new(&table)),
+            findings(&ItemScores::new(&Array2::ones((2, 40)))),
             [
-                "only 40 items for [0, 1]; with fewer than 300, the intervals can be too narrow",
-                "the intervals of [0] have no width, which does not mean that their scores are certain: \
+                few,
+                "the intervals of [0, 1] have no width, which does not mean that their scores are certain: \
                  the scores do not vary",
             ]
         );

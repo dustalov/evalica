@@ -159,8 +159,8 @@ def scores(scores: pd.DataFrame, *, human: pd.DataFrame | None = None) -> tuple[
     """
     Find why a table of scores may not support a leaderboard.
 
-    There can be too few items, or clusters of them, for a model, or its scores do not vary, so that its interval
-    has no width. No finding does not mean that the data are good: no check can see that the items are related
+    There can be too few items, or clusters of them, for a model, or all the scores are the same, so that the intervals
+    have no width. No finding does not mean that the data are good: no check can see that the items are related
     when there is no cluster column, or that they leaked into the training data.
 
     Args:
