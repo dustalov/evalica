@@ -39,8 +39,8 @@ T_distance_contra = TypeVar("T_distance_contra", bound=float, contravariant=True
 """The ratings that a distance function takes."""
 
 FEW_DISAGREEMENTS = 10
-"""Disagreeing units below which the interval of alpha is unreliable; textbooks ask for ten cases before they take
-a proportion as normal (Brown et al., 2001, doi:10.1214/ss/1009213286)."""
+"""Disagreeing units below which the interval of alpha is unreliable; textbooks ask for five or ten cases
+before they take a proportion as normal, which is no guarantee (Brown et al., 2001, doi:10.1214/ss/1009213286)."""
 
 DistanceName = Literal["interval", "nominal", "ordinal", "ratio"]
 """The built-in distances of alpha."""
@@ -321,14 +321,16 @@ def alpha_confidence_interval(
     The standard error is the linearisation of Gwet (2015), Equation (7), for any distance. It differs from his
     in three ways: the observed agreement is Krippendorff's throughout, where he mixes it with a version for
     many units; the ordinal distance adds how every unit moves the ranks; and with clusters, the changes
-    are summed within them. The interval is symmetric for Fisher's z = atanh(alpha) and not for alpha, so it stays
-    between -1 and 1, and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
+    are summed within them. The interval is symmetric on the scale of Hughes (2022),
+    log((1 + (n - 1) alpha) / (1 - alpha)) for n ratings per unit, or their average number when some are missing.
+    So it stays below 1, and it uses Student's t distribution, as he recommends for alpha with few units.
     The units, or the clusters, are taken as independent. Clusters of different sizes count as the smaller number
     of equal ones that are worth as much, as in `covariance`, and fewer than 30 raise a warning, as do
     fewer than 10 where the raters disagree: the disagreement that few of them decide is as uncertain as a proportion
     of few cases, however many units agree.
     When the raters never disagree, or every unit changes alpha equally, the interval has no width, and a warning says
-    that it does not mean certainty. Alpha at -1 or below, possible only with a custom distance, has no interval.
+    that it does not mean certainty. Alpha at -1 / (n - 1) or below, where raters disagree far more than by chance,
+    has no interval.
 
     Quote:
         Gwet, K.L.: On Krippendorff's Alpha Coefficient (2015).

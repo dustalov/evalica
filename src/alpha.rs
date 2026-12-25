@@ -728,9 +728,9 @@ pub fn effective_clusters(
 /// Computes the closed-form confidence interval of Krippendorff's alpha.
 ///
 /// The standard error is the linearisation of Gwet (2015), with Krippendorff's observed agreement throughout,
-/// the movement of the ordinal ranks, and the changes summed within the clusters. The interval is symmetric for
-/// Fisher's z and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units,
-/// for the number of [`effective_clusters`].
+/// the movement of the ordinal ranks, and the changes summed within the clusters. The interval is symmetric on the
+/// scale of Hughes (2022), log((1 + (n - 1) alpha) / (1 - alpha)) for n ratings per unit, and uses Student's t
+/// distribution, as Hughes recommends for alpha with few units, for the number of [`effective_clusters`].
 /// It has no width when the raters never disagree or every unit changes alpha equally; see [`has_no_width`].
 ///
 /// # Arguments
@@ -743,9 +743,9 @@ pub fn effective_clusters(
 ///
 /// # Errors
 ///
-/// Returns an error when alpha is not above -1, the confidence level is outside (0, 1), the clusters do not match
-/// the units, fewer than two units or clusters have two ratings, or the input is invalid as in
-/// [`alpha_from_factorized`].
+/// Returns an error when alpha is not above -1 / (n - 1) for n ratings per unit, the confidence level is outside
+/// (0, 1), the clusters do not match the units, fewer than two units or clusters have two ratings, or the input is
+/// invalid as in [`alpha_from_factorized`].
 pub fn alpha_confidence_interval_from_factorized(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
@@ -779,9 +779,21 @@ pub fn alpha_confidence_interval_from_factorized(
 
     let ratio = observed / expected;
 
-    if ratio.is_nan() || ratio >= 2.0 {
+    // Hughes (2022), Section 5.2: the average number of ratings per unit when some are missing.
+    let sizes: Vec<f64> = units
+        .ratings
+        .iter()
+        .filter(|unit| !unit.coincidences.is_empty())
+        .map(|unit| unit.counts.iter().map(|(_, count)| count).sum())
+        .collect();
+    let n_ratings: f64 = sizes.iter().sum();
+    let raters = (n_ratings - sizes.iter().map(|size| size * size).sum::<f64>() / n_ratings)
+        / (sizes.len() - 1) as f64;
+    let scaled = raters - (raters - 1.0) * ratio;
+
+    if scaled.is_nan() || scaled <= 0.0 {
         return Err(Error::Value(
-            "alpha has no confidence interval: alpha must be above -1".to_owned(),
+            "alpha has no confidence interval: alpha must be above -1 / (n - 1) for n ratings per unit".to_owned(),
         ));
     }
 
@@ -809,20 +821,23 @@ pub fn alpha_confidence_interval_from_factorized(
         return Ok(without_width);
     }
 
-    // Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
-    // Hughes (2022): Student's t with one degree of freedom less than there are units; MacKinnon and Webb (2017),
+    // Hughes (2022), Section 6: the interval of log(theta), where alpha = (theta - 1) / (theta + n - 1), with
+    // Student's t with one degree of freedom less than there are units; MacKinnon and Webb (2017),
     // <https://doi.org/10.1002/jae.2508>, Sections 3 and 4: or than there are effective clusters.
-    let z = 0.5 * ((2.0 - ratio) / ratio).ln();
+    let log_theta = (scaled / ratio).ln();
     let margin =
-        student_quantile(effective_clusters - 1, confidence_level) * spread / (2.0 - ratio);
+        student_quantile(effective_clusters - 1, confidence_level) * spread * raters / scaled;
+    let bound = |log_theta: f64| {
+        1.0 - raters / (raters - 1.0) / (1.0 + (log_theta - (raters - 1.0).ln()).exp())
+    };
 
     Ok(AlphaConfidenceInterval {
         alpha,
         observed,
         expected,
         stderr: ratio * spread,
-        low: (z - margin).tanh(),
-        high: (z + margin).tanh(),
+        low: bound(log_theta - margin),
+        high: bound(log_theta + margin),
         n_clusters,
         effective_clusters,
     })
@@ -1098,7 +1113,7 @@ mod tests {
         assert_eq!(
             run(array![[0, 1], [2, 3]], Distance::CustomMatrix(pairs)),
             Err(Error::Value(
-                "alpha has no confidence interval: alpha must be above -1".to_owned()
+                "alpha has no confidence interval: alpha must be above -1 / (n - 1) for n ratings per unit".to_owned()
             ))
         );
         assert_eq!(

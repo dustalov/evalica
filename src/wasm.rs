@@ -2532,8 +2532,8 @@ mod tests {
         let result = run(NONE);
         assert_abs_diff_eq!(result.alpha, 0.7434211, epsilon = 1e-6);
         assert_abs_diff_eq!(result.stderr, 0.1419369, epsilon = 1e-6);
-        assert_abs_diff_eq!(result.low, 0.2459452, epsilon = 1e-6);
-        assert_abs_diff_eq!(result.high, 0.9308977, epsilon = 1e-6);
+        assert_abs_diff_eq!(result.low, 0.2969889, epsilon = 1e-6);
+        assert_abs_diff_eq!(result.high, 0.9339686, epsilon = 1e-6);
 
         let reversed: Vec<f64> = (0..11).rev().map(f64::from).collect();
         let clustered = run(options! { clusters: reversed });
