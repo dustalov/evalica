@@ -13,7 +13,7 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Krippendorff's alpha, its confidence interval and its bootstrap | ✓ | ✓ | ✓ |
 | Named errors, checked before the computation | ✓ | ✓ | ✓ |
 | [Checks of the data](lint.md) before a method runs | ✓ | ✓³ | ✓³ |
-| Any labels, not only indices | ✓ | | |
+| Any labels as elements | ✓ | `indexing` | `indexing` |
 | Rank intervals from bootstrap draws | ✓ | ✓ | ✓ |
 | Rank intervals from a covariance or standard errors | ✓ | ✓¹ | ✓¹ |
 | Leaderboards of per-item scores | ✓ | | |
@@ -37,23 +37,33 @@ The features only in Python are thin statistical layers over the Rust core, buil
 $ cargo add evalica
 ```
 
-Elements are indices from 0 to `total - 1`. `Method` ranks the comparisons with any method as Python does, dropping the elements that were never compared:
+Elements are indices from 0 to `total - 1`, and `indexing` numbers names. `Method` ranks the comparisons with any method as Python does:
 
 ```rust
-use evalica::{BradleyTerry, Comparisons, Method, Winner};
+use evalica::{BradleyTerry, Comparisons, Method, Winner, utils::indexing};
 
 fn main() -> Result<(), evalica::Error> {
+    let (xs, ys, index) = indexing(
+        &["pizza", "burger", "pizza", "burger"],
+        &["burger", "sushi", "sushi", "pizza"],
+        None,
+    )?;
     let winners = [Winner::X, Winner::Y, Winner::Draw, Winner::X];
-    let comparisons = Comparisons::new(&[0, 1, 0, 1], &[1, 2, 2, 0], &winners, 3);
+    let comparisons = Comparisons::new(&xs, &ys, &winners, index.len());
     let fit = Method::from(BradleyTerry::default()).fit(&comparisons)?;
 
-    println!("{:.3}", fit.scores); // [0.855, 0.558, 2.096]
+    for (name, score) in index.iter().zip(fit.expanded()) {
+        println!("{name} {score:.3}");
+    }
+    // pizza 0.855
+    // burger 0.558
+    // sushi 2.096
 
     Ok(())
 }
 ```
 
-The options have the defaults of Python; set the others by name, as in `BradleyTerry { smoothing: 1.0, ..Default::default() }`. The weights of the comparisons, wins and ties are fields of `Comparisons`.
+`fit.scores` leaves out the elements that were never compared, and `fit.expanded()` gives them NaN. The options have the defaults of Python; set the others by name, as in `BradleyTerry { smoothing: 1.0, ..Default::default() }`. The weights of the comparisons, wins and ties are fields of `Comparisons`.
 
 `method::bootstrap` refits a method on resamples, and `covariance::covariance` gives the scores of any method except Elo with their covariance; for Bradley–Terry and Newman, their logarithms. `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::Error>`. The full API, with more examples, is on [docs.rs](https://docs.rs/evalica).
 
@@ -65,7 +75,7 @@ The options have the defaults of Python; set the others by name, as in `BradleyT
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance`, `nextPairs`, `lint.comparisons` and `lint.ratings`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance`, `nextPairs`, `indexing`, `lint.comparisons` and `lint.ratings`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
 
 ```javascript
 const { Winner, bradleyTerry } = require("evalica");
@@ -90,10 +100,10 @@ await init();
 
 Python gives the same scores for `bradley_terry([0, 1, 0, 1], [1, 2, 2, 0], [Winner.X, Winner.Y, Winner.Draw, Winner.X])`.
 
-When your data has names rather than indices, number the names first:
+When your data has names rather than indices, number them with `indexing`, as in Python:
 
 ```javascript
-const { Winner, elo } = require("evalica");
+const { Winner, elo, indexing } = require("evalica");
 
 const votes = [
     { a: "pizza", b: "burger", winner: "a" },
@@ -102,22 +112,17 @@ const votes = [
 ];
 const outcome = { a: Winner.X, b: Winner.Y, tie: Winner.Draw };
 
-const items = [...new Set(votes.flatMap((vote) => [vote.a, vote.b]))];
-const index = new Map(items.map((item, i) => [item, i]));
+const { xs, ys, index } = indexing(votes.map((vote) => vote.a), votes.map((vote) => vote.b));
+const winners = votes.map((vote) => outcome[vote.winner]);
+const result = elo(xs, ys, winners, index.length, { k: 32 });
 
-const result = elo(
-    votes.map((vote) => index.get(vote.a)),
-    votes.map((vote) => index.get(vote.b)),
-    votes.map((vote) => outcome[vote.winner]),
-    items.length,
-    { k: 32 },
-);
-
-result.elements.forEach((element, i) => console.log(items[element], result.scores[i].toFixed(1)));
+result.elements.forEach((element, i) => console.log(index[element], result.scores[i].toFixed(1)));
 // pizza 1016.0
 // burger 968.7
 // sushi 1015.3
 ```
+
+The scores are in the order of `elements`; Python sorts them from the best. The option `clusters` takes numbers too: `indexing(users, []).xs` numbers the names of the users.
 
 `bootstrap(method, xs, ys, winners, total)` refits a method built by `Method` on resampled comparisons, as `bootstrap` in Python; its options are `weights`, `winWeight`, `tieWeight`, `clusters`, `nResamples`, `confidenceLevel`, `bootstrapMethod` and `randomState`. It returns the full fit with `low`, `high`, `stderr`, `missing` and the `distribution` of the draws, one row of the scored elements per resample. The resamples come from another generator than NumPy's, so the intervals agree with Python's in distribution, not digit for digit.
 

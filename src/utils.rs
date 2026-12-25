@@ -1,6 +1,8 @@
 use std::cmp::Reverse;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::f64::consts::{FRAC_2_PI, FRAC_PI_2};
+use std::fmt::Debug;
 use std::hash::Hash;
 use std::ops::AddAssign;
 
@@ -11,26 +13,67 @@ use crate::Winner;
 use crate::checks::{check_elements, check_lengths, check_non_negative, is_non_negative};
 use crate::error::Error;
 
-/// Creates a mapping from unique items to integer indices.
+/// Numbers the elements from 0, as `evalica.indexing` in Python.
+///
+/// Every function takes the elements as these numbers, and gives them back as positions in the returned index:
+///
+/// ```
+/// use evalica::{BradleyTerry, Comparisons, Method, Winner, utils::indexing};
+///
+/// let (xs, ys, index) = indexing(
+///     &["pizza", "burger", "pizza", "burger"],
+///     &["burger", "sushi", "sushi", "pizza"],
+///     None,
+/// )?;
+/// let winners = [Winner::X, Winner::Y, Winner::Draw, Winner::X];
+/// let comparisons = Comparisons::new(&xs, &ys, &winners, index.len());
+/// let fit = Method::from(BradleyTerry::default()).fit(&comparisons)?;
+///
+/// assert_eq!(index, ["pizza", "burger", "sushi"]);
+/// assert_eq!(format!("{:.3}", fit.expanded()), "[0.855, 0.558, 2.096]"); // in the order of the index
+/// # Ok::<(), evalica::Error>(())
+/// ```
 ///
 /// # Arguments
 ///
-/// * `xs` - A 1D array of the first items in each comparison.
-/// * `ys` - A 1D array of the second items in each comparison.
+/// * `xs` - The first element of each comparison.
+/// * `ys` - The second element of each comparison.
+/// * `index` - All the elements that may be compared; by default, those of `xs` and then `ys` as they appear.
 ///
 /// # Returns
 ///
-/// A `HashMap` where keys are the unique items and values are their assigned indices.
-#[must_use]
-pub fn index<I: Eq + Hash + Clone>(xs: &ArrayView1<I>, ys: &ArrayView1<I>) -> HashMap<I, usize> {
-    let mut index: HashMap<I, usize> = HashMap::new();
+/// The numbers of `xs`, those of `ys`, and the index.
+///
+/// # Errors
+///
+/// Returns an error if the index has an element twice or lacks one of `xs` and `ys`.
+pub fn indexing<I: Clone + Debug + Eq + Hash>(
+    xs: &[I],
+    ys: &[I],
+    index: Option<&[I]>,
+) -> Result<(Vec<usize>, Vec<usize>, Vec<I>), Error> {
+    let mut labels = Vec::new();
+    let mut numbers = HashMap::new();
 
-    for x in xs.iter().chain(ys.iter()) {
-        let len = index.len();
-        index.entry(x.clone()).or_insert(len);
+    for label in index.map_or_else(|| xs.iter().chain(ys), |index| index.iter().chain(&[])) {
+        if let Entry::Vacant(entry) = numbers.entry(label) {
+            entry.insert(labels.len());
+            labels.push(label.clone());
+        } else if index.is_some() {
+            return Err(Error::Value("index must have unique labels".to_owned()));
+        }
     }
 
-    index
+    let number = |label: &I| {
+        numbers
+            .get(label)
+            .copied()
+            .ok_or_else(|| Error::Value(format!("index has no {label:?}")))
+    };
+    let xs = xs.iter().map(number).collect::<Result<_, _>>()?;
+    let ys = ys.iter().map(number).collect::<Result<_, _>>()?;
+
+    Ok((xs, ys, labels))
 }
 
 /// Creates the win and tie matrices from the pairwise comparison data.
@@ -622,8 +665,8 @@ pub mod fixtures {
 #[cfg(test)]
 mod tests {
     use super::{
-        Array2, Error, Winner, compared, fsum, index, matrices, ndtri, pairwise_scores, quantile,
-        separation, student_quantile, tie_parameter_exists, weakly_linked,
+        Array2, Error, Winner, compared, fsum, indexing, matrices, ndtri, pairwise_scores,
+        quantile, separation, student_quantile, tie_parameter_exists, weakly_linked,
     };
 
     #[test]
@@ -686,18 +729,27 @@ mod tests {
     use ndarray::{Array1, ArrayView1, array};
 
     #[test]
-    fn test_index() {
-        let xs = array![0, 1, 2, 3];
-        let ys = array![1, 2, 3, 4];
+    fn test_indexing() {
+        let (xs, ys) = (["b", "a", "b"], ["a", "c", "b"]);
 
-        let expected = [(0, 0), (1, 1), (2, 2), (3, 3), (4, 4)]
-            .iter()
-            .copied()
-            .collect();
+        assert_eq!(
+            indexing(&xs, &ys, None),
+            Ok((vec![0, 1, 0], vec![1, 2, 0], vec!["b", "a", "c"]))
+        );
+        assert_eq!(
+            indexing(&xs, &ys, Some(&["a", "b", "c", "d"])),
+            Ok((vec![1, 0, 1], vec![0, 2, 1], vec!["a", "b", "c", "d"]))
+        );
 
-        let actual = index(&xs.view(), &ys.view());
-
-        assert_eq!(actual, expected);
+        for (index, message) in [
+            (["a", "b", "a"], "index must have unique labels"),
+            (["a", "b", "d"], "index has no \"c\""),
+        ] {
+            assert_eq!(
+                indexing(&xs, &ys, Some(&index)),
+                Err(Error::Value(message.to_owned()))
+            );
+        }
     }
 
     #[test]

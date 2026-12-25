@@ -105,7 +105,7 @@ result.elements.forEach((element, i) => console.log(items[element], result.score
 :::
 ::::
 
-Every language gives the same numbers. Python takes any labels; Rust and JavaScript take indices from 0.
+Every language gives the same numbers. Python takes any labels; Rust and JavaScript take indices from 0, and [`indexing`](languages.md) turns names into them.
 
 ## What Evalica Answers
 
