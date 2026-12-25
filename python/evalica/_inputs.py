@@ -112,7 +112,7 @@ def _wrap_winners(winners: Collection[Winner] | npt.NDArray[Any]) -> npt.NDArray
     if isinstance(winners, (np.ndarray, pd.Series)) and np.asarray(winners).dtype.kind in "iu":
         array = np.asarray(winners)
     else:
-        winners = list(winners)
+        winners = winners if isinstance(winners, list) else list(winners)
 
         if not {bool, np.bool_}.isdisjoint(map(type, winners)):
             raise _unknown_winner(winners)
@@ -126,7 +126,7 @@ def _wrap_winners(winners: Collection[Winner] | npt.NDArray[Any]) -> npt.NDArray
         msg = "winners must be one-dimensional"
         raise UnknownWinnerError(msg)
 
-    if not np.isin(array, WINNERS).all():
+    if not (np.min(array, initial=0) >= min(WINNERS) and np.max(array, initial=0) <= max(WINNERS)):
         raise _unknown_winner(array.tolist())
 
     return array.astype(np.uint8, copy=False)
@@ -192,7 +192,7 @@ _ARRAY_TYPES = (np.ndarray, pd.Series, pd.Index)
 
 def _collected(xs: Collection[T]) -> Collection[T]:
     """Return the elements as an array or a list, as an iterator can be read only once."""
-    return xs if isinstance(xs, _ARRAY_TYPES) else list(xs)
+    return xs if isinstance(xs, (list, *_ARRAY_TYPES)) else list(xs)
 
 
 def _unique(xs: Collection[T]) -> Iterable[T]:

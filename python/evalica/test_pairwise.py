@@ -1183,7 +1183,7 @@ invalid_winner = st.one_of(
     st.text(),
     st.none(),
     st.booleans(),
-    st.booleans().map(np.bool_),
+    arrays(np.bool_, 1).map(lambda array: array[0]),
 )
 
 
