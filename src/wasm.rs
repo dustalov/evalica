@@ -1556,7 +1556,7 @@ pub fn leaderboard_wasm(
             input.clusters.is_some(),
             input.human.is_some(),
         ),
-        constant_scores(&result.stderr.view()),
+        constant_scores(&result.low.view(), &result.high.view()),
     ]);
 
     Ok(RankIntervals::from_ranks(
@@ -3307,7 +3307,7 @@ mod tests {
             Error::InsufficientData("scores need at least two items, or two clusters".into())
         );
 
-        let findings = lint_scores_wasm(&js(&full), 2, 40, &NONE).unwrap();
+        let findings = lint_scores_wasm(&js(&[0.5; 80]), 2, 40, &NONE).unwrap();
         let names: Vec<_> = findings
             .iter()
             .map(|finding| get(&get(&finding, "problem"), "name").as_string().unwrap())

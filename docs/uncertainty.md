@@ -64,15 +64,39 @@ A model that solves all of its 30 items has a standard error of zero, and the t-
 
 ```
 
-The published scores, `low` and `high` stay as they are.
-
-Scores are not always 0 or 1, items come in clusters, and some scores are [ratios](leaderboard.md). There we add an item with the lowest score in the data and one with the highest, or a whole average cluster of each; for a ratio, these are the items in the data that lower and raise it the most. This extension is ours, so we test it. Take ten equal models with 30 items each and ten with 1,000, all on different items, and count how often some model is called clearly better than another:
+The score intervals need the same care. The interval in every textbook, the score plus or minus t standard errors, is too narrow near 0 and 1, and [Brown et al. (2001)](https://doi.org/10.1214/ss/1009213286) recommend not to use it. For one proportion, [Agresti and Coull (1998)](https://doi.org/10.1080/00031305.1998.10480550) add z² / 2 successes and as many failures, where z is the normal quantile: 1.92 of each at 95%, which is about two. `leaderboard` does this for `low` and `high`, so they are not symmetric around the score. The published score does not change. For right or wrong answers, no simulation is needed: the binomial distribution gives the exact probability that a 95% interval contains the true share of correct answers.
 
 ```pycon
 >>> import warnings
 >>> import numpy as np
 >>> import pandas as pd
 >>> from evalica import leaderboard, rank_intervals
+>>> from scipy.stats import binom
+>>> def exact_coverage(accuracy, n):
+...     inside = np.zeros((n + 1, 2))
+...     for right in range(n + 1):
+...         answers = pd.Series(np.arange(n) < right, dtype=float)
+...         plain = rank_intervals(pd.Series({"model": answers.mean()}), cov=[[answers.sem() ** 2]], n_clusters=n)
+...         other = pd.Series(np.arange(n) % 2, dtype=float)  # shows that both 0 and 1 are possible
+...         table = pd.concat({"model": answers, "other": other}, names=["model", "item"]).reset_index(name="score")
+...         for k, board in enumerate([plain, leaderboard(table)]):
+...             inside[right, k] = board.low["model"] <= accuracy <= board.high["model"]
+...     covered = binom.pmf(np.arange(n + 1), n, accuracy) @ inside
+...     return {"plain": round(float(covered[0]), 3), "leaderboard": round(float(covered[1]), 3)}
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore")
+...     for accuracy, n in [(0.7, 100), (0.95, 100), (0.99, 100), (0.99, 300)]:
+...         print(f"right {accuracy:.0%} of the time, {n} items: {exact_coverage(accuracy, n)}")
+right 70% of the time, 100 items: {'plain': 0.95, 'leaderboard': 0.963}
+right 95% of the time, 100 items: {'plain': 0.877, 'leaderboard': 0.966}
+right 99% of the time, 100 items: {'plain': 0.633, 'leaderboard': 0.982}
+right 99% of the time, 300 items: {'plain': 0.799, 'leaderboard': 0.967}
+
+```
+
+Scores are not always 0 or 1, items come in clusters, and some scores are [ratios](leaderboard.md). There we add an item with the lowest score in the data and one with the highest, or a whole average cluster of each; for a ratio, these are the items in the data that lower and raise it the most. This extension is ours, so we test it. Take ten equal models with 30 items each and ten with 1,000, all on different items, and count how often some model is called clearly better than another:
+
+```pycon
 >>> rng = np.random.default_rng(0)
 >>> items = np.repeat([30, 1000], 10)
 >>> table = pd.DataFrame({"model": np.repeat(np.arange(20), items), "item": np.arange(items.sum())})
@@ -95,7 +119,7 @@ Scores are not always 0 or 1, items come in clusters, and some scores are [ratio
 
 ```
 
-The price is small: with ten models and 100 shared items, 13.1 pairs are settled on average instead of 13.5 in our simulation. Scores with long tails pay more: the highest score is then far from the others, and one extreme outlier in the data makes the tests very cautious.
+In clusters, a whole cluster of right answers and one of wrong answers are more extreme than most real clusters, so with few clusters the intervals are wider than they need to be. We prefer this error to the opposite one. Otherwise, the price is small: with ten models and 100 shared items, 13.1 pairs are settled on average instead of 13.5 in our simulation. Scores with long tails pay more: the highest score is then far from the others, and one extreme outlier in the data makes the tests very cautious.
 
 ## All at Once or One at a Time
 
@@ -275,7 +299,7 @@ With clusters, the votes of one cluster count together. Take five models, where 
 
 With few comparisons, the intervals are too wide rather than too narrow. In our simulation of ten equally good models with about 1,000 votes each and a new one with 1 to 1,000 votes, there was a false claim in at most 5% of the leaderboards; without the correction, it was up to 96%. The `bootstrap` has no such correction and warns about such pairs, so prefer `covariance` for this method. The correction does not fix who met whom: a model that met only weak opponents still looks strong.
 
-A score whose interval has no width is not certain either. When a model solves all its items, its score is 1 in every resample, and `leaderboard` warns about it. The rank intervals make no claims from a difference that does not vary.
+A score whose interval has no width is not certain either. When every model solves all its items, no item shows what a mistake looks like, and `leaderboard` warns about it. The rank intervals make no claims from a difference that does not vary.
 
 ## Missing Results
 
@@ -302,7 +326,7 @@ An LLM judge is cheap and biased: it can prefer longer answers or answers from i
 
 ```
 
-With a few human scores a small bias can remain, because the weight of the judge is estimated from the same scores. The subset must be random. Labelling only the hard items breaks the guarantee, and no code can detect that. Intervals measure sampling noise for a given judge, not whether the judge is right: in the [Same Words](case-studies/same-words.ipynb) case study, people prefer the longer answer 61.8% of the time, and the interval of an AI rater alone, from 37.2% to 53.7%, excludes them.
+With a few human scores a small bias can remain, because the weight of the judge is estimated from the same scores. The subset must be random. Labelling only the hard items breaks the guarantee, and no code can detect that. Intervals measure sampling noise for a given judge, not whether the judge is right: in the [Same Words](case-studies/same-words.ipynb) case study, people prefer the longer answer 61.8% of the time, and the interval of an AI rater alone, from 37.5% to 53.8%, excludes them.
 
 The human scores, not the judge's, decide how far to trust these intervals: 1,000 judged items do not help if only ten have a human score. So `leaderboard` counts the items, or the clusters, with human scores, both for its warning and for the correction C / (C − 1) of the variance. This correction is ours; the paper has none, as it makes no difference for large samples. We count the human scores because PPI++ with a useless judge is the classical estimate from the human scores alone (Angelopoulos et al., 2023, Section 2.2), and the intervals must then be the same as those of `leaderboard(human_scores)`.
 

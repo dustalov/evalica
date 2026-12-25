@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from scipy.special import stdtrit
+from scipy.special import ndtri, stdtrit
 
 from ._clusters import ROUNDING, count_clusters
 from ._errors import FewDrawsWarning, InsufficientDataError, SmallSampleWarning, ZeroWidthWarning
@@ -520,10 +520,13 @@ def leaderboard(
     as items.
 
     A model that solves all of a few items seems to have no variance, and nearly perfect scores come with
-    a standard error that is too small. So the t-tests, but neither the scores nor low and high, give every model
-    one more item with the lowest and one with the highest score in the data, or clusters of the average size.
-    Agresti and Caffo (2000) add one success and one failure to each of two proportions; we extend this to other
+    a standard error that is too small. So the intervals and the t-tests, but not the scores, count every model
+    with more items that have the lowest and the highest score in the data, or with clusters of the average size:
+    half of the squared normal quantile of each for low and high, or two at 95%, as Agresti and Coull (1998) do for
+    one proportion, and one of each for the t-tests, as Agresti and Caffo (2000) do for two. We extend this to other
     scores and to clusters. For a ratio, the two items are those in the data that lower and raise it the most.
+    So low and high are not symmetric around the score, and they are pointwise: they do not allow for the choice of
+    the best of several models, whose score is too high on average (Andrews et al., 2024).
 
     When the scores come from a judge, such as an LLM, pass the human scores of a subset of the
     items as `human` to correct the judge with PPI++ (Angelopoulos et al., 2023): the bias of any
@@ -533,10 +536,13 @@ def leaderboard(
     subset must be a random sample of the items: labelling only the hard or disputed items breaks
     the guarantee, and no code can check this.
 
-    The score interval of a model whose scores do not vary, such as when it solves every item, has no width,
-    and a warning says that it does not mean certainty; the rank intervals allow for it.
+    When all the scores in the data are the same, the intervals have no width, and a warning says that it does not
+    mean certainty.
 
     Quote:
+        Agresti, A., Coull, B.A.: Approximate Is Better than "Exact" for Interval Estimation of Binomial Proportions.
+        The American Statistician 52(2), 119--126 (1998). https://doi.org/10.1080/00031305.1998.10480550
+
         Agresti, A., Caffo, B.: Simple and Effective Confidence Intervals for Proportions and Differences
         of Proportions Result from Adding Two Successes and Two Failures.
         The American Statistician 54(4), 280--288 (2000). https://doi.org/10.1080/00031305.2000.10474560
@@ -548,6 +554,9 @@ def leaderboard(
         Imbens, G.W., Kolesár, M.: Robust Standard Errors in Small Samples: Some Practical Advice.
         The Review of Economics and Statistics 98(4), 701--712 (2016).
         https://doi.org/10.1162/REST_a_00552
+
+        Andrews, I., Kitagawa, T., McCloskey, A.: Inference on Winners.
+        The Quarterly Journal of Economics 139(1), 305--358 (2024). https://doi.org/10.1093/qje/qjad043
 
     Args:
         scores: The long table of scores.
@@ -599,11 +608,16 @@ def leaderboard(
             solver=solver,
         )
 
+    # Agresti and Coull (1998), doi:10.1080/00031305.1998.10480550: half of the squared normal quantile, or two at 95%.
+    interval = board_of(*_estimated(checked, extra=float(ndtri((1 - confidence_level) / 2) ** 2 / 2)))
     board, tested = board_of(*_estimated(checked, extra=0)), board_of(*_estimated(checked, extra=1))
     order = board.scores.index
 
+    # The copies move the centre away from the score; an interval that also contains the score covers no less.
     return dataclasses.replace(
         board,
+        low=interval.low[order].clip(upper=board.scores),
+        high=interval.high[order].clip(lower=board.scores),
         rank_low=tested.rank_low[order],
         rank_high=tested.rank_high[order],
         tied_with_leader=tested.tied_with_leader[order],
@@ -693,8 +707,8 @@ def checked_scores(scores: pd.DataFrame, human: pd.DataFrame | None) -> CheckedS
 
 
 def constant_scores(checked: CheckedScores) -> ZeroWidthWarning | None:
-    """Return a warning when the scores of some models do not vary, so that their intervals have no width."""
-    point, covariance = _estimated(checked, extra=0)
+    """Return a warning when no score in the data differs from those of a model, so that its interval has no width."""
+    point, covariance = _estimated(checked, extra=1)
     constant = checked.missing.index[np.sqrt(np.diag(covariance)) <= ROUNDING * np.abs(point)]
     return ZeroWidthWarning("the scores do not vary", constant.tolist()) if len(constant) > 0 else None
 
@@ -782,13 +796,14 @@ def _residuals(values: npt.NDArray[np.float64], fitted: npt.NDArray[np.float64])
     return np.where(rounding, 0.0, residuals)
 
 
-def _estimated(checked: CheckedScores, *, extra: int) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+def _estimated(checked: CheckedScores, *, extra: float) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """
     Return the sums of the ratios of every model with their clustered covariance.
 
     With `extra`, every ratio also has that many clusters of copies of its lowest and of its highest item, each
-    with as many items as its average cluster. Agresti and Caffo (2000) add one success and one failure to each
-    of two proportions; for other scores, this is our extension, which the documentation tests by simulation.
+    with as many items as its average cluster. Agresti and Coull (1998) add successes and failures to one proportion,
+    and Agresti and Caffo (2000) one of each to both of two; for other scores, this is our extension, which
+    the documentation tests by simulation.
     """
     n_models, clusters = len(checked.per_model), checked.clusters
     point, variance = np.zeros(n_models), np.zeros(n_models)
@@ -796,7 +811,8 @@ def _estimated(checked: CheckedScores, *, extra: int) -> tuple[npt.NDArray[np.fl
 
     for ratio in checked.ratios:
         n_items = np.count_nonzero(ratio.denominator, axis=1)
-        copies = extra * n_items / np.maximum(ratio.count_clusters(clusters)[0], 1)
+        size = n_items / np.maximum(ratio.count_clusters(clusters)[0], 1)
+        copies = extra * size
         (low, low_size), (high, high_size) = ratio.lowest, ratio.highest
         # A ratio without items, such as the judge scores when humans scored every item, adds nothing.
         totals = np.where(n_items > 0, ratio.denominator.sum(axis=1) + copies * (low_size + high_size), 1.0)
@@ -805,7 +821,7 @@ def _estimated(checked: CheckedScores, *, extra: int) -> tuple[npt.NDArray[np.fl
         influence = _residuals(ratio.numerator, part[:, np.newaxis] * ratio.denominator) / totals[:, np.newaxis]
         np.add.at(sums.T, clusters, influence.T)
         added = _residuals(low, part * low_size) ** 2 + _residuals(high, part * high_size) ** 2
-        variance += (copies / totals) ** 2 * added
+        variance += extra * (size / totals) ** 2 * added
         point += part
 
     # Cameron and Miller (2015), Section II: the influences are summed within clusters, corrected by C / (C - 1).
