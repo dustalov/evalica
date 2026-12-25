@@ -18,7 +18,7 @@ use crate::covariance::covariance;
 use crate::elo::elo;
 use crate::error::Error;
 use crate::judge::{AnnotatorTest, JudgeOptions, judge_check};
-use crate::leaderboard::{Ranks, next_pairs, rank_checked_covariance, rank_draws};
+use crate::leaderboard::{Ranks, rank_checked_covariance, rank_draws};
 use crate::linalg::{eigen, pagerank};
 use crate::method::{
     BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, INITIAL, K, LIMIT, Method, Newman,
@@ -552,29 +552,6 @@ fn rank_draws_pyo3<'py>(
     ))
 }
 
-/// Returns the pairs of elements to compare next.
-#[pyfunction(name = "next_pairs")]
-fn next_pairs_pyo3<'py>(
-    py: Python<'py>,
-    total: usize,
-    present: PyArrayLike1<'py, usize>,
-    rank_low: PyArrayLike1<'py, usize>,
-    rank_high: PyArrayLike1<'py, usize>,
-    top: usize,
-    uniforms: PyArrayLike2<'py, f64>,
-) -> PyResult<(Bound<'py, PyArray1<usize>>, Bound<'py, PyArray1<usize>>)> {
-    let (xs, ys) = next_pairs(
-        total,
-        &present.as_array(),
-        &rank_low.as_array(),
-        &rank_high.as_array(),
-        top,
-        &uniforms.as_array(),
-    )?;
-
-    Ok((xs.into_pyarray(py), ys.into_pyarray(py)))
-}
-
 /// Builds a method from its Python name; the options of other methods are ignored.
 fn method_from(
     name: &str,
@@ -726,9 +703,9 @@ mod brzo {
         alpha_bootstrap_pyo3, alpha_confidence_interval_pyo3, alpha_effective_clusters_pyo3,
         alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3, bradley_terry_pyo3, compared_pyo3,
         counting_pyo3, covariance_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, judge_check_pyo3,
-        leaderboard_pyo3, matrices_pyo3, newman_pyo3, next_pairs_pyo3, pagerank_pyo3,
-        pairwise_scores_pyo3, rank_covariance_pyo3, rank_draws_pyo3, separation_pyo3,
-        tie_parameter_exists_pyo3, weakly_linked_pyo3,
+        leaderboard_pyo3, matrices_pyo3, newman_pyo3, pagerank_pyo3, pairwise_scores_pyo3,
+        rank_covariance_pyo3, rank_draws_pyo3, separation_pyo3, tie_parameter_exists_pyo3,
+        weakly_linked_pyo3,
     };
 
     /// The version of the Rust core.

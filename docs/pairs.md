@@ -1,11 +1,9 @@
-# Table Pairs and Next Pairs
+# Table Pairs
 
-The examples are in [Several Benchmarks](build-leaderboard.md#several-benchmarks) and [Next Pairs](case-studies/next-pairs.ipynb).
+The examples are in [Several Benchmarks](build-leaderboard.md#several-benchmarks).
 
 ```{eval-rst}
 .. autofunction:: evalica.table_pairs
 
 .. autoclass:: evalica.TablePairs
-
-.. autofunction:: evalica.next_pairs
 ```

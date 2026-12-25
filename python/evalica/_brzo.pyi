@@ -25,7 +25,6 @@ __all__ = [
     "leaderboard",
     "matrices",
     "newman",
-    "next_pairs",
     "pagerank",
     "pairwise_scores",
     "rank_covariance",
@@ -234,18 +233,6 @@ def newman(
 ) -> tuple[Incomplete, float, int, bool]:
     """
     Returns Newman's scores, the tie parameter, the number of iterations, and whether they converged.
-    """
-
-def next_pairs(
-    total: SupportsIndex,
-    present: Incomplete,
-    rank_low: Incomplete,
-    rank_high: Incomplete,
-    top: SupportsIndex,
-    uniforms: Incomplete,
-) -> tuple[Incomplete, Incomplete]:
-    """
-    Returns the pairs of elements to compare next.
     """
 
 def pagerank(

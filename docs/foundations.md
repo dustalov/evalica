@@ -178,42 +178,11 @@ The interval is for *these* raters on other units, not for other raters. It is c
 
 ### Collecting until It Is Clear
 
-`next_pairs` proposes the pairs whose order is still open, and this changes the statistics twice. First, every round is another look at the data. Second, the votes are no longer independent of the past, as what was collected depends on who was ahead. Averages of such data can be biased ([Nie et al., 2018](https://arxiv.org/abs/1708.01977)), and the usual intervals may not hold even for large samples ([Zhang et al., 2020](https://arxiv.org/abs/2002.03217); [Hadad et al., 2021](https://doi.org/10.1073/pnas.2014602118)).
+The intervals are for votes collected by a plan that does not depend on their results. Two habits break this.
 
-Fix the largest number of rounds K in advance and pass `confidence_level=1 - 0.05 / K`. This [allows for the looks](uncertainty.md#looking-more-than-once). For the dependence on the past, it is a rule of thumb without a proof, so we try it. Four models are equally good, and one is worse. There are 200 votes to start and ten looks, with 100 votes on the proposed pairs after each, and the worse model soon drops out of them. How often does some look call a model clearly better than one of the best?
+The first is to look again and again and stop once some model is clearly better. Every look is another chance of a false claim. Fix the number of looks in advance and [divide the error between them](uncertainty.md#looking-more-than-once).
 
-```pycon
->>> import warnings
->>> import numpy as np
->>> from scipy.special import expit
->>> from evalica import next_pairs
->>> rng = np.random.default_rng(0)
->>> strengths = np.array([0, 0, 0, 0, -1])
->>> def vote(xs, ys):
-...     return np.where(rng.random(len(xs)) < expit(strengths[xs] - strengths[ys]), Winner.X, Winner.Y)
->>> def false_claims(confidence_level):
-...     claims = 0
-...     for _ in range(200):
-...         xs = rng.integers(0, 5, 200)
-...         ys = (xs + rng.integers(1, 5, 200)) % 5
-...         winners = vote(xs, ys)
-...         for _ in range(10):
-...             board = rank_intervals(covariance(bradley_terry, xs, ys, winners), confidence_level=confidence_level)
-...             if board.better[[0, 1, 2, 3]].any(axis=None):
-...                 claims += 1
-...                 break
-...             pairs = next_pairs(board, top=1, size=100, random_state=rng)
-...             xs, ys = np.append(xs, pairs.x), np.append(ys, pairs.y)
-...             winners = np.append(winners, vote(pairs.x, pairs.y))
-...     return claims / 200
->>> with warnings.catch_warnings():
-...     warnings.simplefilter("ignore")
-...     {"95%": false_claims(0.95), "95%, divided by ten looks": false_claims(1 - 0.05 / 10)}
-{'95%': 0.095, '95%, divided by ten looks': 0.01}
-
-```
-
-The rule works here, and in six more simulations with 5 or 10 models and 1,000 rounds each, where the share was below 1%. In all of them, the model of Bradley–Terry holds. That is evidence, not a proof. Sequential methods with a proof exist ([Howard et al., 2021](https://doi.org/10.1214/20-AOS1991)); Evalica does not have them. For a decision that matters, collect with `next_pairs`, then confirm the winner on new votes, collected without looking.
+The second is to let the results so far decide which models meet next, as a bandit or a match-making system does. What was collected then depends on who was ahead. Averages of such data can be biased ([Nie et al., 2018](https://arxiv.org/abs/1708.01977)), and the usual intervals may not hold even for large samples ([Zhang et al., 2020](https://arxiv.org/abs/2002.03217); [Hadad et al., 2021](https://doi.org/10.1073/pnas.2014602118)). Dividing the error does not correct this, and no bootstrap does. Methods for such data exist ([Howard et al., 2021](https://doi.org/10.1214/20-AOS1991)); Evalica does not have them. Use such votes to find the candidates, then compare these on new votes, for a number of votes fixed in advance.
 
 ## What We Add
 

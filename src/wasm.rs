@@ -10,7 +10,7 @@ use crate::checks::{
 use crate::covariance::{covariance, effective_clusters, few_clusters};
 use crate::error::Error;
 use crate::judge::{JudgeOptions, judge_check};
-use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
+use crate::leaderboard::{Ranks, rank_covariance, rank_draws};
 use crate::lint;
 use crate::method::{
     BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, Fit, INITIAL, K, LIMIT, Method, Newman,
@@ -21,8 +21,6 @@ use crate::scores::{ItemScores, leaderboard};
 use crate::warning::Warning;
 use js_sys::{Array, BigInt, Float64Array, Map, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
-use rand::rngs::StdRng;
-use rand::{RngExt, SeedableRng};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
 
@@ -218,14 +216,6 @@ export interface RankIntervalsOptions extends ResultRankIntervalsOptions {
      * and the t-tests become normal.
      */
     nClusters?: number | ArrayLike<number>;
-}
-
-/** The options of `nextPairs`. */
-export interface NextPairsOptions {
-    /** The number of pairs; 1 by default. */
-    size?: number;
-    /** The seed, which makes the result reproducible. */
-    randomState?: number | bigint;
 }
 
 /** The options of `alpha`. */
@@ -1645,58 +1635,6 @@ pub fn judge_check_wasm(
     })
 }
 
-/// The pairs to compare next, as element indices.
-#[wasm_bindgen(getter_with_clone)]
-#[derive(Debug, PartialEq, Eq)]
-pub struct Pairs {
-    /// The first element of each pair.
-    pub xs: Vec<usize>,
-    /// The second element of each pair.
-    pub ys: Vec<usize>,
-}
-
-/// Chooses the pairs to compare next, as `evalica.next_pairs` in Python, which draws from another generator.
-///
-/// The `elements` are the indices of the ranked elements out of `total`, such as `bradleyTerry(...).elements`,
-/// and the ranks are theirs, such as `rankIntervals(...).rankLow` and `.rankHigh`. No pairs mean the top is found.
-///
-/// # Errors
-///
-/// Throws a `ValueError` when there are fewer than two elements, `top` or `size` is zero, an element repeats,
-/// or the ranks do not satisfy `1 <= rankLow <= rankHigh <= elements.length`; a `LengthMismatchError` when
-/// `elements` and the ranks differ in length, and an `IndexError` when an element is outside `total`.
-#[wasm_bindgen(js_name = "nextPairs")]
-pub fn next_pairs_wasm(
-    elements: &Numbers,
-    #[wasm_bindgen(js_name = "rankLow")] rank_low: &Numbers,
-    #[wasm_bindgen(js_name = "rankHigh")] rank_high: &Numbers,
-    total: usize,
-    top: usize,
-    #[wasm_bindgen(unchecked_optional_param_type = "NextPairsOptions")] options: &JsValue,
-) -> Result<Pairs, Error> {
-    let mut options = Options::new(options)?;
-    let size = options.count("size")?.unwrap_or(1);
-    let random_state = options.seed()?;
-    options.finish()?;
-
-    if size == 0 {
-        return Err(Error::Value("size must be a positive integer".to_owned()));
-    }
-
-    let mut rng: StdRng = random_state.map_or_else(rand::make_rng, StdRng::seed_from_u64);
-    let uniforms = Array2::from_shape_simple_fn((size, 2), || rng.random::<f64>());
-    let (xs, ys) = next_pairs(
-        total,
-        &ArrayView1::from(&indices("elements", &elements.read("elements")?)?),
-        &ArrayView1::from(&indices("rankLow", &rank_low.read("rankLow")?)?),
-        &ArrayView1::from(&indices("rankHigh", &rank_high.read("rankHigh")?)?),
-        top,
-        &uniforms.view(),
-    )?;
-
-    Ok(Pairs { xs, ys })
-}
-
 fn warn_if_no_width(alpha: f64, stderr: f64) {
     if alpha::has_no_width(alpha, stderr) {
         warn(&Warning::ZeroWidth {
@@ -2167,13 +2105,13 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn test_random_state() {
-        let run = |options| next_pairs_wasm(&js(&[]), &js(&[]), &js(&[]), 9, 1, &options);
-        let seeded = run(options! { size: 20, randomState: 42 }).unwrap();
-        let big = options! { size: 20, randomState: 42_u64 };
+        let run = |options| alpha_bootstrap_wasm(&js(&CODES), &js(&VALUES), 11, 4, &options);
+        let seeded = run(options! { nResamples: 20, randomState: 42 }).unwrap();
+        let big = options! { nResamples: 20, randomState: 42_u64 };
         assert_eq!(seeded, run(big).unwrap());
         assert_ne!(
             seeded,
-            run(options! { size: 20, randomState: u64::MAX }).unwrap()
+            run(options! { nResamples: 20, randomState: u64::MAX }).unwrap()
         );
 
         for seed in [
@@ -3050,82 +2988,6 @@ mod tests {
         assert_eq!(
             confidence.unwrap_err(),
             value("confidence_level must be between 0 and 1")
-        );
-    }
-
-    #[wasm_bindgen_test]
-    fn test_next_pairs() {
-        let run = |elements: &[f64], low: &[f64], high: &[f64], total, top, size| {
-            let options = options! { size: size, randomState: 0 };
-            next_pairs_wasm(&js(elements), &js(low), &js(high), total, top, &options)
-        };
-
-        let cold = run(&[], &[], &[], 3, 1, 20).unwrap();
-        assert_eq!(cold.xs.len(), 20);
-        assert!(
-            cold.xs
-                .iter()
-                .zip(&cold.ys)
-                .all(|(x, y)| x != y && *x < 3 && *y < 3)
-        );
-        assert_eq!(cold, run(&[], &[], &[], 3, 1, 20).unwrap());
-
-        let elements = [0.0, 1.0, 2.0, 3.0];
-        let (low, high) = ([1.0, 1.0, 3.0, 3.0], [2.0, 2.0, 4.0, 4.0]);
-        let border = run(&elements, &low, &high, 4, 1, 20).unwrap();
-        assert!(
-            border
-                .xs
-                .iter()
-                .chain(&border.ys)
-                .all(|&element| element < 2)
-        );
-
-        let lone = run(&XS, &[1.0, 1.0, 3.0], &[1.0, 2.0, 3.0], 3, 1, 20).unwrap();
-        assert!(
-            lone.xs
-                .iter()
-                .zip(&lone.ys)
-                .all(|(&x, &y)| x.min(y) == 1 || x.max(y) == 1)
-        );
-
-        let found = run(&elements, &low, &high, 4, 2, 5).unwrap();
-        assert_eq!(
-            found,
-            Pairs {
-                xs: vec![],
-                ys: vec![]
-            }
-        );
-
-        let (both, low, high) = ([0.0, 1.0], [1.0, 1.0], [2.0, 2.0]);
-        assert_eq!(
-            run(&both, &low, &high, 2, 1, 0).unwrap_err(),
-            value("size must be a positive integer")
-        );
-        assert_eq!(
-            run(&both, &low, &high, 2, 0, 1).unwrap_err(),
-            value("top must be a positive integer")
-        );
-        assert_eq!(
-            run(&[0.0], &[1.0], &[1.0], 1, 1, 1).unwrap_err(),
-            value("index must have at least two elements")
-        );
-        assert_eq!(
-            run(&[0.0, 0.0], &low, &high, 2, 1, 1).unwrap_err(),
-            value("index must have unique labels")
-        );
-        assert_eq!(
-            run(&[0.0, 2.0], &low, &high, 2, 1, 1).unwrap_err(),
-            Error::IndexOutOfRange
-        );
-        assert_eq!(
-            run(&[0.0], &low, &high, 2, 1, 1).unwrap_err(),
-            Error::LengthMismatch
-        );
-        assert_eq!(
-            run(&both, &[2.0, 1.0], &[1.0, 2.0], 2, 1, 1).unwrap_err(),
-            value("rank_low and rank_high must satisfy 1 <= rank_low <= rank_high <= 2")
         );
     }
 
