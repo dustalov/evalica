@@ -16,7 +16,7 @@ Evalica does a few things: it ranks from pairwise comparisons and from scores, s
 - **One implementation for several languages.** A Python notebook, a Rust service and a web page give the same scores and the same errors. See [Rust and JavaScript](languages.md).
 - **Rank intervals for any method.** `rank_intervals` takes a covariance or bootstrap draws from any pairwise method, or per-item scores through `leaderboard`, and says which ranks hold for all models at once ([Mogstad et al., 2024](https://doi.org/10.1093/restud/rdad006); [Bazylik et al., 2024](https://arxiv.org/abs/2402.00192)).
 - **Judges with humans.** `judge_check` tests whether an LLM judge can replace the annotators, and `leaderboard(..., human=...)` corrects a judge with a few human labels. See [Reading a Leaderboard](uncertainty.md).
-- **Checks before computing.** Invalid input fails at once with a named error; a method never returns NaN scores. See [Errors](errors.md).
+- **Checks before computing.** Invalid input fails at once with a named error; a method never returns NaN scores. See [Errors](handling-errors.md).
 
 ## What Evalica Does Not Do
 

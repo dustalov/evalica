@@ -1,6 +1,6 @@
 # Choosing a Pairwise Method
 
-All the pairwise methods take the same input: who was compared with whom, and who won. They differ in what they assume and in what they can tell you about uncertainty.
+All the pairwise methods take the same input: who was compared with whom, and who won. They differ in what they assume and in what they can tell you about uncertainty. The reference lists every option of [`bradley_terry` and `newman`](bradley-terry.md), [`elo`](elo.md), [`counting` and `average_win_rate`](counting.md), [`eigen` and `pagerank`](linalg.md), and [`covariance` and `bootstrap`](covariance.md).
 
 | Method | What it assumes | Order of votes matters | Intervals | Use it for |
 |---|---|:---:|---|---|

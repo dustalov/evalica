@@ -17,7 +17,7 @@ No interval is right for every kind of data. These are the assumptions, when the
 | You look once | the leaderboard is computed when the data are complete | divide the error [between the looks](#looking-more-than-once) | cannot see it |
 | The human scores of a judged benchmark are right, and for a random subset of the items | the items were drawn before anyone saw them | label a new random subset; nothing fixes a wrong choice afterwards | warns when [they are few](#judges), cannot see how they were chosen |
 
-[Annotators and Judges](judges.md#what-it-assumes) and [Alpha](alpha.md#confidence-interval) list what their methods assume on top. The tests of Evalica simulate related items, missing results and the choice of the human subset both ways: with the assumption, the 95% intervals contain the truth in 95% of the studies or more, up to the noise of the simulation; without it, they do not.
+[Annotators and Judges](judges.md#what-it-assumes) and [Measuring Agreement](agreement.md#confidence-interval) list what their methods assume on top. The tests of Evalica simulate related items, missing results and the choice of the human subset both ways: with the assumption, the 95% intervals contain the truth in 95% of the studies or more, up to the noise of the simulation; without it, they do not.
 
 ## Score Intervals and Rank Intervals
 
@@ -196,7 +196,7 @@ only 3 effective clusters for ['a', 'b']; with fewer than 30, the intervals can 
 
 The warning counts the clusters from the shares of the votes that each model won, before any fit, so it is the same for every method; the tests count the clusters behind every difference themselves. In our simulation of 250 leaderboards, the two agreed on whether a model has fewer than 30 clusters in 99% of the cases, and in 91% for `counting`, whose scores are sums. Without clusters, every vote is its own cluster, so `covariance` and `bootstrap` also warn about a model with fewer than 30 votes, and `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, and treating them as independent understates the uncertainty, so the case study shows both intervals and says so.
 
-The units of [Krippendorff's alpha](alpha.md#related-units) can be related too, such as answers to the same question. `alpha_confidence_interval` and `alpha_bootstrap` take `clusters=`, and warn below 30 units or [effective clusters](alpha.md#uneven-clusters).
+The units of [Krippendorff's alpha](agreement.md#related-units) can be related too, such as answers to the same question. `alpha_confidence_interval` and `alpha_bootstrap` take `clusters=`, and warn below 30 units or [effective clusters](agreement.md#uneven-clusters).
 
 ## Few Draws
 
@@ -306,7 +306,7 @@ With a few human scores a small bias can remain, because the weight of the judge
 
 The human scores, not the judge's, decide how far to trust these intervals: 1,000 judged items do not help if only ten have a human score. So `leaderboard` counts the items, or the clusters, with human scores, both for its warning and for the correction C / (C − 1) of the variance. This correction is ours; the paper has none, as it makes no difference for large samples. We count the human scores because PPI++ with a useless judge is the classical estimate from the human scores alone (Angelopoulos et al., 2023, Section 2.2), and the intervals must then be the same as those of `leaderboard(human_scores)`.
 
-Before trusting a judge at all, check that the humans agree with each other (`alpha`, with `alpha_confidence_interval` for [its interval](alpha.md#confidence-interval)) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [Same Words](case-studies/same-words.ipynb) case study does both.
+Before trusting a judge at all, check that the humans agree with each other (`alpha`, with `alpha_confidence_interval` for [its interval](agreement.md#confidence-interval)) and that the judge can replace them (`judge_check`, after [Calderon et al., 2025](https://aclanthology.org/2025.acl-long.782/)). The [Same Words](case-studies/same-words.ipynb) case study does both.
 
 ## What to Report
 

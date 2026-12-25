@@ -13,11 +13,11 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Krippendorff's alpha, its confidence interval and its bootstrap | ✓ | ✓ | ✓ |
 | Alpha with a distance function of your own | ✓ | ✓ | |
 | Named errors, checked before the computation | ✓ | ✓ | ✓ |
-| [Checks of the data](lint.md) before a method runs | ✓ | ✓ | ✓ |
+| [Checks of the data](check-data.md) before a method runs | ✓ | ✓ | ✓ |
 | Any labels as elements | ✓ | `indexing` | `indexing` |
 | Rank intervals from bootstrap draws | ✓ | ✓ | ✓ |
 | Rank intervals from a covariance or standard errors | ✓ | ✓¹ | ✓¹ |
-| [Leaderboards of per-item scores](leaderboard.md#scores-per-item), also corrected by human scores | ✓ | ✓ | ✓ |
+| [Leaderboards of per-item scores](build-leaderboard.md#scores-per-item), also corrected by human scores | ✓ | ✓ | ✓ |
 | Covariance of any method except Elo | ✓ | ✓ | ✓ |
 | Bootstrap of pairwise rankings | ✓ | ✓ | ✓² |
 | [Judge check](judges.md) | ✓ | ✓ | ✓ |
@@ -66,7 +66,7 @@ fn main() -> Result<(), evalica::Error> {
 
 `method::bootstrap` refits a method on resamples, and `covariance::covariance` gives the scores of any method except Elo with their covariance; for Bradley–Terry and Newman, their logarithms. `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::Error>`. The full API, with more examples, is on [docs.rs](https://docs.rs/evalica).
 
-`scores::leaderboard` ranks models by their [scores on every item](leaderboard.md#scores-per-item), and `alpha::alpha_confidence_interval_from_factorized` gives [Krippendorff's alpha with its interval](alpha.md#confidence-interval). `judge::judge_check` tests whether an LLM judge can [replace the annotators](judges.md#testing-a-judge).
+`scores::leaderboard` ranks models by their [scores on every item](build-leaderboard.md#scores-per-item), and `alpha::alpha_confidence_interval_from_factorized` gives [Krippendorff's alpha with its interval](agreement.md#confidence-interval). `judge::judge_check` tests whether an LLM judge can [replace the annotators](judges.md#testing-a-judge).
 
 ## JavaScript
 
@@ -180,7 +180,7 @@ Eight votes are too few to separate three items, so every rank spans 1 to 3, as 
 
 ### Leaderboards
 
-`leaderboard(scores, models, items)` ranks models by their [scores on every item](leaderboard.md#scores-per-item), as `leaderboard` in Python. It takes the scores model by model, with `null` or `NaN` for a missing one; its options are `denominators`, `human`, `clusters`, `confidenceLevel` and `simultaneous`. It returns what `rankIntervals` does.
+`leaderboard(scores, models, items)` ranks models by their [scores on every item](build-leaderboard.md#scores-per-item), as `leaderboard` in Python. It takes the scores model by model, with `null` or `NaN` for a missing one; its options are `denominators`, `human`, `clusters`, `confidenceLevel` and `simultaneous`. It returns what `rankIntervals` does.
 
 ### Agreement
 
@@ -194,4 +194,4 @@ Eight votes are too few to separate three items, so every rank spans 1 to 3, as 
 
 ### Results, Errors and Warnings
 
-A ranking has `scores`, the `elements` they belong to, the `absent` elements that were never compared, and the `iterations` of an iterative method. Invalid input throws an `Error` whose `name` is the Python exception name, such as `LengthMismatchError`; see [Errors](errors.md). The warnings go to `console.warn` and start with the name of the Python class, such as `ConvergenceWarning`.
+A ranking has `scores`, the `elements` they belong to, the `absent` elements that were never compared, and the `iterations` of an iterative method. Invalid input throws an `Error` whose `name` is the Python exception name, such as `LengthMismatchError`; see [Errors](handling-errors.md). The warnings go to `console.warn` and start with the name of the Python class, such as `ConvergenceWarning`.

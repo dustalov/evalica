@@ -6,6 +6,8 @@ Three questions come up when people or models label data:
 - Can an LLM judge replace the annotators? Use `judge_check`. It needs items labelled by at least two humans.
 - The judge labelled everything, but humans labelled only a random subset. What are the scores? Pass both to `leaderboard(judge_scores, human=human_scores)`. This works with one human label per item.
 
+The reference lists every option of [`judge_check`](judge-check.md), [`alpha`](alpha.md) and [`leaderboard`](leaderboard.md).
+
 ## Testing a Judge
 
 Three people and a judge marked 36 answers as right, `1`, or wrong, `0`. The judge differs from the people about as often as they do from each other:
@@ -113,7 +115,7 @@ Python compares any labels; in Rust and JavaScript, number them first, for examp
 
 | Assumption | Reasonable when | Otherwise |
 |---|---|---|
-| The remaining humans are the truth to match | the annotators know the task and [agree beyond chance](alpha.md) | a judge that shares their mistakes passes; fix the guidelines first |
+| The remaining humans are the truth to match | the annotators know the task and [agree beyond chance](agreement.md) | a judge that shares their mistakes passes; fix the guidelines first |
 | The items are independent and like those the judge will label | they are a random sample of the data | the test says nothing about the rest; take one item per document, as there are no clusters here |
 | Every tested annotator has enough items | 30 or more, which is the default `min_items`; the authors advise 50 to 100 | annotators with fewer are skipped and listed in `skipped` |
 | `epsilon` was fixed before looking | 0.2 for experts and 0.1 for crowd workers, as the authors advise | some `epsilon` is large enough for any judge |
@@ -149,11 +151,4 @@ The test is a paired t-test, and Evalica departs from the paper in one place. Wh
 >>> passes(differences), passes(np.hstack([differences, extra]))
 (0.18, 0.041)
 
-```
-
-```{eval-rst}
-.. autofunction:: evalica.judge_check
-
-.. autoclass:: evalica.JudgeCheck
-   :members:
 ```

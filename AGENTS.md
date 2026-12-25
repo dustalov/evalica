@@ -25,7 +25,9 @@ Read [DESIGN.md](DESIGN.md) first: it sets the rules. This file lists only what 
 
 ## Documentation
 
+- Every area has a reference page, named after its functions, such as `docs/lint.md`, with only the generated descriptions and a link to the examples. The examples and explanations are on a page of their own, such as `docs/check-data.md`, with a link back. A new public name goes into the reference.
 - The case studies are notebooks in `docs/case-studies/`; Read the Docs runs them on every build, so the build needs the network. They download public data at a pinned revision, keep only the needed columns, and store nothing in git. Every number in their prose is printed by a cell above it; check the prose after a rerun.
 - Code shown in several languages goes in a sphinx-design `tab-set` with the sync keys `python`, `rust` and `javascript`, on the same data with the same output.
 - Rust examples are doctests in `src/lib.rs`; change those in `docs/` with them. `make js` runs the JavaScript examples, each of which ends with what it prints as comments. Check `pycon` blocks in Markdown with `python -m doctest docs/<page>.md`, with a blank line before the closing fence.
+- In a notebook, don't format the text of a link as code: nbsphinx converts the notebooks to reStructuredText, which has no such links, and shows the markup instead.
 - If a sandbox forbids the Jupyter kernel to open ports, run the notebooks in-process with IPython instead of skipping them.

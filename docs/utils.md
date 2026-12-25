@@ -1,5 +1,7 @@
 # Utilities
 
+The examples are in the [tutorial](tutorial.ipynb), and [Rust and JavaScript](languages.md#names-instead-of-indices) shows `indexing`.
+
 ```{eval-rst}
 .. autoclass:: evalica.Winner
    :members:

@@ -30,7 +30,7 @@ The example below simulates four models on 400 items.
 
 ## 2. Rank with Intervals
 
-[`lint.scores(scores)`](lint.md) tells first whether the table can support a ranking. Here it finds nothing, so rank:
+[`lint.scores(scores)`](check-data.md) tells first whether the table can support a ranking. Here it finds nothing, so rank:
 
 ```pycon
 >>> evalica.lint.scores(scores)

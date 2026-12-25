@@ -1,5 +1,7 @@
 # Bradley–Terry and Newman
 
+The examples are in [Start with Bradley–Terry](methods.md#start-with-bradleyterry).
+
 ```{eval-rst}
 .. autofunction:: evalica.bradley_terry
 

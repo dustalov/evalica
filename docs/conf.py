@@ -2,6 +2,8 @@
 
 import os
 import tempfile
+import typing
+from collections import abc
 from pathlib import Path
 
 import evalica
@@ -113,14 +115,19 @@ pio.renderers.default = os.environ["PLOTLY_RENDERER"]
 ALIASES = {"np.": "numpy.", "npt.": "numpy.typing.", "pd.": "pandas."}
 """The module aliases in the annotations."""
 
+MODULES = {name: module for module in (typing, abc) for name in module.__all__}
+"""The modules of the names that the annotations use without a module, such as `Hashable`."""
+
 
 def resolve_aliases(app: Sphinx, env: BuildEnvironment, node: pending_xref, contnode: TextElement) -> reference | None:
-    """Resolve the module aliases in unevaluated annotations, and NumPy names that NumPy documents as data."""
+    """Resolve what Sphinx leaves unlinked in unevaluated annotations: module aliases, typing names, and NumPy data."""
     target = node.get("reftarget", "")
+    if target in MODULES:
+        target = node["reftarget"] = f"{MODULES[target].__name__}.{target}"
     for alias, module in ALIASES.items():
         if target.startswith(alias):
             target = node["reftarget"] = module + target.removeprefix(alias)
-    if node.get("reftype") != "class" or not target.startswith(("numpy.", "pandas.")):
+    if node.get("reftype") != "class" or not target.startswith(("collections.abc.", "numpy.", "pandas.", "typing.")):
         return None
     node["reftarget"] = target.replace("numpy._typing._array_like.", "numpy.typing.")
     node["reftype"] = "obj"

@@ -38,7 +38,7 @@ $ make test RUN=
 | `python/evalica/_errors.py`, `_inputs.py`, `_resampling.py`, `_solver.py` | The errors and warnings, the checks of the input, the draws of the bootstrap, and the choice between the reference and the Rust core |
 | `python/evalica/test_*.py` | The tests; `test_contracts.py` compares the implementations |
 | `src/` | The Rust core, one file per family of methods; `python.rs` binds it to Python and `wasm.rs` to JavaScript |
-| `docs/` | The documentation on [Read the Docs](https://evalica.readthedocs.io/): reference pages in Markdown, the tutorial and the case studies as notebooks |
+| `docs/` | The documentation on [Read the Docs](https://evalica.readthedocs.io/): the guides and the API reference on separate pages in Markdown, and the tutorial and the case studies as notebooks |
 | `data/` | Small datasets for the tests and the command line, with the expected outputs in `*-golden.csv` |
 | `js/` | The manifest and the README of the npm package, and the test of its types |
 | `examples/wasm/` | A web page that runs the WebAssembly build in a browser; see [below](#checking-a-change) how to open it |
