@@ -91,7 +91,7 @@ nbsphinx_timeout = 600
 
 class ExecutePreprocessor(nbconvert.preprocessors.ExecutePreprocessor):
     """
-    Run the notebooks over IPC, as in the Jupyter step of the Tests workflow.
+    Run the notebooks over IPC, which needs no network ports.
 
     nbsphinx gives the kernel manager no configuration.
     """
