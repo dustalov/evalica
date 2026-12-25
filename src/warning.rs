@@ -16,13 +16,13 @@ pub enum Warning {
         /// The elements that have too few, or none when all the data are counted together.
         elements: Vec<usize>,
     },
-    /// The raters disagree in too few units for a reliable interval of alpha.
+    /// The raters disagree in too few units for a reliable interval of alpha, or on too few items to test a judge.
     FewDisagreements {
-        /// The number of units, or of clusters, where the raters disagree.
+        /// The number of units, of clusters, or of items, where the raters disagree.
         count: usize,
         /// How many there should be at least.
         threshold: usize,
-        /// What is counted: units or clusters.
+        /// What is counted: units, clusters, or items.
         unit: &'static str,
     },
     /// One element won every comparison of a pair, which no resample of the bootstrap changes.
@@ -127,7 +127,8 @@ impl fmt::Display for Warning {
                 unit,
             } => write!(
                 f,
-                "the raters disagree in only {count} {unit}; with fewer than {threshold}, the interval can be too narrow"
+                "the raters disagree in only {count} {unit}; with fewer than {threshold}, \
+                 the result can look more certain than it is"
             ),
             Self::OneSidedPairs { pairs } => write!(
                 f,
@@ -213,7 +214,7 @@ mod tests {
                     threshold: 10,
                     unit: "units",
                 },
-                "FewDisagreementsWarning: the raters disagree in only 3 units; with fewer than 10, the interval can be too narrow",
+                "FewDisagreementsWarning: the raters disagree in only 3 units; with fewer than 10, the result can look more certain than it is",
             ),
             (
                 Warning::OneSidedPairs {

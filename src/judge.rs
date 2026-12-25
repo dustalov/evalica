@@ -4,8 +4,10 @@ use std::str::FromStr;
 
 use ndarray::{ArrayView1, ArrayView2};
 
+use crate::checks::FEW_DISAGREEMENTS;
 use crate::error::Error;
 use crate::utils::student_cdf;
+use crate::warning::Warning;
 
 /// The largest absolute value of a label whose squared differences cannot overflow when summed.
 const LABEL_LIMIT: f64 = 1e150;
@@ -110,8 +112,8 @@ pub struct JudgeCheck {
 ///
 /// The `humans` have one row per annotator and one column per item, and the `judge` one label per item; NaN is a
 /// missing label. For [`Scoring::Accuracy`], number the labels first. Each annotator is left out in turn, and the judge
-/// replaces them when it matches the remaining humans at least as often, up to `epsilon`, by a one-sided t-test with
-/// one more item won by each side.
+/// replaces them when it matches the remaining humans at least as often, up to `epsilon`, by a one-sided t-test.
+/// [`few_disagreements`] tells when this test can be too certain.
 ///
 /// Calderon, N., Reichart, R., Dror, R.: The Alternative Annotator Test for LLM-as-a-Judge: How to Statistically
 /// Justify Replacing Human Annotators with LLMs. In: Proceedings of the 63rd Annual Meeting of the Association
@@ -236,15 +238,38 @@ fn score(label: f64, labels: &ArrayView1<f64>, left_out: usize, scoring: Scoring
     }
 }
 
-/// One-sided t-test that the mean advantage of the human over the judge is below epsilon, after one more win for each.
+/// Warns when the judge replaces an annotator, but one of the two does better on fewer than [`FEW_DISAGREEMENTS`] items.
+#[must_use]
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn few_disagreements(annotators: &[AnnotatorTest]) -> Option<Warning> {
+    annotators
+        .iter()
+        .filter(|test| test.replaced)
+        .map(|test| {
+            (test.items as f64 * (2.0 - test.judge_advantage - test.human_advantage)).round()
+                as usize
+        })
+        .min()
+        .filter(|&count| count < FEW_DISAGREEMENTS)
+        .map(|count| Warning::FewDisagreements {
+            count,
+            threshold: FEW_DISAGREEMENTS,
+            unit: "items",
+        })
+}
+
+/// One-sided paired t-test that the mean advantage of the human over the judge is below epsilon.
 fn p_value(n: usize, judge_wins: usize, human_wins: usize, epsilon: f64) -> f64 {
-    // Bonett and Price (2012), doi:10.3102/1076998611411915: add one item to each kind of disagreement of two paired
-    // proportions, as Agresti and Caffo (2000) do for independent ones.
-    let total = (n + 2) as f64;
+    // Calderon et al. (2025), Section 3: a paired t-test, whose statistic is infinite when the differences do not vary.
+    let total = n as f64;
     let sum = human_wins as f64 - judge_wins as f64;
-    let disagreements = (2 * n - judge_wins - human_wins + 2) as f64;
+    let disagreements = (2 * n - judge_wins - human_wins) as f64;
     let mean = sum / total;
     let variance = (disagreements - sum * mean) / (total - 1.0);
+
+    if variance <= 0.0 {
+        return f64::from(u8::from(mean >= epsilon));
+    }
 
     student_cdf(n - 1, (mean - epsilon) / (variance / total).sqrt())
 }
@@ -309,7 +334,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [(0, 5, 0.8, 0.8), (1, 5, 0.8, 1.0), (2, 5, 0.8, 1.0)]
         );
-        let expected = [0.2761298070469236, 0.41865297966418263, 0.41865297966418263];
+        let expected = [0.2807190221252628, 0.5, 0.5];
         for (test, expected) in result.annotators.iter().zip(expected) {
             assert_relative_eq!(test.p_value, expected, max_relative = 1e-12);
             assert!(!test.replaced);
@@ -332,11 +357,27 @@ mod tests {
         assert!(same.passed);
         assert_eq!(same.winning_rate, 1.0);
         assert_eq!(same.advantage, 1.0);
+        assert_eq!(
+            few_disagreements(&same.annotators),
+            Some(Warning::FewDisagreements {
+                count: 0,
+                threshold: FEW_DISAGREEMENTS,
+                unit: "items"
+            })
+        );
 
         let opposite = truth.mapv(|label| 1.0 - label);
         let opposite = judge_check(&opposite.view(), &humans.view(), &options).unwrap();
         assert!(!opposite.passed);
         assert_eq!(opposite.advantage, 0.0);
+        assert_eq!(few_disagreements(&opposite.annotators), None);
+
+        let strict = JudgeOptions {
+            epsilon: 0.0,
+            ..options
+        };
+        let strict = judge_check(&truth.view(), &humans.view(), &strict).unwrap();
+        assert_eq!(strict.annotators[0].p_value, 1.0);
     }
 
     #[test]

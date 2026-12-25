@@ -115,17 +115,18 @@
 //!
 //! // one row per annotator, one column per answer: 1 for right, 0 for wrong, NaN if missing
 //! let humans = [
-//!     [1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
-//!     [1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
-//!     [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
+//!     [1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(10),
+//!     [1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(10),
+//!     [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(10),
 //! ];
-//! let humans = Array2::from_shape_vec((3, 36), humans.concat())?;
-//! let judge = Array1::from([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0].repeat(3));
+//! let humans = Array2::from_shape_vec((3, 120), humans.concat())?;
+//! let judge = Array1::from([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0].repeat(10));
 //!
-//! let result = judge_check(&judge.view(), &humans.view(), &JudgeOptions::default())?;
+//! let options = JudgeOptions { epsilon: 0.1, ..Default::default() };
+//! let result = judge_check(&judge.view(), &humans.view(), &options)?;
 //!
 //! assert!(result.passed);
-//! assert_eq!(format!("{:.3}", result.annotators[0].p_value), "0.022");
+//! assert_eq!(format!("{:.3}", result.annotators[1].p_value), "0.004");
 //! # Ok::<(), evalica::Error>(())
 //! ```
 //!
