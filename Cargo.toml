@@ -1,6 +1,6 @@
 [package]
 name = "evalica"
-version = "0.6.0-rc.2"
+version = "0.6.0-rc.3"
 edition = "2024"
 rust-version = "1.85"
 description = "Evalica, your favourite evaluation toolkit: rankings, leaderboards with rank intervals, and annotator agreement."
