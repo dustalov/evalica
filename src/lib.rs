@@ -144,7 +144,7 @@ pub mod checks;
 mod clusters;
 /// Implements counting-based rating methods.
 pub mod counting;
-/// Estimates the covariance of the scores of every method except Elo.
+/// Estimates the covariance of the scores of every method except the average win rate and Elo.
 pub mod covariance;
 /// Implements the Elo rating system.
 pub mod elo;

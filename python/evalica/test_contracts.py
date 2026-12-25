@@ -303,7 +303,6 @@ EXACT: dict[str, Any] = {"tolerance": 1e-12, "limit": 100_000}
 
 COVARIANCES: dict[str, dict[str, Any]] = {
     "counting": {},
-    "average_win_rate": {},
     "bradley_terry": EXACT,
     "smoothed bradley_terry": {**EXACT, "smoothing": 0.5},
     "newman": EXACT,
@@ -360,7 +359,7 @@ def test_covariance_is_centred_covariance(data: Games, name: str, solver: Solver
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
-@pytest.mark.parametrize("name", [name for name in COVARIANCES if name != "average_win_rate"])
+@pytest.mark.parametrize("name", COVARIANCES)
 @settings(max_examples=15, deadline=None)
 @given(data=connected_games(max_models=4, max_games=10), seed=st.integers(0, 2**32 - 1))
 def test_covariance_sums_the_effects_of_the_clusters(data: Games, name: str, seed: int, solver: SolverName) -> None:
@@ -676,50 +675,6 @@ def test_long_lists_of_elements_are_shortened() -> None:
         "with fewer than 30, the intervals can be too narrow"
     )
     assert warning.elements == list(range(12))
-
-
-@pytest.mark.parametrize("solver", SOLVERS)
-@pytest.mark.parametrize("wins", [0, 1, 5])
-@pytest.mark.parametrize("copies", [1, 3])
-def test_covariance_of_a_win_rate_follows_agresti_and_coull(wins: int, copies: int, solver: SolverName) -> None:
-    _skip_unavailable(solver)
-    n = 5
-
-    # The copies of a comparison are one cluster, so they do not make the win rate more certain.
-    winners = np.repeat([Winner.X] * wins + [Winner.Y] * (n - wins), copies).tolist()
-    clusters = np.repeat(np.arange(n), copies).tolist()
-    xs, ys = ["a"] * n * copies, ["b"] * n * copies
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        fit = evalica.covariance(evalica.average_win_rate, xs, ys, winners, clusters=clusters, solver=solver)
-
-    rate = (wins + 2) / (n + 4)
-    variance = n / (n - 1) * rate * (1 - rate) / n
-    np.testing.assert_allclose(fit.cov.to_numpy(), variance * np.array([[1, -1], [-1, 1]]), rtol=1e-9)
-
-
-@pytest.mark.parametrize("solver", SOLVERS)
-@settings(max_examples=25, deadline=None)
-@given(data=connected_games())
-def test_covariance_of_win_rates_approaches_the_jackknife(data: Games, solver: SolverName) -> None:
-    _skip_unavailable(solver)
-    copies, step = 1000, 1e-4
-    index = pd.Index(sorted(set(data.xs) | set(data.ys)))
-    weights = np.array(data.weights)
-
-    def rates(change: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-        changed = weights * (1 + step * change)
-        fit = evalica.average_win_rate(data.xs, data.ys, data.winners, weights=changed, index=index, solver=solver)
-        return np.asarray(fit.scores[index], dtype=np.float64)
-
-    # With this many copies of every comparison, each its own cluster, the added ones hardly matter.
-    effects = np.array([(rates(one) - rates(-one)) / (2 * step) for one in np.eye(len(weights))])
-    expected = effects.T @ effects / copies
-    votes = data.xs * copies, data.ys * copies, data.winners * copies
-    fit = evalica.covariance(evalica.average_win_rate, *votes, weights=data.weights * copies, solver=solver)
-
-    np.testing.assert_allclose(fit.cov.loc[index, index], expected, atol=0.01 * np.abs(expected).max() + 1e-5)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
@@ -1188,7 +1143,12 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     "covariance of elo": (
         partial(evalica.covariance, _method("elo"), *X2),
         ValueError,
-        "covariance has no closed form for elo; use bootstrap",
+        "covariance does not take elo; use bootstrap",
+    ),
+    "covariance of average win rate": (
+        partial(evalica.covariance, evalica.average_win_rate, *X2),
+        ValueError,
+        "covariance does not take average_win_rate; use bootstrap",
     ),
     "covariance of counting overflows": (
         partial(evalica.covariance, evalica.counting, *X2, weights=[1e200, 1e200]),

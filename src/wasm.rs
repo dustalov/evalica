@@ -1863,13 +1863,13 @@ pub fn bootstrap_wasm(
 
 /// Estimates how uncertain the scores of a method are, as `evalica.covariance` in Python.
 ///
-/// It takes every method except Elo. For Bradley–Terry and Newman, the scores are the logarithms.
+/// It takes every method except the average win rate and Elo. For Bradley–Terry and Newman, the scores are the logarithms.
 /// The clusters group the comparisons that are not independent, such as those of one prompt or user;
 /// without them, every comparison is its own cluster. The covariance is row-major, over `elements`.
 ///
 /// # Errors
 ///
-/// Throws an `Error` named after the Python exception when the method is Elo, the input or an option is invalid,
+/// Throws an `Error` named after the Python exception when the method is one of these two, the input or an option is invalid,
 /// the scores do not exist, or the comparisons come from fewer than two clusters.
 #[wasm_bindgen(js_name = "covariance")]
 pub fn covariance_wasm(
@@ -2487,10 +2487,6 @@ mod tests {
         let others = [
             (Ok(MethodJs::counting()), [1.0, 1.0, 0.25]),
             (
-                Ok(MethodJs::average_win_rate()),
-                [0.25, 0.098_958_333_333_333_33, 0.071_614_583_333_333_33],
-            ),
-            (
                 MethodJs::eigen(&exact),
                 [
                     0.380_638_556_666_159_4,
@@ -2875,7 +2871,7 @@ mod tests {
         );
         assert_eq!(
             covariance_of(&MethodJs::elo(&NONE).unwrap(), NONE),
-            value("covariance has no closed form for elo; use bootstrap")
+            value("covariance does not take elo; use bootstrap")
         );
         assert_eq!(
             covariance_of(

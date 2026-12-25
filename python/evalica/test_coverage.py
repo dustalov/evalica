@@ -148,7 +148,7 @@ def test_covariance_coverage_in_clusters() -> None:
     _covers(study, 200)
 
 
-@pytest.mark.parametrize("name", ["counting", "average_win_rate", "eigen", "pagerank"])
+@pytest.mark.parametrize("name", ["counting", "eigen", "pagerank"])
 def test_covariance_coverage_of_other_methods(name: str) -> None:
     strengths = np.array([-0.5, -0.25, 0.0, 0.25, 0.5])
     shares = expit(np.subtract.outer(strengths, strengths))
@@ -298,19 +298,33 @@ def test_rank_intervals_coverage_from_few_draws(n_draws: int) -> None:
     _covers(study, 400)
 
 
-@pytest.mark.parametrize("n_votes", [1, 10, 50, 100])
-@pytest.mark.parametrize("n_users", [None, 5])
-def test_win_rate_coverage_of_a_new_element(n_votes: int, n_users: int | None) -> None:
+@pytest.mark.parametrize("n_votes", [10, 300])
+def test_win_rate_coverage_of_a_new_element(n_votes: int) -> None:
+    warned = 0
+
     def study(rng: np.random.Generator) -> bool:
+        nonlocal warned
         old_xs, old_ys, _ = _votes(rng, np.zeros(5), 2000)
         xs, ys = np.r_[old_xs, [5] * n_votes], np.r_[old_ys, rng.integers(0, 5, n_votes)]
-        users = np.r_[np.arange(2000), 2000 + np.arange(n_votes) % (n_users or n_votes)]
-        tastes = rng.normal(0, 1, (len(users), 6)) if n_users else np.zeros((len(users), 6))
-        winners = np.where(rng.random(len(xs)) < expit(tastes[users, xs] - tastes[users, ys]), Winner.X, Winner.Y)
-        fit = evalica.covariance(evalica.average_win_rate, xs, ys, winners.tolist(), clusters=users)
-        return _contains(evalica.rank_intervals(fit), np.zeros(6))
+        winners = rng.choice([Winner.X, Winner.Y], len(xs))
 
-    _covers(study, 200)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            result = evalica.bootstrap(
+                evalica.average_win_rate, xs, ys, winners.tolist(), n_resamples=200, random_state=rng
+            )
+
+        warned += any(issubclass(item.category, evalica.OneSidedPairsWarning) for item in caught)
+        return _contains(evalica.rank_intervals(result), np.zeros(6))
+
+    if n_votes >= 300:
+        _covers(study, 200)
+        return
+
+    # After one or two votes for a pair, most win rates are 0 or 1 and seem to have no variance.
+    hits = sum(study(np.random.default_rng(seed)) for seed in range(200))
+    assert hits / 200 < LEVEL - 0.1
+    assert warned >= 190
 
 
 def _bridge(rng: np.random.Generator, n_users: int) -> tuple[list[int], list[int], list[Winner], list[int]]:
@@ -376,9 +390,9 @@ def test_leaderboard_needs_scores_missing_at_random(*, at_random: bool) -> None:
     def study(rng: np.random.Generator) -> bool:
         scores = pd.DataFrame((rng.random((400, 5)) < 0.7).astype(float))
         table = scores.rename_axis("item").reset_index().melt("item", var_name="model", value_name="score")
-        # Half of the scores of model 0 are lost: any of them, or the failures first.
+        # Half of the scores of model 0 are lost, or half of the successes and nine in ten failures.
         lost = table["model"] == 0
-        lost &= rng.random(len(table)) < (0.5 if at_random else 0.5 + 0.5 * (1 - table["score"]))
+        lost &= rng.random(len(table)) < (0.5 if at_random else 0.5 + 0.4 * (1 - table["score"]))
         return _contains(evalica.leaderboard(table[~lost]), np.zeros(5))
 
     if at_random:

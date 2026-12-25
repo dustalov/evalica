@@ -193,8 +193,8 @@ fn outer_products(
 /// The effective number of groups of every difference of two scores of a method, for the `n_clusters`
 /// of [`crate::leaderboard::rank_draws`], in the order of the present elements in the index.
 ///
-/// It is that of [`Covariance`]. For Elo, which has no closed form, it is the smaller number of the two elements,
-/// from the shares that each won; where the covariance has none with these weights, it is 2.
+/// It is that of [`Covariance`]. For the average win rate and Elo, which have none, it is the smaller number of the two
+/// elements, from the shares that each won; where the covariance has none with these weights, it is 2.
 ///
 /// `groups` maps every comparison to its group.
 ///
@@ -214,7 +214,7 @@ pub fn effective_clusters(
     let (kept, n_clusters) = counted(method, comparisons, groups, &present);
     let n = present.iter().filter(|&&present| present).count();
 
-    if matches!(method, Method::Elo(_)) {
+    if !is_smooth(method) {
         let own: Vec<usize> = own_clusters(&kept, n)
             .into_iter()
             .map(|(_, effective)| effective)
@@ -508,6 +508,12 @@ fn difference_clusters(
     })
 }
 
+/// Whether the first-order effects of the comparisons describe how the scores vary: not for Elo, which depends on
+/// their order, nor for the average win rate, where losing the last comparison of a pair is no small change.
+const fn is_smooth(method: &Method) -> bool {
+    !matches!(method, Method::AverageWinRate | Method::Elo(_))
+}
+
 /// Estimates the covariance of the scores of a method, as `evalica.covariance` in Python.
 ///
 /// For Bradley–Terry and Newman, the scores are the logarithms, centred to sum to zero, and the covariance is
@@ -517,27 +523,26 @@ fn difference_clusters(
 /// For Newman, the model of Davidson (1970), <https://doi.org/10.1080/01621459.1970.10481082>, the covariance
 /// includes the uncertainty of the tie parameter.
 ///
-/// For counting, the average win rate, the eigenvector method and `PageRank`, the covariance is the infinitesimal
+/// For counting, the eigenvector method and `PageRank`, the covariance is the infinitesimal
 /// jackknife of Efron (1981), <https://doi.org/10.1093/biomet/68.3.589>, also known as the delta method:
 /// the first-order effects of the comparisons on the scores are summed within each group, with the same correction.
-/// For the average win rate, two wins and two losses are added to every pair, as Agresti and Coull (1998),
-/// <https://doi.org/10.1080/00031305.1998.10480550>, because a pair with few comparisons often has a win rate
-/// of 0 or 1, whose estimated variance would be zero. They change the covariance, not the scores.
+/// It takes neither Elo, which depends on the order of the comparisons, nor the average win rate, where a pair with one
+/// comparison would seem certain.
 ///
 /// `groups` maps every comparison to its group.
 ///
 /// # Errors
 ///
-/// Returns an error if the method is Elo, the input or an option is invalid, the scores do not exist,
+/// Returns an error if the method is Elo or the average win rate, the input or an option is invalid, the scores do not exist,
 /// or the comparisons come from fewer than two groups.
 pub fn covariance(
     method: &Method,
     comparisons: &Comparisons,
     groups: &[usize],
 ) -> Result<Covariance, Error> {
-    if matches!(method, Method::Elo(_)) {
+    if !is_smooth(method) {
         return Err(Error::Value(format!(
-            "covariance has no closed form for {}; use bootstrap",
+            "covariance does not take {}; use bootstrap",
             method.name()
         )));
     }
@@ -750,79 +755,6 @@ fn sandwich(
     Ok((scores, cov, effective_clusters))
 }
 
-/// What [`linearized`] needs for the average win rate.
-struct WinRateEffects {
-    /// The effect on the win rate of all the wins of the row element over the column one together.
-    gains: Array2<f64>,
-    /// The number of opponents of every element.
-    opponents: Array1<f64>,
-    /// The covariance of the added comparisons.
-    added: Array2<f64>,
-}
-
-/// The effects of the comparisons on the average win rates.
-///
-/// The variance of a win rate p after n independent comparisons is p(1 − p) / n. It vanishes when p is 0 or 1,
-/// which is common after few comparisons, so this p counts two more wins and two more losses.
-fn win_rate_effects(kept: &[Comparison], matrix: &Array2<f64>) -> WinRateEffects {
-    let n = matrix.nrows();
-    let rates = Array2::from_shape_fn((n, n), |(i, j)| {
-        win_rate(matrix[[i, j]], matrix[[j, i]]).unwrap_or(0.0)
-    });
-    let met = |(i, j): (usize, usize)| rates[[i, j]] + rates[[j, i]] > 0.0;
-    let opponents = Array1::from_shape_fn(n, |i| (0..n).filter(|&j| met((i, j))).count() as f64);
-
-    // Cameron and Miller (2015), Section II, <https://doi.org/10.3368/jhr.50.2.317>: the variance of a mean of clusters
-    // that are perfectly correlated inside is that of one comparison times the sum of the squared shares of the clusters.
-    let mut shares: Vec<([usize; 3], f64)> = Vec::with_capacity(kept.len());
-
-    for comparison in kept {
-        for (winner, loser, points) in comparison.wins() {
-            let share = points / matrix[[winner, loser]] * rates[[winner, loser]];
-            let cell = [winner.min(loser), winner.max(loser), comparison.group];
-            shares.push((cell, share));
-        }
-    }
-
-    let mut concentration = Array2::<f64>::zeros((n, n));
-
-    shares.sort_by_key(|&(cell, _)| cell);
-
-    for cell in shares.chunk_by(|(left, _), (right, _)| left == right) {
-        let ([x, y, _], _) = cell[0];
-        let square = cell.iter().map(|(_, share)| share).sum::<f64>().powi(2);
-        concentration[[x, y]] += square;
-        concentration[[y, x]] += square;
-    }
-
-    // Agresti and Coull (1998), <https://doi.org/10.1080/00031305.1998.10480550>: add two successes and two failures.
-    let more = &concentration * 4.0 + 1.0;
-    let adjusted = Array2::from_shape_fn((n, n), |at| {
-        if met(at) {
-            (rates[at] + 2.0 * concentration[at]) / more[at]
-        } else {
-            0.0
-        }
-    });
-    let gains = Array2::from_shape_fn((n, n), |(i, j)| {
-        rates[[i, j]] * adjusted[[j, i]] / more[[i, j]].sqrt()
-    });
-    let mut added = Array2::<f64>::zeros((n, n));
-
-    for ((i, j), &factor) in more.indexed_iter().filter(|&(at, _)| met(at)) {
-        let rates = adjusted[[i, j]].powi(2) + adjusted[[j, i]].powi(2);
-        let variance = 2.0 * concentration[[i, j]].powi(2) * rates / factor;
-        added[[i, i]] += variance / opponents[i].powi(2);
-        added[[i, j]] -= variance / (opponents[i] * opponents[j]);
-    }
-
-    WinRateEffects {
-        gains,
-        opponents,
-        added,
-    }
-}
-
 /// The covariance of the scores of the other methods, with their effective clusters: Efron (1981), the infinitesimal jackknife,
 /// with clusters as in `svyrecvar` of the R package survey, after Binder (1983), <https://doi.org/10.2307/1402588>.
 ///
@@ -849,24 +781,7 @@ fn linearized(
         matrix[[winner, loser]] += points;
     }
 
-    let mut added = Array2::<f64>::zeros((n, n));
     let contribute: Box<dyn Fn(usize, ArrayViewMut1<f64>)> = match *method {
-        Method::AverageWinRate => {
-            let WinRateEffects {
-                gains,
-                opponents,
-                added: more,
-            } = win_rate_effects(kept, &matrix);
-            added += &more;
-
-            Box::new(move |i, mut row| {
-                for (winner, loser, points) in kept[i].wins() {
-                    let effect = points / matrix[[winner, loser]] * gains[[winner, loser]];
-                    row[winner] += effect / opponents[winner];
-                    row[loser] -= effect / opponents[loser];
-                }
-            })
-        }
         Method::PageRank(PageRank { damping, .. }) => {
             // Langville and Meyer (2004), Eq. (5.2), <https://doi.org/10.1080/15427951.2004.10129091>:
             // the scores solve (I - damping * P) scores = (1 - damping) / n, so their derivative
@@ -928,7 +843,7 @@ fn linearized(
     let mean = scores / n_clusters as f64;
     let shift = matches!(method, Method::Counting).then_some((&ones, &mean));
     let effects = outer_products(kept, n_clusters, n, &contribute, shift);
-    let mut cov = (effects + added) * correction(n_clusters);
+    let mut cov = effects * correction(n_clusters);
 
     for i in 0..n {
         if cov[[i, i]].sqrt() <= ROUNDING * scores[i].abs() {
@@ -1122,23 +1037,6 @@ mod tests {
     }
 
     #[test]
-    fn test_covariance_of_one_win() {
-        // One win counts as three of five, so its variance is 0.6 · 0.4, times G/(G−1) = 2 for two clusters.
-        let comparisons = Comparisons::new(&[0, 2], &[1, 3], &[Winner::X; 2], 4);
-        let result = covariance(&Method::AverageWinRate, &comparisons, &[0, 1]).unwrap();
-        let expected = array![
-            [0.48, -0.48, 0.0, 0.0],
-            [-0.48, 0.48, 0.0, 0.0],
-            [0.0, 0.0, 0.48, -0.48],
-            [0.0, 0.0, -0.48, 0.48],
-        ];
-
-        for (&actual, &expected) in result.cov.iter().zip(&expected) {
-            assert_relative_eq!(actual, expected, epsilon = 1e-12);
-        }
-    }
-
-    #[test]
     fn test_effective_clusters() {
         use Winner::{X, Y};
 
@@ -1310,9 +1208,15 @@ mod tests {
             covariance_of(&BRADLEY_TERRY, &winners, &[0, 1]).unwrap_err(),
             Error::LengthMismatch
         );
-        assert_eq!(
-            covariance_of(&Elo::default().into(), &winners, &[0; 6]).unwrap_err(),
-            Error::Value("covariance has no closed form for elo; use bootstrap".to_owned())
-        );
+
+        for method in [Elo::default().into(), Method::AverageWinRate] {
+            assert_eq!(
+                covariance_of(&method, &winners, &[0; 6]).unwrap_err(),
+                Error::Value(format!(
+                    "covariance does not take {}; use bootstrap",
+                    method.name()
+                ))
+            );
+        }
     }
 }

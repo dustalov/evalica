@@ -664,51 +664,6 @@ def sandwich(
     return (cov + cov.T) / 2, effective_clusters(contributions @ bread.T, group)
 
 
-def _win_rate_effects(
-    winners: npt.NDArray[np.int64],
-    losers: npt.NDArray[np.int64],
-    points: npt.NDArray[np.float64],
-    comparison: npt.NDArray[np.int64],
-    groups: npt.NDArray[np.int64],
-    matrix: npt.NDArray[np.float64],
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """
-    Return the effects of the comparisons on the average win rates, and the covariance of the added comparisons.
-
-    The variance of a win rate p after n independent comparisons is p(1 - p) / n. It vanishes when p is 0 or 1,
-    which is common after few comparisons, so this p counts two more wins and two more losses.
-    """
-    n = len(matrix)
-    rates = win_rates(matrix)
-    met = rates + rates.T > 0
-    opponents = met.sum(axis=1)
-    shares = points / matrix[winners, losers] * rates[winners, losers]
-
-    # Cameron and Miller (2015), Section II, doi:10.3368/jhr.50.2.317: the variance of a mean of clusters that are
-    # perfectly correlated inside is that of one comparison times the sum of the squared shares of the clusters.
-    pairs = np.minimum(winners, losers) * n + np.maximum(winners, losers)
-    cells = pairs * (int(np.max(groups)) + 1) + groups[comparison]
-    _, first, cell = np.unique(cells, return_index=True, return_inverse=True)
-    concentration = np.zeros((n, n))
-    np.add.at(concentration, (winners[first], losers[first]), np.bincount(cell, shares) ** 2)
-    concentration += concentration.T
-
-    # Agresti and Coull (1998), doi:10.1080/00031305.1998.10480550: add two successes and two failures.
-    more = 1 + 4 * concentration
-    adjusted = np.where(met, (rates + 2 * concentration) / more, 0.0)
-    effect = shares * adjusted[losers, winners] / np.sqrt(more[winners, losers])
-
-    effects = np.zeros((len(groups), n))
-    np.add.at(effects, (comparison, winners), effect / opponents[winners])
-    np.add.at(effects, (comparison, losers), -effect / opponents[losers])
-
-    variances = 2 * concentration**2 * (adjusted**2 + adjusted.T**2) / more
-    added: npt.NDArray[np.float64] = -variances / np.outer(opponents, opponents)
-    np.fill_diagonal(added, variances.sum(axis=1) / opponents**2)
-
-    return effects, added
-
-
 def linearized(
     method: str,
     xs: npt.NDArray[np.int64],
@@ -720,7 +675,7 @@ def linearized(
     damping: float,
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
     """
-    Return the clustered covariance of the scores of the counting, average win rate, eigenvector, and PageRank methods.
+    Return the clustered covariance of the scores of the counting, eigenvector, and PageRank methods.
 
     The second value is what `effective_clusters` returns. The effect of a comparison is its weight times
     the derivative of the scores with respect to this weight.
@@ -750,13 +705,9 @@ def linearized(
     np.add.at(matrix, (winners, losers), points)
 
     effects: npt.NDArray[np.float64] = np.zeros((len(xs), n))
-    added: npt.NDArray[np.float64] = np.zeros((n, n))
 
     if method == "counting":
         np.add.at(effects, (comparison, winners), points)
-
-    elif method == "average_win_rate":
-        effects, added = _win_rate_effects(winners, losers, points, comparison, group, matrix)
 
     elif method == "pagerank":
         # Langville and Meyer (2004), Eq. (5.2), doi:10.1080/15427951.2004.10129091:
@@ -792,7 +743,7 @@ def linearized(
 
     # Efron (1981), doi:10.1093/biomet/68.3.589: the infinitesimal jackknife, which is the delta method;
     # clusters as in `svyrecvar` of the R package survey, after Binder (1983), doi:10.2307/1402588.
-    cov: npt.NDArray[np.float64] = n_clusters / (n_clusters - 1) * (clustered.T @ clustered + added)
+    cov: npt.NDArray[np.float64] = n_clusters / (n_clusters - 1) * clustered.T @ clustered
     constant = np.sqrt(np.diag(cov)) <= ROUNDING * np.abs(scores)
     cov[constant, :] = cov[:, constant] = 0.0
 
