@@ -190,4 +190,4 @@ Eight votes are too few to separate three items, so every rank spans 1 to 3, as 
 
 ### Results, Errors and Warnings
 
-A ranking has `scores`, the `elements` they belong to, the `absent` elements that were never compared, and the `iterations` of an iterative method (8 here). Invalid input throws an `Error` whose `name` is the Python exception name, such as `LengthMismatchError`; see [Errors](errors.md). The warnings go to `console.warn` and start with the name of the Python class, such as `ConvergenceWarning`.
+A ranking has `scores`, the `elements` they belong to, the `absent` elements that were never compared, and the `iterations` of an iterative method. Invalid input throws an `Error` whose `name` is the Python exception name, such as `LengthMismatchError`; see [Errors](errors.md). The warnings go to `console.warn` and start with the name of the Python class, such as `ConvergenceWarning`.
