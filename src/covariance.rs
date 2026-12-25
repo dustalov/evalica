@@ -46,7 +46,7 @@ pub struct Covariance {
 /// The number of clusters whose contributions are held in memory at once.
 const CLUSTERS_AT_ONCE: usize = 4096;
 
-/// The largest entry of the inverse of an information matrix with a unit diagonal; its square times the machine
+/// The largest entry of the inverse of a matrix with a diagonal of about one; its square times the machine
 /// epsilon bounds the relative rounding error of the covariance, here by 2%.
 const LARGEST_INVERSE: f64 = 1e7;
 
@@ -870,10 +870,22 @@ fn linearized(
         Method::PageRank(PageRank { damping, .. }) => {
             // Langville and Meyer (2004), Eq. (5.2), <https://doi.org/10.1080/15427951.2004.10129091>:
             // the scores solve (I - damping * P) scores = (1 - damping) / n, so their derivative
-            // is damping * (I - damping * P)⁻¹ dP scores.
+            // is damping * (I - damping * P)⁻¹ dP scores. The columns of dP sum to zero, so adding 1/n to every entry
+            // does not change the solution, and it exists with damping = 1, too, as in Golub and Meyer (1986),
+            // <https://doi.org/10.1137/0607031>, for an irreducible chain; one that splits has no unique scores.
             let totals = matrix.sum_axis(Axis(0));
             let shares = pagerank_shares(&matrix.view());
-            let gains = inverse(&(Array2::eye(n) - &shares * damping).t())? * damping;
+            let chain = Array2::eye(n) - &shares * damping + 1.0 / n as f64;
+            let gains = inverse(&chain.t())
+                .ok()
+                .filter(|gains| gains.iter().all(|value| value.abs() < LARGEST_INVERSE))
+                .ok_or_else(|| {
+                    Error::Value(
+                        "the comparisons do not determine the scores of pagerank with this damping; use a smaller one"
+                            .to_owned(),
+                    )
+                })?
+                * damping;
             let losses = shares.t().dot(&gains);
 
             Box::new(move |i, mut row| {
@@ -1041,6 +1053,40 @@ mod tests {
                 assert_relative_eq!(actual, expected, max_relative = 1e-6, epsilon = 1e-15);
             }
         }
+    }
+
+    #[test]
+    fn test_covariance_of_pagerank_without_damping() {
+        use Winner::{Draw, X};
+
+        let undamped = |damping| {
+            Method::PageRank(PageRank {
+                damping,
+                tolerance: 1e-15,
+                limit: 1000,
+            })
+        };
+        let comparisons = Comparisons::new(
+            &[0, 0, 1, 1, 2, 0],
+            &[1, 2, 2, 0, 0, 1],
+            &[X, X, X, X, X, Draw],
+            3,
+        );
+        let [close, exact] = [1.0 - 1e-9, 1.0].map(|damping| {
+            covariance(&undamped(damping), &comparisons, &[0, 1, 2, 3, 4, 5]).unwrap()
+        });
+
+        for (&actual, &expected) in exact.cov.iter().zip(&close.cov) {
+            assert_relative_eq!(actual, expected, max_relative = 1e-6);
+        }
+
+        let split = Comparisons::new(&[0, 1, 2, 3], &[1, 0, 3, 2], &[X; 4], 4);
+        let error = covariance(&undamped(1.0), &split, &[0, 1, 2, 3]).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("do not determine the scores of pagerank")
+        );
     }
 
     #[test]
