@@ -15,6 +15,9 @@ from ._inputs import Winner, _check_non_negative
 SCORES_OUT_OF_RANGE = "the scores do not fit in floating-point numbers; use bradley_terry with smoothing > 0"
 """The message of the error raised when the scores overflow or vanish."""
 
+SCORES_NOT_UNIQUE = "the comparisons do not determine the scores of pagerank with this damping; use a smaller one"
+"""The message of the error raised when the elements split into groups that PageRank cannot compare."""
+
 WEAK_LINK = 1e-5
 """The smallest share of the comparisons of a group of elements that must be with the other elements.
 
@@ -525,7 +528,7 @@ def _rescaled(laplacian: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
 
 
 def _inverse(matrix: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
-    """Return the inverse of an information matrix with a unit diagonal, or raise an error if it is not accurate."""
+    """Return the inverse of a matrix with a diagonal of about one, or raise an error if it is not accurate."""
     try:
         inverse = np.linalg.inv(matrix).astype(np.float64, copy=False)
     except np.linalg.LinAlgError:
@@ -535,6 +538,14 @@ def _inverse(matrix: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         raise ScoreRangeError(SCORES_OUT_OF_RANGE)
 
     return inverse
+
+
+def _chain_inverse(matrix: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Return the inverse of the matrix of a Markov chain, or raise an error if its scores are not unique."""
+    try:
+        return _inverse(matrix)
+    except ScoreRangeError:
+        raise ValueError(SCORES_NOT_UNIQUE) from None
 
 
 def effective_clusters(effects: npt.NDArray[np.float64], group: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
@@ -750,14 +761,16 @@ def linearized(
     elif method == "pagerank":
         # Langville and Meyer (2004), Eq. (5.2), doi:10.1080/15427951.2004.10129091:
         # the scores solve (I - damping * P) scores = (1 - damping) / n, so their derivative
-        # is damping * (I - damping * P)⁻¹ dP scores.
+        # is damping * (I - damping * P)⁻¹ dP scores. The columns of dP sum to zero, so adding 1/n to every entry
+        # does not change the solution, and it exists with damping = 1, too, as in Golub and Meyer (1986),
+        # doi:10.1137/0607031, for an irreducible chain; one that splits has no unique scores.
         totals = matrix.sum(axis=0)
         shares = np.divide(matrix, totals, out=np.full((n, n), 1 / n), where=totals > 0)
         effect = points / totals[losers] * scores[losers]
         lost = np.zeros((len(xs), n))
         np.add.at(effects, (comparison, winners), effect)
         np.add.at(lost, (comparison, losers), effect)
-        effects = damping * (effects - lost @ shares.T) @ np.linalg.inv(np.eye(n) - damping * shares).T
+        effects = damping * (effects - lost @ shares.T) @ _chain_inverse(np.eye(n) - damping * shares + 1 / n).T
 
     else:
         # Fercoq (2014), Proposition 6, doi:10.1016/j.apnum.2012.12.006, after Nelson (1976):

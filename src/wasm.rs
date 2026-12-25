@@ -2858,6 +2858,21 @@ mod tests {
             covariance_of(&smoothed, options! { clusters: vec![7.0] }),
             Error::LengthMismatch
         );
+        let undamped = MethodJs::pagerank(&options! { damping: 1.0 }).unwrap();
+        assert_eq!(
+            covariance_wasm(
+                &undamped,
+                &js(&[0.0, 1.0, 2.0, 3.0]),
+                &js(&[1.0, 0.0, 3.0, 2.0]),
+                &js(&[1.0; 4]),
+                4,
+                &NONE,
+            )
+            .unwrap_err(),
+            value(
+                "the comparisons do not determine the scores of pagerank with this damping; use a smaller one"
+            )
+        );
         assert_eq!(
             covariance_of(&MethodJs::elo(&NONE).unwrap(), NONE),
             value("covariance has no closed form for elo; use bootstrap")
