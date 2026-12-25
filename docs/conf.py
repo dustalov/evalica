@@ -56,7 +56,7 @@ html_theme_options = {
     ],
 }
 html_logo = "../Evalica.svg"
-html_favicon = "../Evalica.svg"
+html_favicon = "../Evalica-Icon.svg"
 
 napoleon_google_docstring = True
 napoleon_numpy_docstring = False

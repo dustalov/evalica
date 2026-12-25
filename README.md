@@ -97,4 +97,4 @@ The code for replicating the experiments is in the [`coling2025`](https://github
 
 ## Copyright
 
-Copyright (c) 2024&ndash;2026 [Dmitry Ustalov](https://github.com/dustalov). See [LICENSE](https://github.com/dustalov/evalica/blob/master/LICENSE) for details. Contributions are welcome; see [CONTRIBUTING.md](https://github.com/dustalov/evalica/blob/master/CONTRIBUTING.md). The logo was created using [Recraft](https://www.recraft.ai/).
+Copyright (c) 2024&ndash;2026 [Dmitry Ustalov](https://github.com/dustalov). See [LICENSE](https://github.com/dustalov/evalica/blob/master/LICENSE) for details. Contributions are welcome; see [CONTRIBUTING.md](https://github.com/dustalov/evalica/blob/master/CONTRIBUTING.md). The logo was created using [Claude Code](https://claude.com/claude-code).
