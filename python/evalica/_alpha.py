@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
-from scipy.special import stdtrit
+from scipy.special import expit, stdtrit
 
 from ._clusters import count_clusters
 from ._errors import InsufficientDataError, InsufficientRatingsError, NoVariationError, UnknownDistanceError
@@ -487,8 +487,14 @@ def _alpha_confidence_interval_naive(
 
     ratio = observed / expected
 
-    if not ratio < 2.0:  # noqa: PLR2004
-        msg = "alpha has no confidence interval: alpha must be above -1"
+    # Hughes (2022), Section 5.2: the average number of ratings per unit when some are missing.
+    sizes = np.sum(matrix_indices >= 0, axis=1).astype(np.float64)
+    n_ratings = float(np.sum(sizes))
+    raters = (n_ratings - float(sizes @ sizes) / n_ratings) / (len(sizes) - 1)
+    scaled = raters - (raters - 1.0) * ratio
+
+    if not scaled > 0.0:
+        msg = "alpha has no confidence interval: alpha must be above -1 / (n - 1) for n ratings per unit"
         raise ValueError(msg)
 
     effective = _alpha_effective_clusters_naive(matrix_indices, unique_values, distance, clusters)
@@ -504,10 +510,12 @@ def _alpha_confidence_interval_naive(
     if spread <= EQUAL_INFLUENCE:
         return alpha, observed, expected, 0.0, alpha, alpha, effective
 
-    # Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
-    # Hughes (2022): Student's t with one degree of freedom less than there are units; MacKinnon and Webb (2017),
+    # Hughes (2022), Section 6: the interval of log(theta), where alpha = (theta - 1) / (theta + n - 1), with
+    # Student's t with one degree of freedom less than there are units; MacKinnon and Webb (2017),
     # doi:10.1002/jae.2508, Sections 3 and 4: or than there are effective clusters.
-    z = 0.5 * np.log((2.0 - ratio) / ratio)
-    margin = -stdtrit(effective - 1, (1.0 - confidence_level) / 2.0) * spread / (2.0 - ratio)
+    log_theta = np.log(scaled / ratio)
+    margin = -stdtrit(effective - 1, (1.0 - confidence_level) / 2.0) * spread * raters / scaled
+    bounds = log_theta + np.array([-margin, margin])
+    low, high = 1.0 - raters / (raters - 1.0) * expit(np.log(raters - 1.0) - bounds)
 
-    return alpha, observed, expected, ratio * spread, float(np.tanh(z - margin)), float(np.tanh(z + margin)), effective
+    return alpha, observed, expected, ratio * spread, float(low), float(high), effective

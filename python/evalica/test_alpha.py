@@ -877,7 +877,28 @@ def test_alpha_confidence_interval_reference(codings: pd.DataFrame, solver: Solv
     assert result.stderr == pytest.approx(0.1455, rel=0.03)
     assert result.stderr == pytest.approx(0.1419369)
 
-    margin = 2.228138851986274 * result.stderr / (1 - result.alpha**2)
+    # Hughes (2022), Section 5.2: the 11 units have 40 ratings, and the squares of their numbers add up to 150.
+    raters = (40 - 150 / 40) / 10
+
+    def log_theta(alpha: float) -> float:
+        return float(np.log((1 + (raters - 1) * alpha) / (1 - alpha)))
+
+    slope = raters / ((1 + (raters - 1) * result.alpha) * (1 - result.alpha))
+    margin = 2.228138851986274 * result.stderr * slope
+    assert log_theta(result.low) == pytest.approx(log_theta(result.alpha) - margin)
+    assert log_theta(result.high) == pytest.approx(log_theta(result.alpha) + margin)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_alpha_confidence_interval_of_two_raters(solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    codes = pd.DataFrame([[1, 2, 1, 2, 1, 2], [1, 2, 1, 2, 2, 2]])
+    result = evalica.alpha_confidence_interval(codes, solver=solver)
+
+    # For two raters, the scale of Hughes (2022) is twice Fisher's z, atanh(alpha), with the slope 1 / (1 - alpha^2).
+    margin = 2.570581835636314 * result.stderr / (1 - result.alpha**2)
     assert np.arctanh(result.low) == pytest.approx(np.arctanh(result.alpha) - margin)
     assert np.arctanh(result.high) == pytest.approx(np.arctanh(result.alpha) + margin)
 

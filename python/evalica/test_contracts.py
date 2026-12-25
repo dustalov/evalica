@@ -1222,7 +1222,7 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
             distance=lambda left, right: float({left, right} in ({1.0, 2.0}, {3.0, 4.0})),
         ),
         ValueError,
-        "alpha has no confidence interval: alpha must be above -1",
+        r"alpha has no confidence interval: alpha must be above -1 / \(n - 1\) for n ratings per unit",
     ),
     "interval without variation": (
         partial(evalica.alpha_confidence_interval, pd.DataFrame([[1.0, 1.0], [1.0, 1.0]])),

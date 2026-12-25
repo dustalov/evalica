@@ -71,7 +71,7 @@ Strings are categorical labels, so `interval` and `ratio` need numbers; convert 
 >>> from evalica import alpha_confidence_interval
 >>> result = alpha_confidence_interval(data, distance="nominal")
 >>> print(f"{result.alpha:.3f} ± {result.stderr:.3f}, 95% CI [{result.low:.3f}, {result.high:.3f}]")
-0.743 ± 0.142, 95% CI [0.246, 0.931]
+0.743 ± 0.142, 95% CI [0.297, 0.934]
 
 ```
 :::
@@ -103,7 +103,7 @@ fn main() -> Result<(), evalica::Error> {
     let result = alpha_confidence_interval_from_factorized(&codes.view(), &values, Distance::Nominal, &clusters, 0.95)?;
 
     println!("{:.3} ± {:.3}, 95% CI [{:.3}, {:.3}]", result.alpha, result.stderr, result.low, result.high);
-    // 0.743 ± 0.142, 95% CI [0.246, 0.931]
+    // 0.743 ± 0.142, 95% CI [0.297, 0.934]
 
     Ok(())
 }
@@ -128,7 +128,7 @@ const result = alphaConfidenceInterval(codes.flat(), values, codes.length, 4, { 
 const [estimate, stderr, low, high] =
     [result.alpha, result.stderr, result.low, result.high].map((value) => value.toFixed(3));
 console.log(`${estimate} ± ${stderr}, 95% CI [${low}, ${high}]`);
-// 0.743 ± 0.142, 95% CI [0.246, 0.931]
+// 0.743 ± 0.142, 95% CI [0.297, 0.934]
 ```
 :::
 ::::
@@ -165,7 +165,7 @@ The interval takes the units as independent. They are not when several units sha
 ...         result = alpha_confidence_interval(ratings, clusters=clusters)
 ...         hits[name] += result.low <= 0.567 <= result.high
 >>> {name: count / 1000 for name, count in hits.items()}
-{'units': 0.797, 'questions': 0.945}
+{'units': 0.802, 'questions': 0.947}
 
 ```
 
@@ -182,11 +182,12 @@ A few large clusters decide the standard error alone, whatever the number of sma
 ...     ratings = pd.DataFrame(np.where(rng.random((3, 435)) < correct, labels, ~labels).astype(int))
 ...     result = alpha_confidence_interval(ratings, clusters=questions)
 ...     hits["effective clusters"] += result.low <= 0.567 <= result.high
-...     margin = 2.045 * result.stderr / (1 - result.alpha**2)  # Student's t with 30 - 1 degrees of freedom
-...     low, high = np.tanh(np.arctanh(result.alpha) + np.array([-margin, margin]))
-...     hits["all clusters"] += bool(low <= 0.567 <= high)
+...     theta = (1 + 2 * result.alpha) / (1 - result.alpha)  # the scale of Hughes (2022) for three raters
+...     margin = 2.045 * result.stderr * 3 / ((1 + 2 * result.alpha) * (1 - result.alpha))  # t with 30 - 1 degrees
+...     low, high = theta * np.exp([-margin, margin])
+...     hits["all clusters"] += bool((low - 1) / (low + 2) <= 0.567 <= (high - 1) / (high + 2))
 >>> {name: count / 1000 for name, count in hits.items()}
-{'all clusters': 0.87, 'effective clusters': 1.0}
+{'all clusters': 0.872, 'effective clusters': 0.999}
 
 ```
 
@@ -202,9 +203,9 @@ The interval from all the clusters is too narrow. The one from the effective clu
 | `ordinal` | fixed weights | adds how a unit moves the ranks | Krippendorff's ordinal distance depends on how often every value occurs, so every unit changes the distances too |
 | Related units | none | sums the changes within the clusters | the same correction as in `leaderboard` ([Cameron and Miller, 2015](https://doi.org/10.3368/jhr.50.2.317), Section II) |
 | Degrees of freedom | the units less one | the [effective clusters](#uneven-clusters) less one | a few large clusters decide the standard error alone |
-| Interval | alpha ± t · stderr | the same on the scale of Fisher's z = atanh(alpha), then back | alpha ends at 1, so its errors are lopsided near 1, and alpha ± t · stderr can pass 1 |
+| Interval | alpha ± t · stderr | the same on the scale of Hughes (2022), then back | alpha ends at 1, so its errors are lopsided near 1, and alpha ± t · stderr can pass 1 |
 
-Hughes (2022) recommends such a scale and Student's t with one degree of freedom less than there are units; for two raters, his scale is Fisher's z. For more raters, it depends on their number, which has no single value when ratings are missing, so we use Fisher's z for all. The tests check that the standard error is the limit of the jackknife for every distance, with and without clusters.
+[Hughes (2022)](https://arxiv.org/abs/2210.13265) derives this scale from the ratio of two variances, θ, in Section 6: with n ratings per unit, alpha = (θ − 1) / (θ + n − 1), and log θ has a stable variance and an interval with Student's t with one degree of freedom less than there are units. When ratings are missing, n is their average number per unit, as he defines it for such data in Section 5.2. For two raters, log θ is twice Fisher's z. He takes the standard error from the jackknife, and we from its limit for many units: the tests check this for every distance, with and without clusters.
 
 The scale matters when the raters almost always agree. Three raters report one of two equally likely labels, each correctly with probability 0.98, for 100 units. The true alpha is 1 − 2 · 0.98 · 0.02 / 0.5 = 0.9216:
 
@@ -212,27 +213,28 @@ The scale matters when the raters almost always agree. Three raters report one o
 >>> from scipy.stats import t
 >>> from evalica import alpha_bootstrap
 >>> rng = np.random.default_rng(0)
->>> hits = {"Fisher's z": 0, "alpha ± t · stderr": 0, "bootstrap": 0}
+>>> hits = {"scale of Hughes": 0, "alpha ± t · stderr": 0, "bootstrap": 0}
 >>> for seed in range(1000):
 ...     labels = rng.random(100) < 0.5
 ...     ratings = pd.DataFrame(np.where(rng.random((3, 100)) < 0.98, labels, ~labels).astype(int))
 ...     result = alpha_confidence_interval(ratings)
 ...     margin = t.ppf(0.975, 99) * result.stderr
 ...     draws = alpha_bootstrap(ratings, n_resamples=500, random_state=seed)
-...     hits["Fisher's z"] += result.low <= 0.9216 <= result.high
+...     hits["scale of Hughes"] += result.low <= 0.9216 <= result.high
 ...     hits["alpha ± t · stderr"] += bool(abs(result.alpha - 0.9216) <= margin)
 ...     hits["bootstrap"] += draws.low <= 0.9216 <= draws.high
 >>> {name: count / 1000 for name, count in hits.items()}
-{"Fisher's z": 0.96, 'alpha ± t · stderr': 0.935, 'bootstrap': 0.924}
+{'scale of Hughes': 0.96, 'alpha ± t · stderr': 0.935, 'bootstrap': 0.924}
 
 ```
 
-In both rows with t, the margin is 1.98 standard errors. On the scale of Fisher's z, the standard error is divided by 1 − alpha², the derivative of atanh:
+In both rows with t, the margin is 1.98 standard errors. On the scale of Hughes, the standard error is multiplied by the derivative of log θ, which is 3 / ((1 + 2 · alpha) · (1 − alpha)) for three raters:
 
 ```pycon
->>> margin = t.ppf(0.975, 99) * result.stderr / (1 - result.alpha**2)
->>> low, high = np.tanh(np.arctanh(result.alpha) + np.array([-margin, margin]))
->>> bool(np.isclose(low, result.low) and np.isclose(high, result.high))
+>>> theta = (1 + 2 * result.alpha) / (1 - result.alpha)
+>>> margin = t.ppf(0.975, 99) * result.stderr * 3 / ((1 + 2 * result.alpha) * (1 - result.alpha))
+>>> low, high = theta * np.exp([-margin, margin])
+>>> bool(np.allclose([(low - 1) / (low + 2), (high - 1) / (high + 2)], [result.low, result.high]))
 True
 
 ```
@@ -259,7 +261,7 @@ All that alpha knows about the disagreement comes from the units where the rater
 ...         "units with disagreement": round(float(disagreements / n_studies), 1),
 ...     }
 >>> {f"label with {share:.0%}": coverage(share) for share in [0.02, 0.5]}
-{'label with 2%': {'covered': 0.8, 'units with disagreement': 3.0}, 'label with 50%': {'covered': 0.93, 'units with disagreement': 2.9}}
+{'label with 2%': {'covered': 0.81, 'units with disagreement': 3.0}, 'label with 50%': {'covered': 0.93, 'units with disagreement': 2.9}}
 >>> coverage(0.02, n_units=1000)
 {'covered': 0.95, 'units with disagreement': 29.5}
 
@@ -291,7 +293,7 @@ ZeroWidthWarning: the interval has no width, which does not mean that alpha is c
 
 ```
 
-The same happens when every unit changes alpha equally, for example when all the units have the same ratings, and `leaderboard` warns in the same way when none of the scores vary. Report alpha with the number of units then, or rate more units. Only alpha at −1 or below has no interval at all; it takes a custom distance, and `alpha_confidence_interval` raises a `ValueError`.
+The same happens when every unit changes alpha equally, for example when all the units have the same ratings, and `leaderboard` warns in the same way when none of the scores vary. Report alpha with the number of units then, or rate more units. Only alpha at −1 / (n − 1) or below, for n ratings per unit, has no interval at all: the raters then disagree far more than by chance, and `alpha_confidence_interval` raises a `ValueError`.
 
 ## Why the Bootstrap Resamples Whole Units
 

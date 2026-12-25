@@ -103,7 +103,7 @@
 //!
 //! assert_eq!(
 //!     format!("{:.3} ± {:.3}, 95% CI [{:.3}, {:.3}]", result.alpha, result.stderr, result.low, result.high),
-//!     "0.743 ± 0.142, 95% CI [0.246, 0.931]"
+//!     "0.743 ± 0.142, 95% CI [0.297, 0.934]"
 //! );
 //! # Ok::<(), evalica::Error>(())
 //! ```

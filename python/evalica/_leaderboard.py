@@ -400,9 +400,9 @@ def leaderboard(
     The covariance of the means is clustered (CR1), and each item is its own cluster unless the
     cluster column says otherwise. Every model is corrected by C/(C-1) with its own number of
     clusters C, as Stata's `mean, vce(cluster)` and Inspect do for one model. The covariance of
-    two models is corrected by the geometric mean of their two corrections, which keeps the matrix
-    positive semidefinite; we know of no reference that handles models with different numbers of
-    clusters, so treat the intervals of such differences with care. The degrees of freedom of the t-tests
+    two models is corrected by the geometric mean of their two corrections. Without clusters, the product of
+    the two standard deviations does the same in the t-test of Derrick et al. (2017) for samples
+    that share only some of their items. The degrees of freedom of the t-tests
     in `rank_intervals` come from the effective numbers of clusters, (sum of v)² / (sum of v²) for clusters that
     add the variances v to the score (Carter et al., 2017), where the items of a cluster share one correlation,
     estimated from the scores (Imbens and Kolesár, 2016). When each item is its own cluster, a mean has as many
@@ -444,6 +444,10 @@ def leaderboard(
         Imbens, G.W., Kolesár, M.: Robust Standard Errors in Small Samples: Some Practical Advice.
         The Review of Economics and Statistics 98(4), 701--712 (2016).
         https://doi.org/10.1162/REST_a_00552
+
+        Derrick, B., Russ, B., Toher, D., White, P.: Test Statistics for the Comparison of Means for Two Samples
+        That Include Both Paired and Independent Observations. Journal of Modern Applied Statistical Methods 16(1),
+        137--157 (2017). https://doi.org/10.22237/jmasm/1493597280
 
         Andrews, I., Kitagawa, T., McCloskey, A.: Inference on Winners.
         The Quarterly Journal of Economics 139(1), 305--358 (2024). https://doi.org/10.1093/qje/qjad043
