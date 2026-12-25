@@ -1,4 +1,4 @@
-# Bradley-Terry
+# Bradley–Terry and Newman
 
 ```{eval-rst}
 .. autofunction:: evalica.bradley_terry

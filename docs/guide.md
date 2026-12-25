@@ -6,9 +6,11 @@ A leaderboard sorted by average score says that the first model is the best. Wit
 
 Evalica reads no files. Export your harness's per-item results into a pandas table with the columns `model`, `item`, and `score`: one row per model and item, with 1 for a correct answer and 0 for a wrong one, or any other number.
 
-- **Inspect:** `inspect_ai.analysis.samples_df(logs)` gives one row per sample with its scores.
+- **Inspect:** `samples_df(logs)` of `inspect_ai.analysis` gives one row per sample, with its `id` and `epoch`, and `prepare` with `score_to_float` turns its grades into numbers; the model is in `evals_df(logs)`.
 - **lm-evaluation-harness:** run with `--log_samples` and read the per-sample JSONL files.
 - **HELM:** read `per_instance_stats.json`.
+
+Rename the columns with `rename`, and turn a table with one column per model into rows with `melt`. A table of Polars or PyArrow becomes a pandas one with its `to_pandas()`; the functions that take columns, such as `bradley_terry`, take any sequence as it is.
 
 The example below simulates four models on 400 items.
 
@@ -28,7 +30,11 @@ The example below simulates four models on 400 items.
 
 ## 2. Rank with Intervals
 
+[`lint.scores(scores)`](lint.md) tells first whether the table can support a ranking. Here it finds nothing, so rank:
+
 ```pycon
+>>> evalica.lint.scores(scores)
+()
 >>> board = evalica.leaderboard(scores)
 >>> board.to_frame().round(3)
          score    low   high  rank_low  rank_high  tied_with_leader  missing

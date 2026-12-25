@@ -12,6 +12,8 @@ Read [DESIGN.md](DESIGN.md) first: it sets the rules. This file lists only what 
 
 - A check lives in both the Python reference (`python/evalica/`) and the Rust core (`src/checks.rs` or the method's file); the WebAssembly functions in `src/wasm.rs` rely on the core. Add every new check to the `ERRORS` table in `python/evalica/test_contracts.py`, which runs it against every solver, and to the `_checks` tests of `src/wasm.rs`.
 - A new error needs a variant and `name()` in `src/error.rs`, a Python class in `python/evalica/_errors.py`, exported by `__init__.py` (and `__all__`), its mapping in `src/python.rs`, and an entry in `docs/errors.md`.
+- A new warning needs a variant and `name()` in `src/warning.rs` with the message of Python, a class in `python/evalica/_errors.py`, exported by `__init__.py` (and `__all__`), a case in `PROBLEMS` of `test_contracts.py`, and an entry in `docs/errors.md`. Give it with `warn()` of `_inputs.py`, which points at the caller's line.
+- A check behind a warning is a pure function that returns the warning or None. The methods warn with it and `lint` collects it, so a new check goes into `lint.py` and `src/lint.rs` too; `test_lint.py` compares both with what the methods do. What only a fit shows stays out of `lint`.
 - A new option on a method must reach `src/wasm.rs` with the same default, both where the options are read and in the TypeScript interfaces above them.
 
 ## Numerics

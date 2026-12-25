@@ -6,13 +6,15 @@ build-backend = "maturin"
 name = "evalica"
 version = "0.6.0rc2"
 license = "Apache-2.0"
-description = "Evalica, your favourite evaluation toolkit."
+description = "Evalica, your favourite evaluation toolkit: rankings, leaderboards with rank intervals, and annotator agreement."
 keywords = [
     "Bradley-Terry",
     "Elo",
+    "Krippendorff's alpha",
     "PageRank",
     "eigenvector",
     "evaluation",
+    "inter-rater agreement",
     "leaderboard",
     "pairwise comparisons",
     "ranking",
@@ -88,11 +90,10 @@ content-type = "text/markdown"
 evalica = "evalica.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/dustalov/evalica"
+Homepage = "https://evalica.readthedocs.io/"
 Changelog = "https://github.com/dustalov/evalica/releases"
 Issues = "https://github.com/dustalov/evalica/issues"
 Documentation = "https://evalica.readthedocs.io/"
-Download = "https://pypi.org/project/evalica/#files"
 Repository = "https://github.com/dustalov/evalica"
 
 [tool.coverage.run]
@@ -173,6 +174,9 @@ ignore = [
 ]
 "docs/conf.py" = [
     "A001",    # builtin-variable-shadowing
+    "INP001",  # implicit-namespace-package
+]
+"docs/retries.py" = [
     "INP001",  # implicit-namespace-package
 ]
 "scripts/*.py" = [

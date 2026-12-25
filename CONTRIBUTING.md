@@ -33,8 +33,9 @@ $ make test RUN=
 |---|---|
 | `python/evalica/` | The Python package; `__init__.py` lists the public names |
 | `python/evalica/_rankings.py`, `_uncertainty.py`, `_agreement.py`, `_leaderboard.py`, `_judge.py`, `_tables.py` | The public functions, by the question they answer |
+| `python/evalica/lint.py` | The checks of the data without running a method |
 | `python/evalica/_pairwise.py`, `_alpha.py` | The pure-Python reference of the methods |
-| `python/evalica/_errors.py`, `_inputs.py`, `_solver.py` | The errors, the checks of the input, and the choice between the reference and the Rust core |
+| `python/evalica/_errors.py`, `_inputs.py`, `_resampling.py`, `_solver.py` | The errors and warnings, the checks of the input, the draws of the bootstrap, and the choice between the reference and the Rust core |
 | `python/evalica/test_*.py` | The tests; `test_contracts.py` compares the implementations |
 | `src/` | The Rust core, one file per family of methods; `python.rs` binds it to Python and `wasm.rs` to JavaScript |
 | `docs/` | The documentation on [Read the Docs](https://evalica.readthedocs.io/): reference pages in Markdown, the tutorial and the case studies as notebooks |
@@ -88,9 +89,16 @@ A change of a method touches all of these places:
 
 - A check of the input goes into the Python reference and the Rust core, into the `ERRORS` table of `python/evalica/test_contracts.py`, which runs it against every implementation, and into the `_checks` tests of `src/wasm.rs`.
 - A new error needs a variant in `src/error.rs`, a Python class in `python/evalica/_errors.py`, exported by `__init__.py`, its mapping in `src/python.rs` and an entry in `docs/errors.md`.
+- A new warning needs a variant in `src/warning.rs` with the same message, a Python class in `python/evalica/_errors.py`, exported by `__init__.py`, and an entry in `docs/errors.md`. The check behind it is a function that returns the warning or nothing: the methods warn with it, and `lint` collects it, in Python and in Rust.
 - A new option on a method has the same default in Python, Rust and JavaScript (`src/wasm.rs`).
 - After changing a function exposed to Python, regenerate the type stubs with `uv run scripts/stubs.sh`.
 - The `data/*-golden.csv` files hold expected outputs. Change one only after checking it against its source, and name the source.
+
+## Releasing
+
+1. Set the version in `Cargo.toml`, `pyproject.toml` and `python/evalica/__init__.py`; `cargo check` updates `Cargo.lock`, and `python3 scripts/version.py` checks that they agree. Cargo writes a release candidate as `1.2.0-rc.1`, and Python as `1.2.0rc1`.
+2. Open a pull request. As it changes the manifests, it also builds the packages for every platform.
+3. After merging it, publish a GitHub release with the tag `v1.2.0`. The [Deploy](.github/workflows/deploy.yml) workflow then publishes to PyPI, crates.io and npm. The conda-forge package follows in [its own repository](https://github.com/conda-forge/evalica-feedstock).
 
 ## Sending a Change
 

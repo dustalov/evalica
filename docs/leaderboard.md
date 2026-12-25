@@ -1,13 +1,10 @@
-# Leaderboard
+# Leaderboards and Uncertainty
 
-`table_pairs` turns a table of scores into pairwise comparisons: on every column, the higher score wins and equal scores tie. The columns can be benchmarks or items. Levtsov & Ustalov ([2025](https://aclanthology.org/2025.acl-srw.3)) compared such rankings with the global scores and found that:
+`leaderboard` ranks models by their scores on every item; the [guide](guide.md) shows it step by step. `covariance` and `bootstrap` measure how uncertain the scores of a [pairwise method](methods.md) are. [Reading a Leaderboard](uncertainty.md) explains the result and what it assumes.
 
-- the ranking is reliable only when the scores of the models differ by more than a negligible amount;
-- many ties need more comparisons to converge, but the ranking holds up to about half of the comparisons being ties;
-- the scores of all the models must share a domain: a model that outputs only 0 and 1 beats the models that output probabilities;
-- pairwise comparisons suit measures that are hard to define, such as for text generation, while global scores suit well-defined measures.
+## Rank Intervals
 
-`rank_intervals` turns scores and their uncertainty into a leaderboard:
+`rank_intervals` turns the result of `covariance` or `bootstrap`, or any scores and their uncertainty, into a leaderboard:
 
 ```pycon
 >>> import pandas as pd
@@ -24,7 +21,9 @@ model-c   0.62         3          3             False
 
 `model-a` and `model-b` share the first place; `model-c` is clearly third.
 
-`table_pairs` turns a table of models and benchmarks into comparisons; a missing score gives no comparisons. Kendall's tau from SciPy checks whether another weighting changes the order:
+## Several Benchmarks
+
+`table_pairs` turns a table of models and benchmarks into comparisons: on every column, the higher score wins and equal scores tie, and a missing score gives no comparisons. Kendall's tau from SciPy checks whether another weighting changes the order:
 
 ```pycon
 >>> import numpy as np
@@ -47,15 +46,34 @@ Name: bradley_terry, dtype: float64
 
 ```
 
+The columns can be benchmarks or items. Levtsov & Ustalov ([2025](https://aclanthology.org/2025.acl-srw.3)) compared such rankings with the global scores and found that:
+
+- the ranking is reliable only when the scores of the models differ by more than a negligible amount;
+- many ties need more comparisons to converge, but the ranking holds up to about half of the comparisons being ties;
+- the scores of all the models must share a domain: a model that outputs only 0 and 1 beats the models that output probabilities;
+- pairwise comparisons suit measures that are hard to define, such as for text generation, while global scores suit well-defined measures.
+
+## Reference
+
 ```{eval-rst}
 .. autofunction:: evalica.leaderboard
 
 .. autofunction:: evalica.rank_intervals
 
-.. autofunction:: evalica.next_pairs
-
 .. autoclass:: evalica.Leaderboard
    :members:
+
+.. autofunction:: evalica.covariance
+
+.. autoclass:: evalica.CovarianceResult
+   :members:
+
+.. autofunction:: evalica.bootstrap
+
+.. autoclass:: evalica.BootstrapResult
+   :members:
+
+.. autofunction:: evalica.next_pairs
 
 .. autofunction:: evalica.table_pairs
 
