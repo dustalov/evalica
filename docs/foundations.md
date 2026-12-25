@@ -5,7 +5,7 @@ This page says what every number in Evalica estimates, why the method behind it 
 In short:
 
 - **The methods are standard.** Means, ratios, maximum likelihood, clustered standard errors, t-tests and Holm's correction, each with its source. The few choices of our own are [listed below](#what-we-add), with the evidence for each.
-- **The intervals are approximate.** They rest on theory for large samples. We correct them for small ones and test them by simulation, but no formula here is exact for all data.
+- **The intervals are approximate.** They rest on theory for large samples. We test them by simulation, and Evalica warns when the data are few, but no formula here is exact for all data.
 - **"Clearly better" is a claim. "Tied" is not.** The data support the first with a controlled risk of error. The second says only that they cannot tell the models apart, not that the models are equal.
 - **The mathematics covers the noise of sampling, nothing else.** A biased judge, a leaked benchmark or the wrong prompts give narrow intervals around a wrong number.
 
@@ -36,14 +36,14 @@ The closed forms in Evalica follow one recipe. The *effect* of an item, or of a 
 C / (C − 1) · Σ over clusters (Σ effects within the cluster)²
 ```
 
-and the covariance of two scores multiplies the sums of the one by those of the other. Without clusters, every item is a cluster. For a mean, the effect of an item is (score − mean) / n, and the recipe gives the usual variance of a mean, s² / n; the standard error is its square root. The other methods differ in the effect, and a few [add a correction](#what-we-add) for small samples:
+and the covariance of two scores multiplies the sums of the one by those of the other. Without clusters, every item is a cluster. For a mean, the effect of an item is (score − mean) / n, and the recipe gives the usual variance of a mean, s² / n; the standard error is its square root. The other methods differ in the effect:
 
 | Score | Effect of one item or vote | Source |
 |---|---|---|
 | Mean | (y − mean) / n | textbook |
 | Ratio R of the sums of y and x | (y − R · x) / Σx | Cochran (1977), *Sampling Techniques*, Chapter 6 |
 | Bradley–Terry, Newman | the inverse of the information times the score function, which gives the sandwich estimator | [White (1982)](https://doi.org/10.2307/1912526) |
-| Counting, average win rate, eigenvector, PageRank | the derivative with respect to the weight of the vote | [Efron (1981)](https://doi.org/10.1093/biomet/68.3.589) |
+| Counting, eigenvector, PageRank | the derivative with respect to the weight of the vote | [Efron (1981)](https://doi.org/10.1093/biomet/68.3.589) |
 | Judge correction | the sum of the effects on its two means | [Angelopoulos et al. (2023)](https://arxiv.org/abs/2311.01453) |
 | Krippendorff's alpha | the derivative with respect to the weight of the unit | [Gwet (2015)](https://www.researchgate.net/publication/267823285), [corrected](agreement.md#where-the-formula-comes-from) |
 
@@ -52,18 +52,18 @@ and the covariance of two scores multiplies the sums of the one by those of the 
 **When it is not.** The recipe needs independent clusters, many of them, and none that decides the result alone. The intervals are too narrow when
 
 - items or votes are related and nobody said so: pass [clusters](uncertainty.md#dependent-items);
-- there are few clusters, or one of them is most of the data: Evalica widens the intervals and warns, but [collect more](uncertainty.md#dependent-items);
+- there are few clusters, or one of them is most of the data: Evalica [counts the effective ones](uncertainty.md#dependent-items) and warns, but [collect more](uncertainty.md#dependent-items);
 - the data depend on each other in two ways at once, such as votes that share a user *and* a prompt: Evalica takes one kind of cluster at a time, and the estimator for both ([Cameron et al., 2011](https://doi.org/10.1198/jbes.2010.07136)) is not here. Try both kinds and take the wider interval as the least that the data allow: with equal parts of the noise from users and from prompts, it has only half of the variance.
 
 ## From Standard Errors to Claims
 
 For every two models, two one-sided t-tests ask whether the first is better than the second, and the second than the first. We use Student's t rather than the normal distribution, because with few clusters the standard error is itself uncertain. Its degrees of freedom are the [effective number of clusters](uncertainty.md#dependent-items) less one.
 
-**Why it is right.** Take the mean of independent normal values, which may all have different variances. The t-test with one degree of freedom less than their number then makes no more false claims than its level says, for one-sided levels up to 4.2%, which are two-sided ones up to 8.3% ([Bakirov and Székely, 2006](https://doi.org/10.1007/s10958-006-0366-5)). This carries over to estimates made in each cluster separately, if the clusters are large ([Ibragimov and Müller, 2010](https://doi.org/10.1198/jbes.2009.08046)). At the default confidence level of 95%, no claim about ranks has a one-sided level above 2.5%. The theorem weighs all the clusters equally, and Evalica fits all of them together. For clusters of different sizes there is no such guarantee; counting the effective ones is an approximation, supported by [simulation](uncertainty.md#dependent-items).
+**Why it is right.** Take the mean of independent normal values, which may all have different variances. The t-test with one degree of freedom less than their number then makes no more false claims than its level says, for one-sided levels up to 4.2%, which are two-sided ones up to 8.3% ([Bakirov and Székely, 2006](https://doi.org/10.1007/s10958-006-0366-5)). This carries over to estimates made in each cluster separately, if the clusters are large ([Ibragimov and Müller, 2010](https://doi.org/10.1198/jbes.2009.08046)). At the default confidence level of 95%, no claim about ranks has a one-sided level above 2.5%. The theorem weighs all the clusters equally, and Evalica fits all of them together. For clusters of different sizes there is no such guarantee. Counting the effective ones is an approximation. [MacKinnon and Webb (2017)](https://doi.org/10.1002/jae.2508) test it in simulated regressions: it usually improves on counting all the clusters, but it is not always reliable. With very uneven clusters, it is too cautious, so it can miss real differences; in some designs, it makes somewhat too many false claims. They prefer the wild cluster bootstrap, which Evalica does not have. We [simulate our use of it](uncertainty.md#dependent-items) on leaderboards.
 
 **When it is not.** The t-test is sensitive to lopsided data, and the more so, the smaller the level:
 
-- Nearly perfect scores are lopsided, and so are costs and latencies. Evalica [adds pseudo-items](uncertainty.md#few-items-and-perfect-scores), which brings the false claims below 5% in our simulations.
+- Nearly perfect scores are lopsided, and so are costs and latencies. This matters most when one model has far fewer items than another: in our simulation, up to 24% of the leaderboards had a false claim with 30 items against 1,000, and at most 7% with 300. Evalica [warns below 300 items](uncertainty.md#few-items-and-perfect-scores), and does not compare a model whose scores never vary with one that has more items or clusters.
 - With many models, there are many tests, and each must pass a tiny level: with 100 models, the first of 9,900 tests must reach 0.0005% on one side. The t-test keeps its accuracy only while the logarithm of the number of tests is small compared with the cube root of the number of independent items or clusters, and only if the tails of the scores are not too long ([Fan et al., 2007](https://doi.org/10.1198/016214507000000969); [Delaigle et al., 2011](https://doi.org/10.1111/j.1467-9868.2010.00761.x)). For 9,900 tests, the logarithm is 9.2, and the cube root of 1,000 items is 10. So with that many models and lopsided scores, even a thousand items are not many: take the claims as approximate, or rank fewer models.
 
 ## From Claims to Ranks
@@ -133,7 +133,7 @@ Two options change what is estimated:
 
 ### Average Win Rate and Counting
 
-These describe the votes and assume no model, but they do not correct for the opponents: a model that met only weak ones looks strong. Use `average_win_rate` only when every model met the same opponents, and `counting` only when it also met them equally often. The [correction for few votes](uncertainty.md#few-comparisons) fixes the standard error, not this.
+These describe the votes and assume no model, but they do not correct for the opponents: a model that met only weak ones looks strong. Use `average_win_rate` only when every model met the same opponents, and `counting` only when it also met them equally often. The uncertainty of `average_win_rate` comes from the bootstrap, and with a few votes for a pair, above all when one model won them all, it is [far too small](uncertainty.md#few-comparisons). Evalica warns about this; `bradley_terry` does better.
 
 ### Eigenvector and PageRank
 
@@ -174,7 +174,7 @@ The interval is for *these* raters on other units, not for other raters. It is c
 
 ### The Bootstrap
 
-`bootstrap` draws the votes, or whole clusters of them, again with replacement and refits. It rests on the same theory as the closed forms and assumes the same independent clusters, so it is no remedy for few of them. Its `low` and `high` are percentiles of the draws, which are not widened for few clusters; the ranks are. Prefer `covariance` where it exists: it is as good for large samples, needs no seed, and [allows for few votes](uncertainty.md#few-comparisons) in the average win rate. Use `bootstrap` for `elo`, for your own methods, and to check a closed form.
+`bootstrap` draws the votes, or whole clusters of them, again with replacement and refits. It rests on the same theory as the closed forms and assumes the same independent clusters, so it is no remedy for few of them. Its `low` and `high` are percentiles of the draws, which are not widened for few clusters; the ranks are. Prefer `covariance` where it exists: it is as good for large samples and needs no seed. Use `bootstrap` for `average_win_rate`, for `elo`, for your own methods, and to check a closed form.
 
 ### Collecting until It Is Clear
 
@@ -190,12 +190,10 @@ Where the literature stops, we had to choose. None of these choices has a theore
 
 | Our choice | It extends | The evidence |
 |---|---|---|
-| Pseudo-items for any score, for ratios and for whole clusters | [Agresti and Coull (1998)](https://doi.org/10.1080/00031305.1998.10480550) for one proportion, [Agresti and Caffo (2000)](https://doi.org/10.1080/00031305.2000.10474560) for two | exact coverage for right and wrong answers, simulation for stars, log-normal scores and few human labels: [Few Items](uncertainty.md#few-items-and-perfect-scores). With few clusters or an extreme outlier, wider than needed. The lowest and the highest score come from the data, so if all the scores of all the models are equal, nothing is added, and Evalica warns |
-| Effective clusters for every difference of every method, rounded down, at least 2 | [Carter et al. (2017)](https://doi.org/10.1162/REST_a_00639) and [Imbens and Kolesár (2016)](https://doi.org/10.1162/REST_a_00552) for regression | uneven clusters, and groups of models linked by few users: [Dependent Items](uncertainty.md#dependent-items) |
+| No claim about a model whose scores never vary, when it has fewer items or clusters than the other, or when its human scores never vary | the t-test, which needs a variance | models with 30 and with 1,000 items: [Few Items](uncertainty.md#few-items-and-perfect-scores); 15 human scores per model, in the tests |
+| Effective clusters for every difference of every method, rounded down, at least 2 | [Carter et al. (2017)](https://doi.org/10.1162/REST_a_00639) and [Imbens and Kolesár (2016)](https://doi.org/10.1162/REST_a_00552) for regression, tested by [MacKinnon and Webb (2017)](https://doi.org/10.1002/jae.2508) | uneven clusters, and groups of models linked by few users: [Dependent Items](uncertainty.md#dependent-items) |
 | Two models with different numbers of clusters: the smaller number for t, the geometric mean of the two corrections C / (C − 1) | Welch's test, for separate samples; the geometric mean keeps the covariance valid | models with 30 and with 1,000 items: [Few Items](uncertainty.md#few-items-and-perfect-scores); missing results, in the tests |
-| Two extra wins and losses for every pair in the average win rate, at any confidence level | Agresti and Coull (1998), at 95% | coverage for 3 to 50 votes per pair: [Few Comparisons](uncertainty.md#few-comparisons) |
 | C / (C − 1) from the human scores in the judge correction | the classical estimate, which it must equal for a useless judge ([Judges](uncertainty.md#judges)) | 15 human scores per model, in the tests |
-| `low` and `high` always contain the score | the corrected interval, which can miss a score near 0 or 1 | it can only make the interval wider |
 | No strengths for groups linked by less than 0.001% of their votes | the condition of Ford (1957), which asks for one | below it, the iterations [stop too early](methods.md#start-with-bradleyterry) |
 | No more degrees of freedom than draws less one | the R package [survey](https://cran.r-project.org/package=survey) | few draws: [Few Draws](uncertainty.md#few-draws) |
 | Fisher's z for alpha with any number of raters | [Hughes (2022)](https://arxiv.org/abs/2210.13265), whose scale is Fisher's z for two raters | coverage for three raters: [Where the Formula Comes From](agreement.md#where-the-formula-comes-from) |

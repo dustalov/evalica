@@ -115,7 +115,7 @@ def test_comparisons_find_what_the_methods_report(data: Votes) -> None:
 @example(Votes([0, 1, 2, 3, 4], [1, 2, 3, 4, 0], [Winner.X] * 5, None, None), "bradley_terry", "bootstrap")
 @settings(deadline=None)
 def test_comparisons_find_what_the_intervals_report(data: Votes, name: str, function: str) -> None:
-    if (function, name) == ("covariance", "elo"):
+    if function == "covariance" and name in {"average_win_rate", "elo"}:
         return
 
     findings = lint.comparisons(data.xs, data.ys, data.winners, weights=data.weights, clusters=data.clusters)

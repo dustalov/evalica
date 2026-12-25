@@ -941,7 +941,7 @@ def test_bootstrap_of_one_sided_pairs(solver: SolverName) -> None:
         return [item.message for item in caught if isinstance(item.message, evalica.OneSidedPairsWarning)]
 
     (warning,) = bootstrap(evalica.average_win_rate, one_sided)
-    assert str(warning).startswith("no resample changes a win rate of 0 or 1, as in 2 of the pairs")
+    assert str(warning).startswith("a win rate of 0 or 1, as in 2 of the pairs, seems to have no variance")
     assert warning.pairs == [("b", "c"), ("c", "a")]
     assert not bootstrap(evalica.average_win_rate, mixed)
     assert not bootstrap(evalica.counting, one_sided)

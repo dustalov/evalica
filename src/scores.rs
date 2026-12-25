@@ -1,6 +1,6 @@
 //! Ranks models by their scores on the items of a benchmark.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Zip};
 
@@ -59,19 +59,12 @@ pub struct Leaderboard {
     pub effective_clusters: Vec<usize>,
 }
 
-/// The numerator and the denominator of an item for every model.
-type Item = (Array1<f64>, Array1<f64>);
-
 /// The ratio of two sums over the items for every model; a mean has the denominators 1.
 struct Ratio {
     /// The numerators, models × items, 0 where the model has no score.
     numerators: Array2<f64>,
     /// The denominators, models × items, 0 where the model has no score.
     denominators: Array2<f64>,
-    /// The item in the data that lowers the ratio of each model the most.
-    lowest: Item,
-    /// The item that raises it the most.
-    highest: Item,
 }
 
 impl Ratio {
@@ -107,6 +100,8 @@ pub(crate) struct Checked {
     pub(crate) n_clusters: Vec<usize>,
     /// The effective clusters of every model.
     pub(crate) effective_clusters: Vec<usize>,
+    /// Whether the scores are proportions of independent items: every item is 0 or 1 and its own cluster.
+    pub(crate) proportions: bool,
     /// The share of the items without a score of every model.
     missing: Array1<f64>,
 }
@@ -200,19 +195,6 @@ fn residual(value: f64, fitted: f64) -> f64 {
     }
 }
 
-/// The position of the smallest value, the first one of equal values.
-fn smallest(values: impl Iterator<Item = f64>) -> usize {
-    let mut best = (0, f64::INFINITY);
-
-    for (position, value) in values.enumerate() {
-        if value < best.1 {
-            best = (position, value);
-        }
-    }
-
-    best.0
-}
-
 /// The ratio of the scores of every model after checking that each has enough of them.
 fn ratio(
     scores: &ArrayView2<f64>,
@@ -237,58 +219,20 @@ fn ratio(
         || present.mapv(|present| f64::from(u8::from(present))),
         kept,
     );
-    let totals = denominators.sum_axis(Axis(1));
 
-    if !totals.iter().all(|&total| total > 0.0) {
+    if !denominators
+        .sum_axis(Axis(1))
+        .iter()
+        .all(|&total| total > 0.0)
+    {
         return Err(Error::Value(
             "every model needs a positive sum of denominators".to_owned(),
         ));
     }
 
-    // Of the items with the same denominator, only the smallest and the largest numerators can be the extremes.
-    let mut extremes: BTreeMap<u64, (f64, f64)> = BTreeMap::new();
-
-    Zip::from(&numerators)
-        .and(&denominators)
-        .and(present)
-        .for_each(|&amount, &size, &present| {
-            if present {
-                // The bits of non-negative numbers have their order; adding 0 turns -0 into 0.
-                let (low, high) = extremes
-                    .entry((size + 0.0).to_bits())
-                    .or_insert((amount, amount));
-                *low = low.min(amount);
-                *high = high.max(amount);
-            }
-        });
-
-    let items: Vec<(f64, f64, f64)> = extremes
-        .into_iter()
-        .map(|(size, (low, high))| (f64::from_bits(size), low, high))
-        .collect();
-    let point = numerators.sum_axis(Axis(1)) / totals;
-    // An item moves the ratio R by the residual y - R x (Cochran, 1977, Chapter 6).
-    let lowest = point.mapv(|ratio| {
-        let (size, low, _) = items[smallest(items.iter().map(|(size, low, _)| low - ratio * size))];
-        (low, size)
-    });
-    let highest = point.mapv(|ratio| {
-        let (size, _, high) =
-            items[smallest(items.iter().map(|(size, _, high)| ratio * size - high))];
-        (high, size)
-    });
-    let unzipped = |items: Array1<(f64, f64)>| {
-        (
-            items.mapv(|(amount, _)| amount),
-            items.mapv(|(_, size)| size),
-        )
-    };
-
     Ok(Ratio {
         numerators,
         denominators,
-        lowest: unzipped(lowest),
-        highest: unzipped(highest),
     })
 }
 
@@ -379,9 +323,6 @@ fn corrected(
                 .collect();
             judge_weight(&pairs, &rest)
         });
-    let scores = || judge.iter().chain(human).filter(|score| !score.is_nan());
-    let lowest = scores().copied().fold(f64::INFINITY, f64::min);
-    let highest = scores().copied().fold(f64::NEG_INFINITY, f64::max);
 
     // Angelopoulos et al. (2023), arXiv:2311.01453, Example 6.1: the mean estimate for a given weight.
     let weighted = judge.mapv(|score| if score.is_nan() { 0.0 } else { score })
@@ -400,22 +341,16 @@ fn corrected(
     let alone = Zip::from(&weighted)
         .and(&unlabelled)
         .map_collect(|&judge, &unlabelled| if unlabelled { judge } else { 0.0 });
-    let ones = || Array1::ones(weights.len());
     let sizes = |present: &Array2<bool>| present.mapv(|present| f64::from(u8::from(present)));
 
     Ok(vec![
-        // The judge disagrees with the humans the most in the two extreme items.
         Ratio {
             numerators: differences,
             denominators: sizes(labelled),
-            lowest: (weights.mapv(|weight| lowest - weight * highest), ones()),
-            highest: (weights.mapv(|weight| highest - weight * lowest), ones()),
         },
         Ratio {
             numerators: alone,
             denominators: sizes(&unlabelled),
-            lowest: (weights.mapv(|weight| weight * lowest), ones()),
-            highest: (weights.mapv(|weight| weight * highest), ones()),
         },
     ])
 }
@@ -469,6 +404,14 @@ impl Checked {
             ));
         }
 
+        let independent = clusters.iter().max().map_or(0, |&code| code + 1) == n_items;
+        let proportions = independent
+            && scores.denominators.is_none()
+            && scores.human.is_none()
+            && scores
+                .scores
+                .iter()
+                .all(|&score| score.is_nan() || [0.0, 1.0].contains(&score));
         let missing = present.map_axis(Axis(1), |row| {
             1.0 - row.iter().filter(|&&present| present).count() as f64 / n_items as f64
         });
@@ -478,42 +421,30 @@ impl Checked {
             clusters,
             n_clusters,
             effective_clusters,
+            proportions,
             missing,
         })
     }
 
     /// The scores of the models with their clustered covariance.
-    ///
-    /// With `extra`, every ratio also has that many clusters of copies of its lowest and of its highest item, each
-    /// with as many items as its average cluster. Agresti and Coull (1998) add successes and failures to one
-    /// proportion, and Agresti and Caffo (2000) one of each to both of two; for other scores, this is our extension,
-    /// which the documentation tests by simulation.
-    pub(crate) fn estimated(&self, extra: f64) -> (Array1<f64>, Array2<f64>) {
+    pub(crate) fn estimated(&self) -> (Array1<f64>, Array2<f64>) {
         let n_models = self.n_clusters.len();
         let n_clusters = self.clusters.iter().max().map_or(0, |&code| code + 1);
         let mut point = Array1::<f64>::zeros(n_models);
-        let mut variance = Array1::<f64>::zeros(n_models);
         let mut sums = Array2::<f64>::zeros((n_models, n_clusters));
 
         for ratio in &self.ratios {
-            let (own, _) = ratio.count_clusters(&self.clusters);
-
             for model in 0..n_models {
                 let numerators = ratio.numerators.row(model);
                 let denominators = ratio.denominators.row(model);
-                let n_items = denominators.iter().filter(|&&size| size != 0.0).count();
+                let total = denominators.sum();
 
                 // A ratio without items, such as the judge scores when humans scored every item, adds nothing.
-                if n_items == 0 {
+                if total <= 0.0 {
                     continue;
                 }
 
-                let average = n_items as f64 / own[model].max(1) as f64;
-                let copies = extra * average;
-                let (low, low_size) = (ratio.lowest.0[model], ratio.lowest.1[model]);
-                let (high, high_size) = (ratio.highest.0[model], ratio.highest.1[model]);
-                let total = denominators.sum() + copies * (low_size + high_size);
-                let part = (numerators.sum() + copies * (low + high)) / total;
+                let part = numerators.sum() / total;
 
                 // Cochran (1977), Chapter 6: the linearised variance of a ratio comes from the residuals y - R x.
                 for ((amount, size), &cluster) in
@@ -522,10 +453,6 @@ impl Checked {
                     sums[[model, cluster]] += residual(*amount, part * size) / total;
                 }
 
-                variance[model] += extra
-                    * (average / total).powi(2)
-                    * (residual(low, part * low_size).powi(2)
-                        + residual(high, part * high_size).powi(2));
                 point[model] += part;
             }
         }
@@ -534,12 +461,9 @@ impl Checked {
         let correction: Array1<f64> = self
             .n_clusters
             .iter()
-            .map(|&count| {
-                let count = count as f64 + 2.0 * extra;
-                (count / (count - 1.0)).sqrt()
-            })
+            .map(|&count| (count as f64 / (count as f64 - 1.0)).sqrt())
             .collect();
-        let mut covariance = sums.dot(&sums.t()) + Array2::from_diag(&variance);
+        let mut covariance = sums.dot(&sums.t());
 
         for ((i, j), value) in covariance.indexed_iter_mut() {
             *value *= correction[i] * correction[j];
@@ -547,6 +471,24 @@ impl Checked {
 
         (point, covariance)
     }
+}
+
+/// The interval of Wilson (1927) for a share of successes among `n` items.
+///
+/// Brown, L.D., Cai, T.T., `DasGupta`, A.: Interval Estimation for a Binomial Proportion.
+/// Statistical Science 16(2), 101--133 (2001). <https://doi.org/10.1214/ss/1009213286>
+fn wilson(share: f64, n: usize, confidence_level: f64) -> (f64, f64) {
+    let n = n as f64;
+    let square = ndtri((1.0 - confidence_level) / 2.0).powi(2);
+    let centre = (share + square / (2.0 * n)) / (1.0 + square / n);
+    let variance = square * share * (1.0 - share) / n + (square / (2.0 * n)).powi(2);
+    let margin = variance.sqrt() / (1.0 + square / n);
+
+    // The interval contains the share and stays in [0, 1], but for the rounding errors.
+    (
+        (centre - margin).clamp(0.0, share),
+        (centre + margin).clamp(share, 1.0),
+    )
 }
 
 /// The standard errors of the scores, 0 when only rounding errors are left of them.
@@ -569,22 +511,17 @@ pub(crate) fn stderr_of(scores: &ArrayView1<f64>, covariance: &ArrayView2<f64>) 
 /// word error rate, give the `denominators`: the score is the sum of the numerators over that of the denominators, and
 /// its uncertainty comes from the delta method. The covariance of the scores is clustered (Cameron and Miller, 2015),
 /// and Student's t has one degree of freedom less than the effective number of clusters (Carter et al., 2017).
-/// The intervals and the tests behind the ranks, but not the scores, count every model with more items that have
-/// the lowest and the highest score in the data, or with clusters of the average size, which allows for a model that
-/// solves all of a few items: half of the squared normal quantile of each for the intervals, or two at 95%, as Agresti
-/// and Coull (1998) do for one proportion, and one of each for the tests, as Agresti and Caffo (2000) do for two.
-/// The intervals are pointwise: they do not allow for the choice of the best of several models, whose score is too high
-/// on average (Andrews et al., 2024).
+/// When every score in the data is 0 or 1 and every item is its own cluster, the intervals are those of Wilson (1927) for
+/// a proportion, one of those that Brown et al. (2001) recommend, as the one with t is too narrow near 0 and 1. They are
+/// pointwise: they do not allow for the choice of the best of several models, whose score is too high on average
+/// (Andrews et al., 2024).
+///
+/// A model that solves all of its few items seems to have no variance. So when the scores of a model do not vary and it
+/// has fewer items, or clusters, than another, the two are not compared. When its human scores do not vary, it is not
+/// compared at all, as they do not show how well the judge follows them.
 ///
 /// The `human` scores correct those of a judge with PPI++ (Angelopoulos et al., 2023). Their items must be a random
 /// sample of all, which no code can check.
-///
-/// Agresti, A., Coull, B.A.: Approximate Is Better than "Exact" for Interval Estimation of Binomial Proportions.
-/// The American Statistician 52(2), 119--126 (1998). <https://doi.org/10.1080/00031305.1998.10480550>
-///
-/// Agresti, A., Caffo, B.: Simple and Effective Confidence Intervals for Proportions and Differences of Proportions
-/// Result from Adding Two Successes and Two Failures. The American Statistician 54(4), 280--288 (2000).
-/// <https://doi.org/10.1080/00031305.2000.10474560>
 ///
 /// Andrews, I., Kitagawa, T., `McCloskey`, A.: Inference on Winners.
 /// The Quarterly Journal of Economics 139(1), 305--358 (2024). <https://doi.org/10.1093/qje/qjad043>
@@ -592,11 +529,18 @@ pub(crate) fn stderr_of(scores: &ArrayView1<f64>, covariance: &ArrayView2<f64>) 
 /// Angelopoulos, A.N., Duchi, J.C., Zrnic, T.: PPI++: Efficient Prediction-Powered Inference (2023).
 /// <https://arxiv.org/abs/2311.01453>
 ///
+/// Brown, L.D., Cai, T.T., `DasGupta`, A.: Interval Estimation for a Binomial Proportion.
+/// Statistical Science 16(2), 101--133 (2001). <https://doi.org/10.1214/ss/1009213286>
+///
 /// Cameron, A.C., Miller, D.L.: A Practitioner's Guide to Cluster-Robust Inference.
 /// Journal of Human Resources 50(2), 317--372 (2015). <https://doi.org/10.3368/jhr.50.2.317>
 ///
 /// Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster Heterogeneity.
 /// The Review of Economics and Statistics 99(4), 698--709 (2017). <https://doi.org/10.1162/REST_a_00639>
+///
+/// Wilson, E.B.: Probable Inference, the Law of Succession, and Statistical Inference.
+/// Journal of the American Statistical Association 22(158), 209--212 (1927).
+/// <https://doi.org/10.1080/01621459.1927.10502953>
 ///
 /// # Errors
 ///
@@ -611,47 +555,43 @@ pub fn leaderboard(
     check_confidence_level(confidence_level)?;
 
     let checked = Checked::new(scores)?;
-    let estimated = |extra: f64| {
-        let (point, covariance) = checked.estimated(extra);
+    let (point, covariance) = checked.estimated();
 
-        if !point.iter().all(|score| score.is_finite()) {
-            return Err(Error::Value("scores must be finite".to_owned()));
-        }
+    if !point.iter().all(|score| score.is_finite()) {
+        return Err(Error::Value("scores must be finite".to_owned()));
+    }
 
-        if !covariance.iter().all(|value| value.is_finite()) {
-            return Err(Error::Value("cov must be finite".to_owned()));
-        }
+    if !covariance.iter().all(|value| value.is_finite()) {
+        return Err(Error::Value("cov must be finite".to_owned()));
+    }
 
-        Ok((point, covariance))
+    // Human scores that do not vary do not show how well the judge follows them.
+    let fixed = |i: usize, j: usize| {
+        covariance[[i, i]] <= 0.0
+            && (scores.human.is_some() || checked.n_clusters[i] < checked.n_clusters[j])
     };
-    let ranked = |extra: f64| {
-        let (point, covariance) = estimated(extra)?;
+    let CovarianceRanks {
+        ranks,
+        mut low,
+        mut high,
+    } = rank_checked_covariance(
+        &point.view(),
+        &covariance.view(),
+        Some(&checked.effective_clusters),
+        |i, j| fixed(i, j) || fixed(j, i),
+        confidence_level,
+        simultaneous,
+    )?;
+    let stderr = stderr_of(&point.view(), &covariance.view());
 
-        rank_checked_covariance(
-            &point.view(),
-            &covariance.view(),
-            Some(&checked.effective_clusters),
-            confidence_level,
-            simultaneous,
-        )
-    };
-
-    // Agresti and Coull (1998), doi:10.1080/00031305.1998.10480550: half of the squared quantile, or two at 95%.
-    let extra = ndtri((1.0 - confidence_level) / 2.0).powi(2) / 2.0;
-    let CovarianceRanks { low, high, .. } = ranked(extra)?;
-    let CovarianceRanks { ranks, .. } = ranked(1.0)?;
-    let (scores, covariance) = estimated(0.0)?;
-    let stderr = stderr_of(&scores.view(), &covariance.view());
-    // The copies move the centre away from the score; an interval that also contains the score covers no less.
-    let low = Zip::from(&low)
-        .and(&scores)
-        .map_collect(|low, score| low.min(*score));
-    let high = Zip::from(&high)
-        .and(&scores)
-        .map_collect(|high, score| high.max(*score));
+    if checked.proportions {
+        for (model, &n) in checked.n_clusters.iter().enumerate() {
+            (low[model], high[model]) = wilson(point[model], n, confidence_level);
+        }
+    }
 
     Ok(Leaderboard {
-        scores,
+        scores: point,
         stderr,
         low,
         high,
@@ -699,11 +639,12 @@ mod tests {
                 plain,
                 [0.75, 0.428_571_428_571_428_55, 0.142_857_142_857_142_85],
                 [
-                    0.330_927_377_169_787_1,
-                    0.065_548_719_275_720_15,
-                    -0.076_638_509_872_467_29,
+                    0.409_275_430_310_168_9,
+                    0.158_219_855_251_469_7,
+                    0.025_679_624_344_743_55,
                 ],
                 [8, 7, 7],
+                array![0, 0, 1],
             ),
             (
                 ItemScores {
@@ -712,11 +653,12 @@ mod tests {
                 },
                 [0.75, 0.428_571_428_571_428_55, 0.142_857_142_857_142_85],
                 [
-                    0.125_904_938_015_405_6,
-                    -0.135_750_485_640_675_38,
-                    -0.384_180_007_976_625_94,
+                    0.290_653_442_240_730_3,
+                    0.077_334_471_040_860_28,
+                    -0.448_362_754_995_398_2,
                 ],
                 [4, 4, 4],
+                array![0, 0, 0],
             ),
             (
                 ItemScores {
@@ -725,11 +667,12 @@ mod tests {
                 },
                 [0.25, 0.130_434_782_608_695_65, 0.047_619_047_619_047_616],
                 [
-                    0.020_535_525_548_796_535,
-                    -0.030_930_875_537_829_666,
-                    -0.099_669_368_436_742_61,
+                    0.044_912_037_788_610_9,
+                    -0.044_663_143_125_271_25,
+                    -0.122_082_210_116_570_6,
                 ],
                 [8, 7, 7],
+                array![0, 0, 0],
             ),
             (
                 ItemScores {
@@ -738,15 +681,16 @@ mod tests {
                 },
                 [0.5, 0.718_75, 0.25],
                 [
-                    -0.192_578_593_632_067_36,
-                    -0.023_527_393_891_001_003,
-                    -0.215_761_481_708_298_18,
+                    -0.339_957_603_718_151_2,
+                    -0.015_815_619_663_237_8,
+                    -0.545_611_576_320_926_9,
                 ],
                 [4, 4, 4],
+                array![0, 0, 0],
             ),
         ];
 
-        for (scores, expected, low, n_clusters) in cases {
+        for (scores, expected, low, n_clusters, better) in cases {
             let result = leaderboard(&scores, 0.95, false).unwrap();
 
             for model in 0..3 {
@@ -755,7 +699,7 @@ mod tests {
             }
 
             assert_eq!(result.missing, array![0.0, 0.125, 0.125]);
-            assert_eq!(result.ranks.n_better, array![0, 0, 0]);
+            assert_eq!(result.ranks.n_better, better);
             assert_eq!(result.n_clusters, n_clusters);
         }
     }
@@ -785,6 +729,41 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_perfect_scores_on_fewer_items_give_no_claims() {
+        let perfect = |n_items: usize| {
+            Array2::from_shape_fn((2, 80), |(model, item)| match model {
+                0 if item < n_items => 1.0,
+                0 => N,
+                _ => f64::from(u8::from(item % 2 == 0)),
+            })
+        };
+        let better = |scores: &ItemScores| {
+            let ranks = leaderboard(scores, 0.95, true).unwrap().ranks;
+            ranks.better.iter().any(|&better| better)
+        };
+        let (few, all) = (perfect(20), perfect(80));
+
+        assert!(!better(&ItemScores::new(&few)));
+        assert!(better(&ItemScores::new(&all)));
+
+        // Human scores that do not vary say nothing about the judge.
+        let half = perfect(40).mapv(|score| if score.is_nan() { 1.0 } else { score });
+        assert!(!better(&ItemScores {
+            human: Some(half.view()),
+            ..ItemScores::new(&half)
+        }));
+
+        let bounds = leaderboard(&ItemScores::new(&few), 0.95, true).unwrap();
+        // Wilson (1927): of n successes in n, the lower bound is n / (n + z²).
+        assert_abs_diff_eq!(
+            bounds.low[0],
+            20.0 / (20.0 + ndtri(0.025).powi(2)),
+            epsilon = 1e-12
+        );
+        assert_abs_diff_eq!(bounds.high[0], 1.0);
     }
 
     #[test]

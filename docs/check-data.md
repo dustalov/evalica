@@ -103,7 +103,7 @@ Malformed input, such as columns of different lengths, raises an error, as every
 | `SmallSampleWarning` | An interval rests on too few items, units, or [clusters](uncertainty.md#dependent-items). | More of them, not more votes per cluster |
 | `FewDisagreementsWarning` | The raters disagree in too few units to tell how often they do, or a judge and an annotator on too few items. | More units or items |
 | `ZeroWidthWarning` | The scores or ratings do not vary, so an interval would have no width. | More items; the interval does not mean certainty |
-| `OneSidedPairsWarning` | One element won every comparison of a pair, which no resample changes. | `covariance` instead of `bootstrap` for the average win rate |
+| `OneSidedPairsWarning` | One element won every comparison of a pair, so its win rate seems to have no variance. | `bradley_terry`, or more comparisons of these pairs |
 
 `lint.ratings` takes the `distance` of `alpha`, which decides how much every unit counts.
 

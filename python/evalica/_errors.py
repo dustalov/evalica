@@ -252,7 +252,7 @@ class FewDisagreementsWarning(AssumptionWarning):
 
 class OneSidedPairsWarning(AssumptionWarning):
     """
-    One element won every comparison of a pair, which no resample of the bootstrap changes.
+    One element won every comparison of a pair, so that their win rates seem to have no variance.
 
     Attributes:
         pairs: The pairs, each with the winner first.
@@ -273,8 +273,8 @@ class OneSidedPairsWarning(AssumptionWarning):
     def __str__(self) -> str:
         """Return the message."""
         return (
-            f"no resample changes a win rate of 0 or 1, as in {len(self.pairs)} of the pairs, so the intervals can be "
-            "too narrow; covariance corrects this"
+            f"a win rate of 0 or 1, as in {len(self.pairs)} of the pairs, seems to have no variance, so the intervals "
+            "can be far too narrow; consider bradley_terry"
         )
 
 

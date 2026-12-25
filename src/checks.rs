@@ -57,7 +57,7 @@ pub fn self_comparisons(comparisons: &Comparisons) -> Option<Warning> {
     })
 }
 
-/// Warns when one element won every comparison of a pair, so that no resample of the bootstrap changes its win rate.
+/// Warns when one element won every comparison of a pair, so that its win rate seems to have no variance.
 ///
 /// # Errors
 ///
@@ -122,7 +122,7 @@ pub fn few_items(
     })
 }
 
-/// Warns when no score in the data differs from those of a model, so that its interval has no width; `low` and `high`
+/// Warns when the scores of some models do not vary, so that their intervals have no width; `low` and `high`
 /// are those of a [`crate::scores::Leaderboard`].
 #[must_use]
 pub fn constant_scores(low: &ArrayView1<f64>, high: &ArrayView1<f64>) -> Option<Warning> {

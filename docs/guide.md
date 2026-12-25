@@ -39,8 +39,8 @@ The example below simulates four models on 400 items.
 >>> board.to_frame().round(3)
          score    low   high  rank_low  rank_high  tied_with_leader  missing
 model-b  0.602  0.554  0.649         1          3              True      0.0
-model-a  0.578  0.528  0.625         1          3              True      0.0
-model-c  0.535  0.486  0.584         1          3              True      0.0
+model-a  0.578  0.529  0.625         1          3              True      0.0
+model-c  0.535  0.486  0.583         1          3              True      0.0
 model-d  0.425  0.377  0.474         4          4             False      0.0
 
 ```
@@ -109,7 +109,7 @@ Name: counting, dtype: float64
 
 A name that the mapping lacks becomes NaN, which raises `UnknownWinnerError`, so no vote is lost unnoticed. Votes between a model and itself say nothing about its rank: every method leaves them out and says how many with a `SelfComparisonWarning`.
 
-When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties, and [any other method](methods.md#getting-intervals-for-any-method) except `elo`. `bootstrap(..., clusters=...)` takes `elo` too, and its result goes into `rank_intervals` the same way. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
+When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties, and [any other method](methods.md#getting-intervals-for-any-method) except `average_win_rate` and `elo`. `bootstrap(..., clusters=...)` takes these too, and its result goes into `rank_intervals` the same way. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
 
 ## 5. Combine Benchmarks
 

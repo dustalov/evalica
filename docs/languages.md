@@ -18,7 +18,7 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Rank intervals from bootstrap draws | ✓ | ✓ | ✓ |
 | Rank intervals from a covariance or standard errors | ✓ | ✓¹ | ✓¹ |
 | [Leaderboards of per-item scores](build-leaderboard.md#scores-per-item), also corrected by human scores | ✓ | ✓ | ✓ |
-| Covariance of any method except Elo | ✓ | ✓ | ✓ |
+| Covariance of any method except the average win rate and Elo | ✓ | ✓ | ✓ |
 | Bootstrap of pairwise rankings | ✓ | ✓ | ✓² |
 | [Judge check](judges.md) | ✓ | ✓ | ✓ |
 | Tables to pairs | ✓ | | |
@@ -64,7 +64,7 @@ fn main() -> Result<(), evalica::Error> {
 
 `fit.scores` leaves out the elements that were never compared, and `fit.expanded()` gives them NaN. The options have the defaults of Python; set the others by name, as in `BradleyTerry { smoothing: 1.0, ..Default::default() }`. The weights of the comparisons, wins and ties are fields of `Comparisons`.
 
-`method::bootstrap` refits a method on resamples, and `covariance::covariance` gives the scores of any method except Elo with their covariance; for Bradley–Terry and Newman, their logarithms. `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::Error>`. The full API, with more examples, is on [docs.rs](https://docs.rs/evalica).
+`method::bootstrap` refits a method on resamples, and `covariance::covariance` gives the scores of any method except the average win rate and Elo with their covariance; for Bradley–Terry and Newman, their logarithms. `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::Error>`. The full API, with more examples, is on [docs.rs](https://docs.rs/evalica).
 
 `scores::leaderboard` ranks models by their [scores on every item](build-leaderboard.md#scores-per-item), and `alpha::alpha_confidence_interval_from_factorized` gives [Krippendorff's alpha with its interval](agreement.md#confidence-interval). `judge::judge_check` tests whether an LLM judge can [replace the annotators](judges.md#testing-a-judge).
 
@@ -157,7 +157,7 @@ console.log(Array.from(result.rankLow), Array.from(result.rankHigh));
 // [ 1, 2, 3 ] [ 1, 2, 3 ]
 ```
 
-`covariance(method, xs, ys, winners, total)` fits any method except `Method.elo()` and returns its `scores`, which are logarithms for `Method.bradleyTerry()` and `Method.newman()`, their `cov`, row-major, and `nClusters`, `effectiveClusters`, `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options are `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous` and `nClusters`, for which the results give `effectiveClusters`, row-major, one per [difference](uncertainty.md#dependent-items) of two scores. [What the intervals assume](uncertainty.md#what-the-intervals-assume) and the warnings are the same in every language.
+`covariance(method, xs, ys, winners, total)` fits any method except `Method.averageWinRate()` and `Method.elo()` and returns its `scores`, which are logarithms for `Method.bradleyTerry()` and `Method.newman()`, their `cov`, row-major, and `nClusters`, `effectiveClusters`, `elements`, `absent`, `iterations` and `v`, as `covariance` in Python; its options are `weights`, `winWeight`, `tieWeight` and `clusters`. For your own scores, `rankIntervalsFromCovariance(scores, cov)` does what `rank_intervals(scores, cov=cov)` does in Python; its options are `confidenceLevel`, `simultaneous` and `nClusters`, for which the results give `effectiveClusters`, row-major, one per [difference](uncertainty.md#dependent-items) of two scores. [What the intervals assume](uncertainty.md#what-the-intervals-assume) and the warnings are the same in every language.
 
 ```javascript
 const { Method, covariance } = require("evalica");

@@ -415,47 +415,56 @@ def test_rank_intervals_needs_series() -> None:
         evalica.rank_intervals([1.0, 0.0], stderr=[1.0, 1.0])  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
 
 
-def _agresti_coull(
+def _cr1(
     values: npt.ArrayLike,
     clusters: npt.ArrayLike | None = None,
-    extremes: tuple[float, float] = (0.0, 1.0),
     effective: int | None = None,
 ) -> tuple[float, float]:
-    """Return the interval of a mean with half of the squared quantile of clusters of each extreme score."""
+    """Return the interval of a mean with the clustered standard error CR1 and Student's t."""
     values = np.asarray(values, dtype=np.float64)
     names, clusters = np.unique(np.arange(len(values)) if clusters is None else clusters, return_inverse=True)
-    added, n_clusters = ndtri(0.975) ** 2 / 2, len(names)
-    size = len(values) / n_clusters
-    total = len(values) + 2 * added * size
-    centre = (values.sum() + added * size * sum(extremes)) / total
-    squares = (np.bincount(clusters, values - centre) ** 2).sum()
-    squares += added * sum(((extreme - centre) * size) ** 2 for extreme in extremes)
-    count = n_clusters + 2 * added
-    half = _half_width(effective or n_clusters) * np.sqrt(count / (count - 1) * squares) / total
+    n_clusters = len(names)
+    squares = (np.bincount(clusters, values - values.mean()) ** 2).sum()
+    half = _half_width(effective or n_clusters) * np.sqrt(n_clusters / (n_clusters - 1) * squares) / len(values)
 
-    return centre - half, centre + half
+    return values.mean() - half, values.mean() + half
 
 
-def test_leaderboard_is_agresti_coull() -> None:
+def test_leaderboard_is_the_textbook_interval() -> None:
     df = _table(np.random.default_rng(0)).drop(columns="cluster")
+    df["score"] *= 2
     board = evalica.leaderboard(df)
 
     np.testing.assert_allclose(board.scores.sort_index(), df.groupby("model")["score"].mean(), rtol=1e-12)
 
     for model, rows in df.groupby("model"):
-        assert (board.low[model], board.high[model]) == pytest.approx(_agresti_coull(rows["score"]), rel=1e-7)
+        assert (board.low[model], board.high[model]) == pytest.approx(_cr1(rows["score"]), rel=1e-7)
 
 
-def test_leaderboard_matches_the_published_formula_of_agresti_coull() -> None:
-    n, successes, z = 100_000, 99_900, ndtri(0.975)
-    scores = pd.DataFrame({"model": "a", "item": range(n), "score": (np.arange(n) < successes).astype(float)})
-    board = evalica.leaderboard(scores)
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@given(successes=st.lists(st.integers(0, 40), min_size=1, max_size=3), confidence_level=levels)
+def test_leaderboard_of_proportions_is_wilson(
+    successes: list[int],
+    confidence_level: float,
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
 
-    # Agresti and Coull (1998), Section 4, for so many items that t is z and that n / (n - 1) is one.
-    share = (successes + z**2 / 2) / (n + z**2)
-    half = z * np.sqrt(share * (1 - share) / (n + z**2))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", evalica.SmallSampleWarning)
+        table = _own_items({str(model): (solved, 40) for model, solved in enumerate(successes)})
+        board = evalica.leaderboard(table, confidence_level=confidence_level, solver=solver)
 
-    assert (board.low["a"], board.high["a"]) == pytest.approx((share - half, share + half), abs=1e-8)
+    z = -ndtri((1 - confidence_level) / 2)
+
+    for model, solved in enumerate(successes):
+        share, low, high = solved / 40, board.low[str(model)], board.high[str(model)]
+        assert 0 <= low <= share <= high <= 1
+
+        # Wilson (1927): the bounds are the proportions p from which the share is exactly z standard errors away.
+        for bound in (low, high):
+            assert (share - bound) ** 2 == pytest.approx(z**2 * bound * (1 - bound) / 40, rel=1e-9, abs=1e-12)
 
 
 def test_leaderboard_clustered_is_cr1() -> None:
@@ -463,7 +472,7 @@ def test_leaderboard_clustered_is_cr1() -> None:
     board = evalica.leaderboard(df)
 
     for model, rows in df.groupby("model"):
-        expected = _agresti_coull(rows["score"], rows["cluster"])
+        expected = _cr1(rows["score"], rows["cluster"])
         assert (board.low[model], board.high[model]) == pytest.approx(expected, rel=1e-7)
 
 
@@ -526,6 +535,7 @@ def test_leaderboard_item_without_scores() -> None:
 
 def test_leaderboard_ragged() -> None:
     df = _table(np.random.default_rng(5)).drop(columns="cluster")
+    df["score"] *= 2
     ragged = df[~((df["model"] == "m0") & (df["item"].str[1:].astype(int) % 4 == 0))]
 
     board = evalica.leaderboard(ragged)
@@ -535,7 +545,7 @@ def test_leaderboard_ragged() -> None:
 
     m0 = ragged.loc[ragged["model"] == "m0", "score"]
     assert board.scores["m0"] == pytest.approx(m0.mean())
-    assert (board.low["m0"], board.high["m0"]) == pytest.approx(_agresti_coull(m0), rel=1e-7)
+    assert (board.low["m0"], board.high["m0"]) == pytest.approx(_cr1(m0), rel=1e-7)
 
 
 def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
@@ -546,8 +556,7 @@ def test_leaderboard_corrects_each_model_by_its_own_clusters() -> None:
     with pytest.warns(evalica.SmallSampleWarning, match=r"only 10 clusters for \['b'\]"):
         board = evalica.leaderboard(pd.concat([full, part]))
 
-    both = np.concatenate([full["score"], part["score"]])
-    expected = _agresti_coull(part["score"], part["cluster"], (both.min(), both.max()))
+    expected = _cr1(part["score"], part["cluster"])
     assert (board.low["b"], board.high["b"]) == pytest.approx(expected, rel=1e-7)
 
 
@@ -565,24 +574,48 @@ def _own_items(successes: dict[str, tuple[int, int]]) -> pd.DataFrame:
     "successes",
     [
         {"a": (30, 30), "b": (240, 300)},
-        {"a": (300, 300), "b": (290, 300)},
+        {"a": (300, 300), "b": (240, 300)},
+        {"a": (300, 300), "b": (30, 30)},
         {"a": (24, 30), "b": (12, 30)},
-        {"a": (23, 30), "b": (12, 30)},
+        {"a": (23, 30), "b": (15, 30)},
         {"a": (300, 300), "b": (0, 300)},
     ],
 )
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
 @pytest.mark.filterwarnings("ignore:only")
-@pytest.mark.filterwarnings("ignore:the intervals of")
-def test_leaderboard_follows_agresti_and_caffo(successes: dict[str, tuple[int, int]]) -> None:
-    board = evalica.leaderboard(_own_items(successes))
+def test_leaderboard_of_two_proportions(successes: dict[str, tuple[int, int]], solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
 
-    # Agresti and Caffo (2000): one success and one failure more in each of the two proportions.
+    board = evalica.leaderboard(_own_items(successes), solver=solver)
     (x, n), (y, m) = successes["a"], successes["b"]
-    p, q = (x + 1) / (n + 2), (y + 1) / (m + 2)
-    statistic = (p - q) / np.sqrt(p * (1 - p) / (n + 1) + q * (1 - q) / (m + 1))
+    p, q = x / n, y / m
+    error = np.sqrt(p * (1 - p) / (n - 1) + q * (1 - q) / (m - 1))
+    clear = p - q > _half_width(min(n, m)) * error
 
-    assert board.better.loc["a", "b"] == (statistic > _half_width(min(n, m)))
-    assert board.scores.to_dict() == {"a": x / n, "b": y / m}
+    # A perfect score on fewer items is not compared, and neither are two scores without any variance.
+    fixed = {"a": p in {0, 1}, "b": q in {0, 1}}
+    compared = error > 0 and not (fixed["a"] and n < m) and not (fixed["b"] and m < n)
+
+    assert board.better.loc["a", "b"] == (compared and clear)
+    assert board.scores.to_dict() == {"a": p, "b": q}
+
+
+@pytest.mark.filterwarnings("ignore::evalica.AssumptionWarning")
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_equal_human_scores_give_no_claims(solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    # The judge is always right, but no human score of a shows it.
+    truth = pd.DataFrame({"a": np.arange(1000) % 20 > 0, "b": np.arange(1000) % 20 > 1}).astype(float)
+    table = truth.rename_axis("item").reset_index().melt("item", var_name="model", value_name="score")
+    human = table[(table["item"] % 20 > 0) & (table["item"] < 100)]
+    board = evalica.leaderboard(table, human=human, solver=solver)
+
+    assert board.scores["a"] == 1
+    assert board.scores["b"] < 0.95
+    assert not board.better.any(axis=None)
 
 
 @pytest.mark.filterwarnings("ignore:only")
@@ -602,11 +635,12 @@ def test_leaderboard_ranks(data: npt.NDArray[np.float64], seed: int) -> None:
     place = np.arange(1, len(data) + 1)
     assert ((board.rank_low <= place) & (place <= board.rank_high)).all()
 
-    # Copies of the items inside their clusters say nothing new, and neither does another unit of the scores.
+    # Copies of the items inside their clusters say nothing new, so they give no new claims. As they agree, the items of
+    # a cluster seem more related, which can take claims away. Another unit of the scores changes nothing.
     copies = pd.concat([table, table.assign(item=table["item"] + 1000)])
     rescaled = table.assign(score=100 - 25 * table["score"])
 
-    pd.testing.assert_frame_equal(evalica.leaderboard(copies).better, board.better)
+    assert not (evalica.leaderboard(copies).better & ~board.better).any(axis=None)
     pd.testing.assert_frame_equal(
         evalica.leaderboard(rescaled).better.T.loc[board.better.index, board.better.columns],
         board.better,
@@ -641,7 +675,7 @@ def test_effective_clusters() -> None:
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
-@pytest.mark.parametrize("name", ["average_win_rate", "bradley_terry", "eigen", "newman", "pagerank"])
+@pytest.mark.parametrize("name", ["bradley_terry", "eigen", "newman", "pagerank"])
 def test_effective_clusters_of_a_bridge(name: str, solver: SolverName) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
@@ -693,23 +727,19 @@ def test_leaderboard_counts_effective_clusters(shared: float) -> None:
         board = evalica.leaderboard(table)
 
     for model in range(2):
-        expected = _agresti_coull(
-            values[:, model],
-            cluster,
-            (float(np.min(values)), float(np.max(values))),
-            effective=max(2, effective[model]),
-        )
+        expected = _cr1(values[:, model], cluster, effective=max(2, effective[model]))
         assert (board.low[model], board.high[model]) == pytest.approx(expected, rel=1e-7)
 
 
 @pytest.mark.parametrize("score", [0.0, 0.1, 1.0])
 def test_leaderboard_warns_about_intervals_without_width(score: float) -> None:
-    df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster").assign(score=score)
+    df = _table(np.random.default_rng(6), n_items=50)
+    df.loc[df["model"] == "m0", "score"] = score
 
-    with pytest.warns(evalica.ZeroWidthWarning, match=r"the intervals of \['m0', 'm1'.*\] have no width"):
+    with pytest.warns(evalica.ZeroWidthWarning, match=r"the intervals of \['m0'\] have no width"):
         board = evalica.leaderboard(df)
 
-    np.testing.assert_allclose([board.low, board.high], score, rtol=1e-12)
+    np.testing.assert_allclose([board.low["m0"], board.high["m0"]], score, rtol=1e-12)
 
 
 @pytest.mark.parametrize("score", [0.0, 1.0])
@@ -718,10 +748,8 @@ def test_leaderboard_perfect_scores_have_a_width(score: float) -> None:
     df.loc[df["model"] == "m0", "score"] = score
     board = evalica.leaderboard(df)
 
-    assert (board.low["m0"], board.high["m0"]) == pytest.approx(
-        (min(_agresti_coull(np.full(400, score))[0], score), max(_agresti_coull(np.full(400, score))[1], score))
-    )
-    assert board.high["m0"] - board.low["m0"] > 0.01
+    # Wilson (1927): of n equal scores, the other bound is z² / (n + z²) away.
+    assert board.high["m0"] - board.low["m0"] == pytest.approx(ndtri(0.975) ** 2 / (400 + ndtri(0.975) ** 2))
 
 
 @pytest.mark.filterwarnings("ignore::evalica.AssumptionWarning")
@@ -913,12 +941,12 @@ def test_rank_intervals_of_a_bootstrap(method: str) -> None:
     counts = result.effective_clusters
     _same(evalica.rank_intervals(result), evalica.rank_intervals(scores, draws=draws, n_clusters=counts))
 
-    if method != "elo":
+    if method not in {"average_win_rate", "elo"}:
         fit = evalica.covariance(getattr(evalica, method), *_random_votes(0))
         pd.testing.assert_frame_equal(counts, fit.effective_clusters)
         return
 
-    # Elo has no closed form, and without clusters or weights, every comparison of an element counts.
+    # Two methods have no covariance, and without clusters or weights, every comparison of an element counts.
     votes = pd.Series([element for elements in _random_votes(0)[:2] for element in elements]).value_counts()
     np.testing.assert_array_equal(np.diag(counts), votes[counts.index])
 
@@ -1010,7 +1038,8 @@ def test_useless_judge_falls_back_to_humans(cluster_size: int | None) -> None:
         human["cluster"] = human["item"] // cluster_size
 
     board = evalica.leaderboard(constant, human=human).to_frame()
-    alone = evalica.leaderboard(human).to_frame()
+    # With denominators, proportions also have the interval with t.
+    alone = evalica.leaderboard(human.rename(columns={"score": "numerator"}).assign(denominator=1.0)).to_frame()
 
     pd.testing.assert_frame_equal(board[["score", "low", "high"]], alone[["score", "low", "high"]])
 

@@ -431,6 +431,7 @@ fn rank_covariance_pyo3<'py>(
         &scores.as_array(),
         &cov.as_array(),
         n_clusters.as_deref(),
+        |_, _| false,
         confidence_level,
         simultaneous,
     )?;

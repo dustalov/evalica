@@ -257,7 +257,7 @@ pub fn scores(scores: &ItemScores) -> Result<Vec<Finding>, Error> {
         Err(error @ Error::InsufficientData(_)) => return Ok(vec![Finding::new(error, affects)]),
         checked => checked?,
     };
-    let (point, covariance) = checked.estimated(1.0);
+    let (point, covariance) = checked.estimated();
     let stderr = stderr_of(&point.view(), &covariance.view());
 
     Ok([
@@ -267,7 +267,9 @@ pub fn scores(scores: &ItemScores) -> Result<Vec<Finding>, Error> {
             scores.clusters.is_some(),
             scores.human.is_some(),
         ),
-        constant_scores(&(&point - &stderr).view(), &(&point + &stderr).view()),
+        (!checked.proportions)
+            .then(|| constant_scores(&(&point - &stderr).view(), &(&point + &stderr).view()))
+            .flatten(),
     ]
     .into_iter()
     .flatten()
@@ -429,7 +431,8 @@ mod tests {
                     Err(error) => assert_eq!(expected, [error.name()]),
                 }
 
-                if expected.is_empty() && !matches!(method, Method::Elo(_)) {
+                if expected.is_empty() && !matches!(method, Method::AverageWinRate | Method::Elo(_))
+                {
                     let insufficient = matches!(
                         covariance(&method, &data, &groups),
                         Err(Error::InsufficientData(_))
@@ -497,8 +500,8 @@ mod tests {
                  (affects average_win_rate, bradley_terry, counting, eigen, elo, newman, pagerank)",
                 "SmallSampleWarning: only 1 comparisons for [0, 1, 2]; with fewer than 30, the intervals can be too narrow \
                  (affects bootstrap, covariance)",
-                "OneSidedPairsWarning: no resample changes a win rate of 0 or 1, as in 1 of the pairs, so the intervals \
-                 can be too narrow; covariance corrects this (affects bootstrap(average_win_rate))",
+                "OneSidedPairsWarning: a win rate of 0 or 1, as in 1 of the pairs, seems to have no variance, so the \
+                 intervals can be far too narrow; consider bradley_terry (affects bootstrap(average_win_rate))",
             ]
         );
 
@@ -559,8 +562,9 @@ mod tests {
         let few = "only 40 items for [0, 1]; with fewer than 300, the intervals can be too narrow";
 
         assert_eq!(findings(&ItemScores::new(&table)), [few]);
+        assert_eq!(findings(&ItemScores::new(&Array2::ones((2, 40)))), [few]);
         assert_eq!(
-            findings(&ItemScores::new(&Array2::ones((2, 40)))),
+            findings(&ItemScores::new(&(Array2::ones((2, 40)) * 0.5))),
             [
                 few,
                 "the intervals of [0, 1] have no width, which does not mean that their scores are certain: \

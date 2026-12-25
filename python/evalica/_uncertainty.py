@@ -73,8 +73,8 @@ class BootstrapResult:
         n_resamples: The number of resamples.
         n_clusters: The number of clusters that the resamples draw from; without clusters, of the comparisons.
         effective_clusters: The effective number of clusters of every difference, as in `CovarianceResult`.
-            For elo and for methods that Evalica does not know, it is the smaller number of the two elements,
-            from the shares that each won; where the covariance has no closed form with these weights, it is 2.
+            For average_win_rate, elo and methods that Evalica does not know, it is the smaller number of the two
+            elements, from the shares that each won; where the covariance does not exist with these weights, it is 2.
         confidence_level: The confidence level.
 
     """
@@ -307,13 +307,12 @@ def covariance(
     Davidson (1970), it includes the uncertainty of the tie parameter; without ties, it is the one of Bradley-Terry.
     With the `smoothing` of Bradley-Terry, H includes the curvature of the penalty, as in arena-rank.
 
-    For counting, the average win rate, eigen and PageRank, the scores are those of the method, and
+    For counting, eigen and PageRank, the scores are those of the method, and
     the covariance is the infinitesimal jackknife (Efron, 1981), also known as the delta method: the effect
     of every comparison on the scores, to first order, is summed within each cluster, as in the R package survey.
-    This is what the bootstrap converges to with many comparisons. For the average win rate, two wins and
-    two losses are added to every pair (Agresti and Coull, 1998), as a pair with few comparisons often has
-    a win rate of 0 or 1, whose estimated variance would be zero. They change the covariance, not the scores.
-    Elo depends on the order of the comparisons and has no closed form here: use `bootstrap`.
+    This is what the bootstrap converges to with many comparisons. Use `bootstrap` for Elo, which
+    depends on the order of the comparisons, and for the average win rate, where a pair with one comparison would seem
+    certain.
 
     When all weights are multiplied by the same number, the covariance does not change, so weights say how much
     each comparison counts relative to the others, not how many comparisons there were: turn counts into rows.
@@ -332,10 +331,6 @@ def covariance(
         Biometrika. 68, 589–599 (1981).
         <https://doi.org/10.1093/biomet/68.3.589>.
 
-        Agresti, A., Coull, B.A.: Approximate Is Better than "Exact" for Interval Estimation of Binomial Proportions.
-        The American Statistician. 52, 119–126 (1998).
-        <https://doi.org/10.1080/00031305.1998.10480550>.
-
         Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
         Heterogeneity. The Review of Economics and Statistics. 99, 698–709 (2017).
         <https://doi.org/10.1162/REST_a_00639>.
@@ -345,7 +340,7 @@ def covariance(
         <https://doi.org/10.1162/REST_a_00552>.
 
     Args:
-        method: The ranking method: any of Evalica except elo, also wrapped in functools.partial.
+        method: The ranking method: any of Evalica except average_win_rate and elo, also wrapped in functools.partial.
         xs: The left-hand side elements.
         ys: The right-hand side elements.
         winners: The winner elements.
@@ -372,8 +367,8 @@ def covariance(
     }
     name, arguments = _native(method, options) or (getattr(method, "__name__", type(method).__name__), {})
 
-    if not arguments or name == elo.__name__:
-        msg = f"covariance has no closed form for {name}; use bootstrap"
+    if not arguments or name in _RESAMPLED_METHODS:
+        msg = f"covariance does not take {name}; use bootstrap"
         raise ValueError(msg)
 
     groups = _clusters(clusters, len(xs))
@@ -468,7 +463,7 @@ def one_sided_pairs(
     points: npt.NDArray[np.float64],
     index: pd.Index,
 ) -> OneSidedPairsWarning | None:
-    """Return a warning when one element won every comparison of a pair, so that no resample changes its win rate."""
+    """Return a warning when one element won every comparison of a pair, as its win rate seems to have no variance."""
     matrix = np.zeros((len(index), len(index)))
     np.add.at(matrix, (xs, ys), points * (winners != Winner.Y))
     np.add.at(matrix, (ys, xs), points * (winners != Winner.X))
@@ -515,7 +510,7 @@ def _bootstrap_clusters(
     """Return the effective number of clusters of every difference of two bootstrapped scores."""
     best = result.scores.index
 
-    if known is None or known[0] == elo.__name__:
+    if known is None or known[0] in _RESAMPLED_METHODS:
         xs, ys, winners, weights = (array[keep] for array in comparisons)
         own = element_clusters(xs, ys, winners, weights, groups[keep], len(index))[1][index.get_indexer(best)]
         return pd.DataFrame(np.minimum.outer(own, own), index=best, columns=best)
@@ -533,6 +528,9 @@ def _geometric_mean(scores: npt.NDArray[np.floating[Any]]) -> float:
 
 _RATIO_METHODS = frozenset({bradley_terry.__name__, newman.__name__})
 """The methods that compare the elements by the ratios of their scores (Bradley and Terry, 1952; Davidson, 1970)."""
+
+_RESAMPLED_METHODS = frozenset({average_win_rate.__name__, elo.__name__})
+"""The methods whose uncertainty needs the bootstrap."""
 
 _SCALE_NORMS: dict[type, Callable[[npt.NDArray[np.floating[Any]]], float]] = {
     BradleyTerryResult: _geometric_mean,

@@ -279,15 +279,25 @@ pub fn rank_covariance(
     check_scores(scores)?;
     check_confidence_level(confidence_level)?;
     check_covariance(scores, cov)?;
-    rank_checked_covariance(scores, cov, n_clusters, confidence_level, simultaneous)
+    let refused = |_, _| false;
+    rank_checked_covariance(
+        scores,
+        cov,
+        n_clusters,
+        refused,
+        confidence_level,
+        simultaneous,
+    )
 }
 
 /// Finds the rank intervals as [`rank_covariance`], but leaves the scores, the covariance and the level unchecked:
 /// Python has already checked them, and the check of the covariance costs more than all the rest.
+/// The `refused` pairs have no t-test, so there are no claims about them.
 pub(crate) fn rank_checked_covariance(
     scores: &ArrayView1<f64>,
     cov: &ArrayView2<f64>,
     n_clusters: Option<&[usize]>,
+    refused: impl Fn(usize, usize) -> bool,
     confidence_level: f64,
     simultaneous: bool,
 ) -> Result<CovarianceRanks, Error> {
@@ -298,7 +308,7 @@ pub(crate) fn rank_checked_covariance(
         let sum = variance[i] + variance[j];
         let square = sum - 2.0 * cov[[i, j]];
 
-        if square > ROUNDING * sum {
+        if square > ROUNDING * sum && !refused(i, j) {
             square.sqrt()
         } else {
             0.0

@@ -8,7 +8,7 @@ All the pairwise methods take the same input: who was compared with whom, and wh
 | `newman` | Bradley–Terry with a tie parameter | no | closed form, or bootstrap | data with many ties |
 | `elo` | ratings drift as games are played | yes | bootstrap | streams of games, where recency matters |
 | `counting` | every model was shown equally often | no | closed form, or bootstrap | a baseline |
-| `average_win_rate` | every model met the same opponents | no | closed form, or bootstrap with many votes per pair | a baseline |
+| `average_win_rate` | every model met the same opponents | no | bootstrap, with [many votes per pair](uncertainty.md#few-comparisons) | a baseline |
 | `eigen`, `pagerank` | beating strong opponents counts more, and every model has about as many votes | no | closed form, or bootstrap | graphs of comparisons, such as tournaments |
 
 ## Start with Bradley–Terry
@@ -89,7 +89,7 @@ Every method goes through the same three steps:
 | Step | Function |
 |---|---|
 | Score the models | `bradley_terry`, `newman`, `eigen`, `pagerank`, `elo`, `counting` or `average_win_rate` |
-| Measure how uncertain the scores are | `covariance(method, ...)`, in closed form, for any method except `elo`; `bootstrap(method, ...)`, by resampling, for any method |
+| Measure how uncertain the scores are | `covariance(method, ...)`, in closed form, for any method except `average_win_rate` and `elo`; `bootstrap(method, ...)`, by resampling, for any method |
 | Rank the models | `rank_intervals(result)` |
 
 `covariance` and `bootstrap` score the models themselves, take the comparisons that belong together as `clusters=`, and give a result that goes into `rank_intervals` as it is:
@@ -145,7 +145,7 @@ True
 
 ```
 
-The derivatives themselves have closed forms. For `eigen`, the derivatives are those of the leading eigenvector ([Fercoq, 2014](https://doi.org/10.1016/j.apnum.2012.12.006), Proposition 6), and for `pagerank`, those of its linear system ([Langville and Meyer, 2004](https://doi.org/10.1080/15427951.2004.10129091), Eq. 5.2). The first order is not enough when a few comparisons outweigh all the others: with weights that differ by factors of thousands, PageRank made a false claim in 8% of our simulated leaderboards instead of 5%. For `average_win_rate`, the covariance is corrected for pairs of models with few votes; see [Few Comparisons](uncertainty.md#few-comparisons). `elo` has no closed form here, as its ratings depend on the order of the votes.
+The derivatives themselves have closed forms. For `eigen`, the derivatives are those of the leading eigenvector ([Fercoq, 2014](https://doi.org/10.1016/j.apnum.2012.12.006), Proposition 6), and for `pagerank`, those of its linear system ([Langville and Meyer, 2004](https://doi.org/10.1080/15427951.2004.10129091), Eq. 5.2). The first order is not enough when a few comparisons outweigh all the others: with weights that differ by factors of thousands, PageRank made a false claim in 8% of our simulated leaderboards instead of 5%. It is far from enough for `average_win_rate`, where a pair of models with one vote would seem certain, and `elo` depends on the order of the votes. `covariance` takes neither: use `bootstrap`, and read [Few Comparisons](uncertainty.md#few-comparisons).
 
 The scores of `counting` are sums, so a model that was shown more often has a higher score, and the uncertainty includes how often each model was shown.
 
