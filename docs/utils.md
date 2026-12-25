@@ -34,16 +34,6 @@
 .. autoclass:: evalica.RankingMethod
    :special-members: __call__
 
-.. autofunction:: evalica.covariance
-
-.. autoclass:: evalica.CovarianceResult
-   :members:
-
-.. autofunction:: evalica.bootstrap
-
-.. autoclass:: evalica.BootstrapResult
-   :members:
-
 .. autofunction:: evalica.pairwise_scores
 
 .. autofunction:: evalica.pairwise_frame

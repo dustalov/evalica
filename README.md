@@ -17,7 +17,7 @@
 [rtfd_badge]: https://readthedocs.org/projects/evalica/badge/
 [rtfd_link]: https://evalica.readthedocs.io/
 [pypi_badge]: https://badge.fury.io/py/evalica.svg
-[pypi_link]: https://pypi.python.org/pypi/evalica
+[pypi_link]: https://pypi.org/project/evalica/
 [conda_badge]: https://anaconda.org/conda-forge/evalica/badges/version.svg
 [conda_link]: https://anaconda.org/conda-forge/evalica
 [crates_badge]: https://img.shields.io/crates/v/evalica
@@ -43,22 +43,34 @@
 
 ## Example
 
+Which of three dishes is the best, and can 120 votes tell? `covariance` fits a method and measures how uncertain its scores are, and `rank_intervals` says which ranks are settled:
+
 ```pycon
->>> from evalica import bradley_terry, Winner
->>> result = bradley_terry(
-...     ["pizza", "burger", "pizza", "sushi"],
-...     ["burger", "sushi", "sushi", "burger"],
-...     [Winner.X, Winner.Y, Winner.Draw, Winner.Y],
-... )
->>> result.scores.round(3)
-pizza     2.096
-sushi     0.855
-burger    0.558
-Name: bradley_terry, dtype: float64
+>>> from evalica import Winner, bradley_terry, covariance, rank_intervals
+>>> X, Y, Draw = Winner.X, Winner.Y, Winner.Draw
+>>> xs = ["pizza", "burger", "pizza"] * 40
+>>> ys = ["burger", "sushi", "sushi"] * 40
+>>> winners = [X, Y, Draw, X, Y, X, X, Y, X, Y, X, Y] * 10
+>>> board = rank_intervals(covariance(bradley_terry, xs, ys, winners))
+>>> board.to_frame()[["score", "rank_low", "rank_high", "tied_with_leader"]].round(2)
+        score  rank_low  rank_high  tied_with_leader
+pizza    0.55         1          2              True
+sushi    0.19         1          2              True
+burger  -0.74         3          3             False
 
 ```
 
-Evalica also computes Elo, eigenvector, PageRank and other ratings; leaderboards with confidence and rank intervals; Krippendorff's alpha; and checks of LLM judges against human annotators. The [documentation](https://evalica.readthedocs.io/) has a [tutorial](https://evalica.readthedocs.io/latest/tutorial.html), case studies on WebDev Arena, SWE-bench, Agent Arena and human versus AI raters, and the [command-line interface](https://evalica.readthedocs.io/latest/cli.html). Try it in the [web demo](https://huggingface.co/spaces/dustalov/evalica).
+Pizza and sushi are tied for the first place, and burger is clearly the last.
+
+| You have | You want | Start with |
+|---|---|---|
+| votes, matches or other pairwise comparisons | a ranking with its uncertainty | `covariance` and `rank_intervals`, as above; [Choosing a Pairwise Method](https://evalica.readthedocs.io/latest/methods.html) |
+| one score per model and item | a leaderboard that shows the ties | `leaderboard`; [the guide](https://evalica.readthedocs.io/latest/guide.html) |
+| labels of the same items by several people | how well they agree | `alpha_confidence_interval`; [Alpha](https://evalica.readthedocs.io/latest/alpha.html) |
+| an LLM judge and some human labels | whether to trust the judge, or corrected scores | `judge_check`, and `leaderboard` with `human`; [Annotators and Judges](https://evalica.readthedocs.io/latest/judges.html) |
+| any of these | to know if there are enough data | `lint`; [Check Your Data](https://evalica.readthedocs.io/latest/lint.html) |
+
+The [documentation](https://evalica.readthedocs.io/) has a [tutorial](https://evalica.readthedocs.io/latest/tutorial.html), case studies that reproduce published results on public data, and the [command-line interface](https://evalica.readthedocs.io/latest/cli.html). Try Evalica in the [web demo](https://huggingface.co/spaces/dustalov/evalica).
 
 ## Citation
 

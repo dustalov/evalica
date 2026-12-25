@@ -1,4 +1,4 @@
-# Counting
+# Counting and Average Win Rate
 
 ```{eval-rst}
 .. autofunction:: evalica.counting

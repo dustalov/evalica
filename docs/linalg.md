@@ -1,4 +1,4 @@
-# Linear Algebra
+# Eigenvector and PageRank
 
 ```{eval-rst}
 .. autofunction:: evalica.eigen

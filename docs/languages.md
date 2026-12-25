@@ -11,6 +11,7 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Elo | ✓ | ✓ | ✓ |
 | Eigenvector, PageRank | ✓ | ✓ | ✓ |
 | Krippendorff's alpha, its confidence interval and its bootstrap | ✓ | ✓ | ✓ |
+| Alpha with a distance function of your own | ✓ | ✓ | |
 | Named errors, checked before the computation | ✓ | ✓ | ✓ |
 | [Checks of the data](lint.md) before a method runs | ✓ | ✓³ | ✓³ |
 | Any labels as elements | ✓ | `indexing` | `indexing` |
@@ -90,7 +91,7 @@ result.elements.forEach((element, i) => console.log(items[element], result.score
 // sushi 2.096
 ```
 
-In a browser or with a bundler, load the module once before calling a function; [examples/wasm](https://github.com/dustalov/evalica/tree/master/examples/wasm) is a page that does this:
+`import { bradleyTerry } from "evalica"` works in Node.js too. In a browser or with a bundler, load the module once before calling a function; [examples/wasm](https://github.com/dustalov/evalica/tree/master/examples/wasm) is a page that does this:
 
 ```javascript
 import init, { bradleyTerry } from "evalica";
@@ -99,6 +100,8 @@ await init();
 ```
 
 Python gives the same scores for `bradley_terry([0, 1, 0, 1], [1, 2, 2, 0], [Winner.X, Winner.Y, Winner.Draw, Winner.X])`.
+
+### Names Instead of Indices
 
 When your data has names rather than indices, number them with `indexing`, as in Python:
 
@@ -123,6 +126,8 @@ result.elements.forEach((element, i) => console.log(index[element], result.score
 ```
 
 The scores are in the order of `elements`; Python sorts them from the best. The option `clusters` takes numbers too: `indexing(users, []).xs` numbers the names of the users.
+
+### Intervals and Ranks
 
 `bootstrap(method, xs, ys, winners, total)` refits a method built by `Method` on resampled comparisons, as `bootstrap` in Python; its options are `weights`, `winWeight`, `tieWeight`, `clusters`, `nResamples`, `confidenceLevel`, `bootstrapMethod` and `randomState`. It returns the full fit with `low`, `high`, `stderr`, `missing` and the `distribution` of the draws, one row of the scored elements per resample. The resamples come from another generator than NumPy's, so the intervals agree with Python's in distribution, not digit for digit.
 
@@ -175,8 +180,14 @@ fit.elements.forEach((element, i) =>
 
 Eight votes are too few to separate three items, so every rank spans 1 to 3, as in Python.
 
+### Agreement
+
 `alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing; its options are `distance`, `clusters` and `confidenceLevel`. `alphaBootstrap` takes the same ratings and gives the interval by resampling; its options are `distance`, `clusters`, `nResamples`, `confidenceLevel` and `randomState`.
 
+### Next Pairs
+
 `nextPairs(elements, rankLow, rankHigh, total, top)` chooses the pairs to compare next from the rank intervals of the `elements` out of `total`, as `next_pairs` in Python; its options are `size` and `randomState`. It returns the indices `xs` and `ys`, which are empty when the top is found.
+
+### Results, Errors and Warnings
 
 A ranking has `scores`, the `elements` they belong to, the `absent` elements that were never compared, and the `iterations` of an iterative method (8 here). Invalid input throws an `Error` whose `name` is the Python exception name, such as `LengthMismatchError`; see [Errors](errors.md). The warnings go to `console.warn` and start with the name of the Python class, such as `ConvergenceWarning`.
