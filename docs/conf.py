@@ -82,6 +82,7 @@ nitpick_ignore = [
     *[("py:class", name) for name in ("Basis", "T")],
 ]
 
+os.environ["PYTHONSTARTUP"] = str(Path(__file__).with_name("retries.py"))  # IPython runs it before every notebook
 nbsphinx_execute = "always"
 nbsphinx_timeout = 600
 
