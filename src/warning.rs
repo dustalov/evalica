@@ -131,7 +131,7 @@ impl fmt::Display for Warning {
             ),
             Self::OneSidedPairs { pairs } => write!(
                 f,
-                "{} pairs have a win rate of 0 or 1 that no resample changes, so the intervals can be too narrow; \
+                "no resample changes a win rate of 0 or 1, as in {} of the pairs, so the intervals can be too narrow; \
                  covariance corrects this",
                 pairs.len()
             ),
@@ -219,7 +219,7 @@ mod tests {
                 Warning::OneSidedPairs {
                     pairs: vec![(0, 1)],
                 },
-                "OneSidedPairsWarning: 1 pairs have a win rate of 0 or 1 that no resample changes, so the intervals can be too narrow; covariance corrects this",
+                "OneSidedPairsWarning: no resample changes a win rate of 0 or 1, as in 1 of the pairs, so the intervals can be too narrow; covariance corrects this",
             ),
             (
                 constant(vec![]),

@@ -75,9 +75,12 @@ impl fmt::Display for Error {
                 f,
                 "invalid winner value {code}; use 1 when X won, 2 when Y won, or 0 for a draw"
             ),
-            Self::UnknownDistance(distance) => write!(f, "Unknown distance '{distance}'"),
+            Self::UnknownDistance(distance) => write!(
+                f,
+                "unknown distance '{distance}'; use nominal, ordinal, interval or ratio"
+            ),
             Self::InsufficientData(message) => f.write_str(message),
-            Self::InsufficientRatings => f.write_str("No units have at least 2 ratings."),
+            Self::InsufficientRatings => f.write_str("no unit has two or more ratings"),
             Self::NoVariation => f.write_str(
                 "alpha is undefined because the expected disagreement is zero: the ratings do not vary",
             ),

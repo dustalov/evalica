@@ -157,9 +157,7 @@ def alpha_handler(
             confidence_level=confidence_level,
         )
     except evalica.InsufficientRatingsError as e:
-        raise gr.Error("Insufficient ratings: no units have at least 2 ratings") from e  # noqa: EM101, TRY003
-    except evalica.UnknownDistanceError as e:
-        raise gr.Error(f"Unknown distance: {e}") from e  # noqa: EM102, TRY003
+        raise gr.Error(f"Insufficient ratings: {e}") from e  # noqa: EM102, TRY003
     except Exception as e:
         raise gr.Error(f"Computation error: {e}") from e  # noqa: EM102, TRY003
 

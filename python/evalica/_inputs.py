@@ -108,10 +108,14 @@ def _wrap_weights(weights: Collection[float] | npt.NDArray[np.float64] | None, n
 
 
 def _wrap_winners(winners: Collection[Winner] | npt.NDArray[Any]) -> npt.NDArray[np.uint8]:
-    if isinstance(winners, (np.ndarray, pd.Series)) and np.asarray(winners).dtype.kind in "biu":
+    """Return the codes of the winners; booleans are rejected, as False would be taken for a tie."""
+    if isinstance(winners, (np.ndarray, pd.Series)) and np.asarray(winners).dtype.kind in "iu":
         array = np.asarray(winners)
     else:
-        winners = list(winners)
+        winners = winners if isinstance(winners, list) else list(winners)
+
+        if not {bool, np.bool_}.isdisjoint(map(type, winners)):
+            raise _unknown_winner(winners)
 
         try:
             array = np.frombuffer(bytes(winners), np.uint8)
@@ -122,14 +126,18 @@ def _wrap_winners(winners: Collection[Winner] | npt.NDArray[Any]) -> npt.NDArray
         msg = "winners must be one-dimensional"
         raise UnknownWinnerError(msg)
 
-    if not np.isin(array, WINNERS).all():
+    if not (np.min(array, initial=0) >= min(WINNERS) and np.max(array, initial=0) <= max(WINNERS)):
         raise _unknown_winner(array.tolist())
 
     return array.astype(np.uint8, copy=False)
 
 
 def _unknown_winner(winners: Collection[Any]) -> UnknownWinnerError:
-    unknown = next(winner for winner in winners if not isinstance(winner, numbers.Integral) or winner not in WINNERS)
+    unknown = next(
+        winner
+        for winner in winners
+        if isinstance(winner, bool) or not isinstance(winner, numbers.Integral) or winner not in WINNERS
+    )
     msg = f"invalid winner value {unknown!r}; use Winner.X, Winner.Y or Winner.Draw"
     return UnknownWinnerError(msg)
 
@@ -182,12 +190,17 @@ def indexing(
 _ARRAY_TYPES = (np.ndarray, pd.Series, pd.Index)
 
 
+def _collected(xs: Collection[T]) -> Collection[T]:
+    """Return the elements as an array or a list, as an iterator can be read only once."""
+    return xs if isinstance(xs, (list, *_ARRAY_TYPES)) else list(xs)
+
+
 def _unique(xs: Collection[T]) -> Iterable[T]:
     return pd.unique(xs) if isinstance(xs, _ARRAY_TYPES) else xs
 
 
 def _as_index(xs: Collection[T]) -> pd.Index:
-    return pd.Index(xs if isinstance(xs, _ARRAY_TYPES) else list(xs))
+    return pd.Index(_collected(xs))
 
 
 def _indexing(
@@ -195,6 +208,8 @@ def _indexing(
     ys: Collection[T],
     index: pd.Index | Collection[Hashable] | None = None,
 ) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp], pd.Index]:
+    xs, ys = _collected(xs), _collected(ys)
+
     if index is None:
         index = pd.Index(list(dict.fromkeys(chain(_unique(xs), _unique(ys)))))
     elif not isinstance(index, pd.Index):
@@ -214,7 +229,7 @@ def _indexing(
     if (xi < 0).any() or (yi < 0).any():
         unknown = left[xi < 0].append(right[yi < 0]).unique()
         msg = f"index has no {unknown.tolist()}"
-        raise TypeError(msg)
+        raise ValueError(msg)
 
     return xi.astype(np.uintp), yi.astype(np.uintp), index
 

@@ -141,8 +141,16 @@ def test_reindexing_unknown(comparison: Comparison) -> None:
     xs += [" ".join(xs) + "_unknown"]
     ys += [" ".join(ys) + "_unknown"]
 
-    with pytest.raises(TypeError):
+    with pytest.raises(ValueError, match="index has no"):
         evalica.indexing(xs, ys, index)
+
+
+def test_iterators() -> None:
+    winners = [evalica.Winner.X, evalica.Winner.Y]
+    expected = evalica.counting(["a", "b"], ["b", "c"], winners)
+    actual = evalica.counting(iter(["a", "b"]), iter(["b", "c"]), iter(winners))  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
+
+    assert_series_equal(actual.scores, expected.scores)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -933,7 +941,7 @@ def test_bootstrap_of_one_sided_pairs(solver: SolverName) -> None:
         return [item.message for item in caught if isinstance(item.message, evalica.OneSidedPairsWarning)]
 
     (warning,) = bootstrap(evalica.average_win_rate, one_sided)
-    assert str(warning).startswith("2 pairs have a win rate of 0 or 1 that no resample changes")
+    assert str(warning).startswith("no resample changes a win rate of 0 or 1, as in 2 of the pairs")
     assert warning.pairs == [("b", "c"), ("c", "a")]
     assert not bootstrap(evalica.average_win_rate, mixed)
     assert not bootstrap(evalica.counting, one_sided)
@@ -1174,6 +1182,8 @@ invalid_winner = st.one_of(
     st.floats(),
     st.text(),
     st.none(),
+    st.booleans(),
+    arrays(np.bool_, 1).map(lambda array: array[0]),
 )
 
 
@@ -1188,8 +1198,8 @@ def invalid_winners(draw: st.DrawFn) -> tuple[list[str], list[str], Collection[o
         length = len(winners)
     elif draw(st.booleans()):
         winners = draw(
-            arrays(st.sampled_from((np.int64, np.float64)), st.integers(1, 5)).filter(
-                lambda array: array.dtype.kind == "f" or not np.isin(array, VALID_WINNERS).all(),
+            arrays(st.sampled_from((np.int64, np.float64, np.bool_)), st.integers(1, 5)).filter(
+                lambda array: array.dtype.kind in "fb" or not np.isin(array, VALID_WINNERS).all(),
             ),
         )
         length = len(winners)

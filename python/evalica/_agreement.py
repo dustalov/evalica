@@ -197,11 +197,11 @@ def _alpha_inputs(
 
         for label in labels:
             if not math.isfinite(label):
-                msg = f"The '{distance}' distance requires finite ratings, got {label!r}"
+                msg = f"the '{distance}' distance requires finite ratings, got {label!r}"
                 raise ValueError(msg)
 
             if distance == "ratio" and label < 0:
-                msg = f"The 'ratio' distance requires non-negative ratings, got {label!r}"
+                msg = f"the 'ratio' distance requires non-negative ratings, got {label!r}"
                 raise ValueError(msg)
 
         if distance == "interval":

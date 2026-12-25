@@ -310,7 +310,10 @@ def test_alpha_unknown_distance(solver: SolverName) -> None:
 
     data = [[1, 2], [2, 3]]
     df = pd.DataFrame(data).T
-    with pytest.raises(evalica.UnknownDistanceError, match="Unknown distance"):
+    with pytest.raises(
+        evalica.UnknownDistanceError,
+        match="unknown distance 'mystery'; use nominal, ordinal, interval, ratio or a function",
+    ):
         evalica.alpha(df, distance="mystery", solver=solver)  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
 
 
@@ -320,7 +323,7 @@ def test_alpha_no_pairable_units(solver: SolverName) -> None:
         pytest.skip("Rust extension is not available")
 
     df = pd.DataFrame([[1, None], [None, 2]])
-    with pytest.raises(evalica.InsufficientRatingsError, match="No units have at least 2 ratings"):
+    with pytest.raises(evalica.InsufficientRatingsError, match="no unit has two or more ratings"):
         evalica.alpha(df, solver=solver)
 
 
@@ -616,7 +619,7 @@ def test_alpha_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
     data = pd.DataFrame([[1, 2], [2, 3]])
 
     for function in (evalica.alpha, evalica.alpha_bootstrap, evalica.alpha_confidence_interval):
-        with pytest.raises(evalica.SolverError, match="The 'pyo3' solver is not available"):
+        with pytest.raises(evalica.SolverError, match="the 'pyo3' solver is not available"):
             function(data, solver="pyo3")
 
 

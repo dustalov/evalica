@@ -219,14 +219,14 @@ fn check_values(distance: &Distance, unique_values: &[f64], size: usize) -> Resu
 
     if let Some(value) = unique_values.iter().find(|v| !v.is_finite()) {
         return Err(Error::Value(format!(
-            "The '{name}' distance requires finite ratings, got {value}"
+            "the '{name}' distance requires finite ratings, got {value}"
         )));
     }
 
     if matches!(distance, Distance::Ratio) {
         if let Some(value) = unique_values.iter().find(|&&v| v < 0.0) {
             return Err(Error::Value(format!(
-                "The 'ratio' distance requires non-negative ratings, got {value}"
+                "the 'ratio' distance requires non-negative ratings, got {value}"
             )));
         }
     } else {
