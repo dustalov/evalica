@@ -512,7 +512,7 @@ pub(crate) fn stderr_of(scores: &ArrayView1<f64>, covariance: &ArrayView2<f64>) 
 /// its uncertainty comes from the delta method. The covariance of the scores is clustered (Cameron and Miller, 2015),
 /// and Student's t has one degree of freedom less than the effective number of clusters (Carter et al., 2017).
 /// When every score in the data is 0 or 1 and every item is its own cluster, the intervals are those of Wilson (1927) for
-/// a proportion, which Brown et al. (2001) recommend, as the one with t is too narrow near 0 and 1. The intervals are
+/// a proportion, one of those that Brown et al. (2001) recommend, as the one with t is too narrow near 0 and 1. They are
 /// pointwise: they do not allow for the choice of the best of several models, whose score is too high on average
 /// (Andrews et al., 2024).
 ///

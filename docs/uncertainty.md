@@ -53,16 +53,31 @@ This is the choice of [Bazylik et al. (2024)](https://arxiv.org/abs/2402.00192),
 
 ## Few Items and Perfect Scores
 
-A t-test needs scores that vary. A model that solves all of its 30 items has a standard error of zero, and the t-test would call it better than any model with a mistake. Yet 30 successes in a row are common for a model that is right 96% of the time. So `leaderboard` does not compare a model whose scores never vary with models that have more items: it claims nothing about these pairs, whatever the scores. With equally many items, it does compare them, as then the mistakes of the other model are evidence enough. With [human scores](#judges), a model whose human scores never vary is not compared at all.
+A t-test needs scores that vary. A model that solves all of its 30 items has a standard error of zero, and the t-test would call it better than any model with a mistake. Yet 30 successes in a row are common for a model that is right 96% of the time. So `leaderboard` does not compare a model whose scores never vary with models that have more items, or more clusters if there are any: it claims nothing about these pairs, whatever the scores. With [human scores](#judges), a model whose human scores never vary is not compared at all.
 
-The score intervals need care too. The interval in every textbook, the score plus or minus t standard errors, is too narrow near 0 and 1, and [Brown et al. (2001)](https://doi.org/10.1214/ss/1009213286) recommend not to use it for proportions. They recommend the interval of [Wilson (1927)](https://doi.org/10.1080/01621459.1927.10502953) for up to 40 items and find it as good as the best others for more, so `leaderboard` uses it for `low` and `high` when every score in the data is 0 or 1 and there are no clusters, denominators or human scores. It is not symmetric around the score and stays between 0 and 1. For right or wrong answers, no simulation is needed: the binomial distribution gives the exact probability that a 95% interval contains the true share of correct answers.
+With equally many items, it does compare them. The standard error still misses the part of the perfect model, but the other model needs several mistakes before the test makes a claim, and two equally good models seldom differ by so much. The binomial distribution gives the exact probability of a false claim about two equal models on separate items. Here is the largest one for any accuracy from 50% to 100%, which should be 5%:
+
+```pycon
+>>> import numpy as np
+>>> from scipy.stats import binom, t
+>>> def worst_false_claims(n):
+...     share = np.arange(n + 1) / n
+...     variance = share * (1 - share) / (n - 1)
+...     stderr = np.sqrt(np.add.outer(variance, variance))
+...     claimed = np.abs(np.subtract.outer(share, share)) > t.ppf(0.975, n - 1) * stderr
+...     chances = [binom.pmf(np.arange(n + 1), n, accuracy) for accuracy in np.linspace(0.5, 1, 501)]
+...     return round(max(float(chance @ claimed @ chance) for chance in chances), 3)
+>>> {n: worst_false_claims(n) for n in [30, 100, 300]}
+{30: 0.055, 100: 0.056, 300: 0.052}
+
+```
+
+The score intervals need care too. The interval in every textbook, the score plus or minus t standard errors, is too narrow near 0 and 1, and [Brown et al. (2001)](https://doi.org/10.1214/ss/1009213286) recommend not to use it for proportions. For up to 40 items, they recommend the interval of [Wilson (1927)](https://doi.org/10.1080/01621459.1927.10502953) or that of Jeffreys. For more, they find these two and the one of Agresti and Coull comparable, and prefer the last for its simple form. `leaderboard` takes Wilson's for any number of items, so that the method does not change with the data. It uses it for `low` and `high` when every score in the data is 0 or 1 and there are no clusters, denominators or human scores. It is not symmetric around the score and stays between 0 and 1. It assumes that the items are independent draws from all those that yours stand for. Then the binomial distribution gives the exact probability that a 95% interval contains the true share of correct answers:
 
 ```pycon
 >>> import warnings
->>> import numpy as np
 >>> import pandas as pd
 >>> from evalica import leaderboard, rank_intervals
->>> from scipy.stats import binom
 >>> def exact_coverage(accuracy, n):
 ...     inside = np.zeros((n + 1, 2))
 ...     for right in range(n + 1):
@@ -120,7 +135,7 @@ The intervals assume that the items, or the votes, are independent. They are not
 
 Clustered intervals need many clusters. With few, their standard errors are themselves uncertain, so the tests and the score intervals use Student's t with one degree of freedom less than the clusters, as [Cameron and Miller (2015)](https://doi.org/10.3368/jhr.50.2.317), Section VI, advise at a minimum. Two models with different numbers of clusters get the smaller one. For models scored on separate items, this is never above the degrees of freedom of Welch's test ([Derrick et al., 2016](https://doi.org/10.20982/tqmp.12.1.p030)); for shared items, it is our choice, and it held in our simulations.
 
-A few large clusters decide the standard error alone, whatever the number of small ones. So the tests use the effective number of clusters of [Carter et al. (2017)](https://doi.org/10.1162/REST_a_00639): clusters that add the variances v to the difference of two scores are worth (Σv)² / Σv² equal ones. How much a cluster adds depends on how similar its items are, so we estimate one correlation within all the clusters from the data, as [Imbens and Kolesár (2016)](https://doi.org/10.1162/REST_a_00552) do in Section 4 for their degrees of freedom. [MacKinnon and Webb (2017)](https://doi.org/10.1002/jae.2508) test this use of the number, Student's t with one degree of freedom less and an estimated correlation (Sections 3 and 4): it is more often right than counting all the clusters, or than taking the items of a cluster as copies. For the mean of a score:
+A few large clusters decide the standard error alone, whatever the number of small ones. So the tests use the effective number of clusters of [Carter et al. (2017)](https://doi.org/10.1162/REST_a_00639): clusters that add the variances v to the difference of two scores are worth (Σv)² / Σv² equal ones. How much a cluster adds depends on how similar its items are, so we estimate one correlation within all the clusters from the data, as [Imbens and Kolesár (2016)](https://doi.org/10.1162/REST_a_00552) do in Section 4 for their degrees of freedom. [MacKinnon and Webb (2017)](https://doi.org/10.1002/jae.2508) test this use of the number in simulated regressions, with Student's t with one degree of freedom less and an estimated correlation (Sections 3 and 4). It usually improves on counting all the clusters, but it is not always reliable: with very uneven clusters, it makes too few claims, and in some designs somewhat too many. They find the wild cluster bootstrap the most reliable. Evalica does not have it, as it needs a simulation for every pair of models; we test the effective number on leaderboards below instead. For the mean of a score:
 
 ```pycon
 >>> def effective_clusters(scores, clusters):
