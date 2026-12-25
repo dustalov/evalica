@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "evalica"
-version = "0.6.0rc3"
+version = "0.6.0"
 license = "Apache-2.0"
 description = "Evalica, your favourite evaluation toolkit: rankings, leaderboards with rank intervals, and annotator agreement."
 keywords = [

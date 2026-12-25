@@ -70,7 +70,7 @@ from ._solver import PYO3_AVAILABLE, SOLVER, SolverError, SolverName
 from ._tables import TablePairs, table_pairs
 from ._uncertainty import BootstrapResult, CovarianceResult, bootstrap, covariance
 
-__version__ = "0.6.0rc3"
+__version__ = "0.6.0"
 """The version of Evalica."""
 
 _HAS_BLAS: bool = False
