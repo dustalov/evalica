@@ -4,9 +4,10 @@ RUN ?= uv run
 PYTEST := pytest -n logical --dist worksteal
 MSRV := $(shell sed -n 's/^rust-version = "\(.*\)"$$/\1/p' Cargo.toml)
 OLDEST_PYTHON := $(shell sed -n 's/^requires-python = ">=\([0-9.]*\).*$$/\1/p' pyproject.toml)
+NPM_PACKAGE := target/js/node_modules/evalica
 WASM_BINDGEN := $(shell sed -n '/^name = "wasm-bindgen"$$/{n;s/^version = "\(.*\)"$$/\1/p;}' Cargo.lock)
 
-.PHONY: check help rust msrv wasm js lint stubs types test coverage naive oldest cli docs meta
+.PHONY: check help rust msrv wasm npm js lint stubs types test coverage naive oldest cli docs meta
 
 check: rust msrv wasm js lint stubs types coverage naive oldest cli docs meta ## Run every check of the CI
 
@@ -30,11 +31,21 @@ wasm: ## Test the WebAssembly functions
 	CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
 		cargo test --locked --target wasm32-unknown-unknown --features wasm
 
-js: ## Run the JavaScript examples of the documentation
+npm: ## Build the npm package as it is published
+	rm -rf target/js
 	cargo build --locked --release --target wasm32-unknown-unknown --features wasm
-	wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --target nodejs --out-dir target/js/node_modules/evalica/node
-	cp js/package.json target/js/node_modules/evalica
+	wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --target nodejs --out-dir $(NPM_PACKAGE)/node \
+		--remove-name-section --remove-producers-section
+	wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --target web --out-dir $(NPM_PACKAGE)/web \
+		--remove-name-section --remove-producers-section
+	echo '{"type": "commonjs"}' > $(NPM_PACKAGE)/node/package.json
+	echo '{"type": "module"}' > $(NPM_PACKAGE)/web/package.json
+	cp js/package.json js/README.md LICENSE $(NPM_PACKAGE)
+
+js: npm ## Test the npm package: the examples of the documentation, the web build and the types
 	node scripts/javascript.mjs target/js
+	cp js/types.ts target/js
+	npx --yes --package typescript@5.9.3 tsc --noEmit --strict --module nodenext --target es2022 target/js/types.ts
 
 lint: ## Lint the Python code and run the Python examples of the documentation
 	$(RUN) ruff check

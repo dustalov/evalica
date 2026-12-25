@@ -245,13 +245,9 @@ jobs:
       with:
         node-version: 24
         package-manager-cache: false
-    - run: cargo build --locked --release --target wasm32-unknown-unknown --features wasm
+    - run: make npm
     - run: |
-        wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --out-dir pkg/web --target web --remove-name-section --remove-producers-section
-        wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --out-dir pkg/node --target nodejs --remove-name-section --remove-producers-section
-        echo '{"type": "module"}' > pkg/web/package.json
-        echo '{"type": "commonjs"}' > pkg/node/package.json
-        cp js/package.json js/README.md LICENSE pkg/
+        cp -r target/js/node_modules/evalica pkg
         npm pkg set version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')" --prefix pkg
     - run: |
         TAG=$(node -p "require('./package.json').version.includes('-') ? 'next' : 'latest'")
