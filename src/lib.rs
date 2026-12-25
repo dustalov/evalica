@@ -57,6 +57,26 @@
 //! [`method::bootstrap`] refits any method on resampled comparisons. The modules of the methods, such as [`elo`]
 //! and [`bradley_terry`], have the functions underneath, which work on matrices of wins from [`utils::matrices`].
 //!
+//! [`scores::leaderboard`] ranks models by their scores on the items of a benchmark:
+//!
+//! ```
+//! use evalica::{ItemScores, ndarray::array, scores::leaderboard};
+//!
+//! // one row per model, one column per question: 1 for a correct answer, 0 for a wrong one, NaN if missing
+//! let answers = array![
+//!     [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0],
+//!     [1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0],
+//!     [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+//! ];
+//!
+//! // confidence_level, simultaneous
+//! let board = leaderboard(&ItemScores::new(&answers), 0.95, true)?;
+//!
+//! assert_eq!(format!("{:.2}", board.scores), "[0.92, 0.75, 0.17]");
+//! assert_eq!(board.ranks.n_better.to_vec(), [0, 0, 2]); // two models are clearly better than the last one
+//! # Ok::<(), evalica::Error>(())
+//! ```
+//!
 //! [`alpha`] measures the agreement of annotators beyond chance, with a closed-form confidence interval:
 //!
 //! ```

@@ -2,11 +2,13 @@
 import {
     type Finding,
     Method,
+    type RankIntervals,
     Winner,
     alpha,
     bootstrap,
     bradleyTerry,
     covariance,
+    leaderboard,
     lint,
     rankIntervals,
     rankIntervalsFromCovariance,
@@ -26,7 +28,9 @@ export const rankHigh = rankIntervalsFromCovariance(fit.scores, fit.cov, { nClus
 const draws = bootstrap(Method.elo({ k: 32 }), xs, ys, winners, 3, { randomState: 0n, bootstrapMethod: "basic" });
 export const better = rankIntervals(draws.scores, draws.distribution).better;
 
-export const findings: Finding[] = lint.comparisons(xs, ys, winners, 3);
+export const board: RankIntervals = leaderboard([1, 0, null, 1], 2, 2, { human: [1, 0, null, null], simultaneous: false });
+
+export const findings: Finding[] = [...lint.comparisons(xs, ys, winners, 3), ...lint.scores([1, 0, null, 1], 2, 2)];
 export const agreement: number = alpha([0, 0, 1, 1], [1, 2], 2, 2, { distance: "ordinal" }).alpha;
 
 // @ts-expect-error: an unknown option

@@ -91,7 +91,7 @@ class Leaderboard:
 
     def __repr__(self) -> str:
         """Return the table as text."""
-        return repr(self.to_frame())
+        return self.to_frame().to_string(max_rows=pd.get_option("display.max_rows"))
 
     def to_frame(self) -> pd.DataFrame:
         """

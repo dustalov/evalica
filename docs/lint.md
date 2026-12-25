@@ -86,7 +86,7 @@ There is one function per kind of data:
 | Data | Python | Rust | JavaScript | Takes the same as |
 |---|---|---|---|---|
 | Pairwise comparisons | `lint.comparisons` | `lint::comparisons` | `lint.comparisons` | `bradley_terry`, with `clusters` |
-| Scores per item | `lint.scores` | | | `leaderboard` |
+| Scores per item | `lint.scores` | `lint::scores` | `lint.scores` | `leaderboard` |
 | Ratings of the same units | `lint.ratings` | `lint::ratings` | `lint.ratings` | `alpha_confidence_interval` |
 
 Malformed input, such as columns of different lengths, raises an error, as everywhere in Evalica.

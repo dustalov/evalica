@@ -5,6 +5,7 @@ import itertools
 import re
 import warnings
 from decimal import Decimal
+from functools import partial
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 import hypothesis.strategies as st
@@ -685,6 +686,88 @@ def test_leaderboard_warns_about_intervals_without_width(score: float) -> None:
     np.testing.assert_allclose([board.low["m0"], board.high["m0"]], score, rtol=1e-12)
 
 
+@pytest.mark.filterwarnings("ignore::evalica.AssumptionWarning")
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("simultaneous", [True, False])
+def test_equal_scores_give_no_claims(solver: SolverName, *, simultaneous: bool) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    # The mean of 0.1 over some numbers of items is not 0.1, but by a rounding error.
+    for n_items in range(4, 40):
+        rows = [(model, item, 0.1) for model in range(3) for item in range(n_items) if item < 2 or (item + model) % 4]
+        table = pd.DataFrame(rows, columns=["model", "item", "score"])
+        board = evalica.leaderboard(table, simultaneous=simultaneous, solver=solver)
+        assert not board.better.any(axis=None)
+
+
+@st.composite
+def score_tables(draw: st.DrawFn) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    """Draw scores or ratios, with clusters or without, some missing, and the human scores of some items."""
+    n_models, n_items = draw(st.integers(1, 4)), draw(st.integers(2, 12))
+    n = n_models * n_items
+    numbers = draw(st.sampled_from([st.sampled_from([0.0, 1.0]), st.sampled_from([0.1, 0.3, 0.7]), st.floats(-9, 9)]))
+    values = st.lists(numbers, min_size=n, max_size=n)
+    table = pd.DataFrame(
+        {"model": np.repeat(np.arange(n_models), n_items), "item": np.tile(np.arange(n_items), n_models)}
+    )
+    human = None
+
+    if draw(st.booleans()):
+        table["numerator"] = draw(values)
+        table["denominator"] = draw(st.lists(st.integers(0, 5), min_size=n, max_size=n))
+    else:
+        table["score"] = draw(values)
+
+        if draw(st.booleans()):
+            labelled = draw(st.integers(2, n_items))
+            human = table.assign(score=draw(values))[table["item"] < labelled]
+
+    if draw(st.booleans()):
+        clusters = draw(st.lists(st.integers(0, 5), min_size=n_items, max_size=n_items))
+        table["cluster"] = np.array(clusters)[table["item"]]
+
+    if human is None:
+        table = table[draw(st.lists(st.booleans(), min_size=n, max_size=n))]
+
+    return table, human
+
+
+@pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
+@pytest.mark.filterwarnings("ignore::evalica.AssumptionWarning")
+@given(tables=score_tables(), confidence_level=levels, simultaneous=st.booleans())
+def test_solvers_agree_on_leaderboards(
+    tables: tuple[pd.DataFrame, pd.DataFrame | None],
+    confidence_level: float,
+    *,
+    simultaneous: bool,
+) -> None:
+    table, human = tables
+    ranked = partial(
+        evalica.leaderboard, table, human=human, confidence_level=confidence_level, simultaneous=simultaneous
+    )
+
+    try:
+        naive = ranked(solver="naive")
+    except ValueError as error:
+        with pytest.raises(type(error), match=re.escape(str(error))):
+            ranked(solver="pyo3")
+
+        return
+
+    pyo3 = ranked(solver="pyo3")
+    models = naive.scores.index
+
+    for name in ("scores", "low", "high"):
+        # SciPy before 1.17 computes `stdtrit` with a relative error of up to 1e-8.
+        np.testing.assert_allclose(getattr(pyo3, name)[models], getattr(naive, name), rtol=1e-7, atol=1e-7)
+
+    for name in ("rank_low", "rank_high", "tied_with_leader", "missing"):
+        pd.testing.assert_series_equal(getattr(pyo3, name)[models], getattr(naive, name))
+
+    pd.testing.assert_frame_equal(pyo3.better.loc[models, models], naive.better)
+
+
 def test_leaderboard_warns_on_few_items() -> None:
     df = _table(np.random.default_rng(6), n_items=50).drop(columns="cluster")
 
@@ -1028,9 +1111,13 @@ def test_leaderboard_names_the_columns() -> None:
 
 
 def test_leaderboard_prints_as_a_table() -> None:
-    board = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[0.1, 0.1])
+    scores = pd.Series(np.arange(100.0), index=[f"a model with a long name {i}" for i in range(100)])
+    board = evalica.rank_intervals(scores, stderr=np.ones(100))
+    header, *rows = str(board).splitlines()
 
-    assert str(board) == repr(board) == repr(board.to_frame())
+    assert str(board) == repr(board)
+    assert header.split() == board.to_frame().columns.tolist()
+    assert len(rows) < 100
 
 
 def test_corrected_needs_scores() -> None:
