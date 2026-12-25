@@ -10,7 +10,7 @@ use ndarray::{Array1, Array2, Array3, ArrayView1, ArrayView2, Axis, Zip, s};
 use num_traits::{Float, Num};
 
 use crate::Winner;
-use crate::checks::{check_elements, check_lengths, check_non_negative, is_non_negative};
+use crate::checks::{check_elements, check_lengths, check_non_negative, check_weights};
 use crate::error::Error;
 
 /// Numbers the elements from 0, as `evalica.indexing` in Python.
@@ -159,11 +159,11 @@ pub fn weighted_matrix<A: Float>(
 ///
 /// # Returns
 ///
-/// A 2D array of pairwise scores; two zero scores give 0.5.
+/// A 2D array of pairwise scores.
 ///
 /// # Errors
 ///
-/// Returns an error if a score is not finite or negative.
+/// Returns an error if a score is not finite and positive.
 pub fn pairwise_scores<A: Float>(scores: &ArrayView1<A>) -> Result<Array2<A>, Error> {
     if scores.iter().any(|&s| !(s.is_finite() && s > A::zero())) {
         return Err(Error::Value(
@@ -215,9 +215,7 @@ pub fn compared(
     check_non_negative("win_weight", win_weight)?;
     check_non_negative("tie_weight", tie_weight)?;
 
-    if !weights.iter().all(|&weight| is_non_negative(weight)) {
-        return Err(Error::InvalidWeight);
-    }
+    check_weights(weights)?;
 
     let (mut wins, mut ties) = matrices(xs, ys, winners, weights, total)?;
 

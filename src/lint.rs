@@ -34,11 +34,19 @@ use crate::alpha::{
 use crate::checks::{
     constant_scores, few_disagreements, few_items, few_units, one_sided, self_comparisons,
 };
-use crate::covariance::few_clusters;
+use crate::covariance::{few_clusters, few_links};
 use crate::error::Error;
 use crate::method::{BradleyTerry, Comparisons, Eigen, Method, Newman, WIN_WEIGHT};
 use crate::scores::{Checked, ItemScores, stderr_of};
 use crate::warning::Warning;
+
+/// The intervals of the methods that place every element relative to the others, also through those between them.
+const RELATIVE: [&str; 4] = [
+    "bootstrap(bradley_terry)",
+    "bootstrap(newman)",
+    "covariance(bradley_terry)",
+    "covariance(newman)",
+];
 
 /// The methods that rank elements from comparisons.
 pub const RANKINGS: [&str; 7] = [
@@ -128,8 +136,8 @@ impl fmt::Display for Finding {
 /// Finds why comparisons may not support a ranking, before fitting any method.
 ///
 /// The errors come first: the scores of some methods do not exist, or all the comparisons are one cluster.
-/// The warnings follow: comparisons of an element with itself, elements with too few effective clusters, and
-/// pairs where one element won every comparison. The covariance and the bootstrap also give the problems of the method
+/// The warnings follow: comparisons of an element with itself, elements with too few effective clusters, or whose
+/// differences rest on too few, and pairs where one element won every comparison. The covariance and the bootstrap also give the problems of the method
 /// that they take. What only a fit shows, such as a method that does not converge, is not here.
 /// The methods have their default options, so the weights of wins and ties in `comparisons` do not matter.
 ///
@@ -158,7 +166,6 @@ pub fn comparisons(
         &own
     };
 
-    // Counting has scores for any comparisons, so only malformed input makes it fail.
     Method::Counting.check_comparisons(comparisons)?;
 
     if groups.len() != n {
@@ -172,7 +179,6 @@ pub fn comparisons(
         .map(|i| groups[i])
         .collect();
 
-    // The bootstrap also draws the comparisons that the methods leave out; the covariance of no scores is empty.
     let alone = [
         (
             "bootstrap",
@@ -192,10 +198,14 @@ pub fn comparisons(
         findings.push(Finding::new(error, alone));
     }
 
-    let few = few_clusters(&Method::Counting, comparisons, groups, clusters.is_some())?;
+    let clustered = clusters.is_some();
+    let few = few_clusters(&Method::Counting, comparisons, groups, clustered)?;
+    let bradley_terry = BradleyTerry::default().into();
+    let links = few_links(&bradley_terry, comparisons, groups, few.as_ref(), clustered)?;
     let one_sided = one_sided(comparisons)?;
     findings.extend(self_comparisons(comparisons).map(|warning| Finding::new(warning, RANKINGS)));
     findings.extend(few.map(|warning| Finding::new(warning, ["bootstrap", "covariance"])));
+    findings.extend(links.map(|warning| Finding::new(warning, RELATIVE)));
     findings
         .extend(one_sided.map(|warning| Finding::new(warning, ["bootstrap(average_win_rate)"])));
 
@@ -203,10 +213,11 @@ pub fn comparisons(
 }
 
 /// Finds why the scores of some methods do not exist; the methods with the same reason share one finding.
+///
+/// The finding has the hint of Newman's method when that is one of them, as it helps with all three.
 fn undefined_scores(comparisons: &Comparisons) -> Result<Vec<Finding>, Error> {
     let mut findings: Vec<Finding> = Vec::new();
 
-    // The hint of Newman's method comes first because it helps with all three.
     for method in [
         Method::from(Newman::default()),
         Eigen::default().into(),
@@ -357,7 +368,7 @@ mod tests {
     use super::{BTreeSet, Finding, Problem, comparisons, ratings, scores as scores_findings};
     use crate::Winner;
     use crate::alpha::{Distance, alpha_confidence_interval_from_factorized};
-    use crate::covariance::covariance;
+    use crate::covariance::{covariance, few_links};
     use crate::error::Error;
     use crate::method::{BradleyTerry, Comparisons, Eigen, Elo, Method, Newman, PageRank};
     use crate::scores::ItemScores;
@@ -401,6 +412,34 @@ mod tests {
             })
             .map(|finding| finding.problem.name())
             .collect()
+    }
+
+    #[test]
+    fn test_few_users_who_link_groups_are_found() {
+        let triads = [(0, 1), (1, 2), (2, 0), (3, 4), (4, 5), (5, 3)].repeat(40);
+        let (xs, ys): (Vec<usize>, Vec<usize>) =
+            triads.into_iter().chain([(2, 3)].repeat(4)).unzip();
+        let rounds = [[Winner::X; 6], [Winner::Y; 6]].concat().repeat(20);
+        let winners = [rounds, [Winner::X, Winner::Y].repeat(2)].concat();
+        let users: Vec<usize> = (0..240).chain([240, 241].repeat(2)).collect();
+        let data = Comparisons::new(&xs, &ys, &winners, 6);
+        let findings = comparisons(&data, Some(&users)).unwrap();
+
+        assert_eq!(findings.len(), 1);
+        assert_eq!(
+            findings[0].to_string(),
+            "SmallSampleWarning: only 2 effective clusters behind some differences for [0, 1, 2, 3, 4, 5]; \
+             with fewer than 30, the intervals can be too narrow (affects bootstrap(bradley_terry), bootstrap(newman), \
+             covariance(bradley_terry), covariance(newman))"
+        );
+        assert_eq!(
+            few_links(&PageRank::default().into(), &data, &users, None, true),
+            Ok(None)
+        );
+        assert_eq!(
+            few_links(&Newman::default().into(), &data, &[0], None, true),
+            Err(Error::LengthMismatch)
+        );
     }
 
     #[test]

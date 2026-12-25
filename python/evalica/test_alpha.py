@@ -264,7 +264,7 @@ def test_alpha_numeric_distance_rejects_labels(
         evalica.alpha(data, distance=distance, solver=solver)
 
     with pytest.raises(evalica.NonNumericRatingsError, match=distance):
-        evalica.alpha_bootstrap(data, distance=distance, solver=solver, n_resamples=1)
+        evalica.alpha_bootstrap(data, distance=distance, solver=solver, n_resamples=2)
 
 
 @pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
@@ -742,10 +742,11 @@ def test_alpha_bootstrap_leaves_out_undefined(solver: SolverName) -> None:
     assert result.n_resamples == 100
     assert np.isfinite([result.low, result.high]).all()
 
-    seed = next(seed for seed in range(50) if np.random.default_rng(seed).multinomial(2, [0.5, 0.5])[0] == 2)
+    draws = {seed: np.random.default_rng(seed).multinomial(2, [0.5, 0.5], 2)[:, 0].tolist() for seed in range(50)}
+    seed = next(seed for seed, counts in draws.items() if counts == [2, 1])
 
-    with pytest.raises(ValueError, match="no resample has an alpha; increase n_resamples"):
-        evalica.alpha_bootstrap(data, n_resamples=1, random_state=seed, solver=solver)
+    with pytest.raises(evalica.InsufficientDataError, match="fewer than two resamples have an alpha"):
+        evalica.alpha_bootstrap(data, n_resamples=2, random_state=seed, solver=solver)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -776,7 +777,7 @@ def test_alpha_bootstrap_invalid_n_resamples_error(solver: SolverName) -> None:
         pytest.skip("Rust extension is not available")
 
     df = pd.DataFrame([[1, 2], [2, 1], [1, 1]]).T
-    with pytest.raises(ValueError, match="n_resamples must be a positive integer"):
+    with pytest.raises(ValueError, match="n_resamples must be an integer of at least 2"):
         evalica.alpha_bootstrap(df, n_resamples=0, solver=solver)
 
 
@@ -835,14 +836,13 @@ def test_alpha_bootstrap_draws_whole_units(
         resample = units.set_axis(range(units.shape[1]), axis=1)
         expected.append(evalica.alpha(resample, distance, solver=solver).alpha if _varies(resample) else np.nan)
 
-    assume(not np.isnan(expected).all())
+    assume(np.isfinite(expected).sum() > 1)
     result = evalica.alpha_bootstrap(
         codes, distance, solver=solver, clusters=clusters, n_resamples=5, random_state=seed
     )
 
     np.testing.assert_allclose(result.distribution, expected, atol=1e-9)
-    stderr = pd.Series(expected).std() if np.isfinite(expected).sum() > 1 else 0.0
-    assert result.stderr == pytest.approx(stderr, abs=1e-9)
+    assert result.stderr == pytest.approx(pd.Series(expected).std(), abs=1e-9)
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])

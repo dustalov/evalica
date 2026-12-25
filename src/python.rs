@@ -674,7 +674,7 @@ fn covariance_pyo3<'py>(
     smoothing: Option<f64>,
     v_init: Option<f64>,
     damping: Option<f64>,
-) -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<usize>>)> {
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
     let method = method_from(
         method, tolerance, limit, smoothing, v_init, damping, None, None, None, None,
     )?;
@@ -689,10 +689,7 @@ fn covariance_pyo3<'py>(
     };
     let result = covariance(&method, &comparisons, groups.as_slice()?)?;
 
-    Ok((
-        result.cov.into_pyarray(py),
-        result.effective_clusters.into_pyarray(py),
-    ))
+    Ok(result.cov.into_pyarray(py))
 }
 
 /// The Rust core of Evalica.

@@ -152,7 +152,7 @@ def covariance(
     smoothing: SupportsFloat | SupportsIndex | None = None,
     v_init: SupportsFloat | SupportsIndex | None = None,
     damping: SupportsFloat | SupportsIndex | None = None,
-) -> tuple[Incomplete, Incomplete]:
+) -> Incomplete:
     """
     Returns the clustered covariance of the scores, or of their logarithms for Bradley-Terry and Newman.
     """

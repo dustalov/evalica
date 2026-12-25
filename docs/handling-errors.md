@@ -4,11 +4,17 @@ An error means that Evalica gives no answer. A warning means that it gives one t
 
 ## Errors
 
-Every check runs before the computation, so a method either fails up front with a named error or returns finite scores.
+What can be checked up front is checked before the computation, so a method either fails with a named error or returns finite scores. Three errors come later, because only the computation shows them: scores that do not fit in floating-point numbers, too few resamples with defined scores, and a BCa interval that is undefined.
 The WebAssembly functions throw a JavaScript `Error` whose `name` is the Python exception name, and a `SeparationError` carries `groups`.
 In Rust, `Error::name` gives the same name.
 
 The attributes of an error hold what is wrong, so a script can act on it. Here, pizza has won every comparison, and no finite scores exist:
+
+::::{tab-set}
+:sync-group: language
+
+:::{tab-item} Python
+:sync: python
 
 ```pycon
 >>> from evalica import SeparationError, Winner, bradley_terry
@@ -19,6 +25,47 @@ The attributes of an error hold what is wrong, so a script can act on it. Here, 
 [['pizza'], ['burger', 'sushi']]
 
 ```
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```rust
+use evalica::{BradleyTerry, Comparisons, Error, Method, Winner};
+
+fn main() {
+    let items = ["pizza", "burger", "sushi"];
+    let winners = [Winner::X, Winner::Draw];
+    let comparisons = Comparisons::new(&[0, 1], &[1, 2], &winners, items.len());
+
+    if let Err(Error::Separated { groups, .. }) = Method::from(BradleyTerry::default()).fit(&comparisons) {
+        for group in &groups {
+            println!("{:?}", group.iter().map(|&i| items[i]).collect::<Vec<_>>());
+        }
+    }
+    // ["pizza"]
+    // ["burger", "sushi"]
+}
+```
+:::
+
+:::{tab-item} JavaScript
+:sync: javascript
+
+```javascript
+const { Winner, bradleyTerry } = require("evalica");
+
+const items = ["pizza", "burger", "sushi"];
+
+try {
+    bradleyTerry([0, 1], [1, 2], [Winner.X, Winner.Draw], items.length);
+} catch (error) {
+    console.log(error.name, error.groups.map((group) => group.map((i) => items[i])));
+}
+// SeparationError [ [ 'pizza' ], [ 'burger', 'sushi' ] ]
+```
+:::
+::::
 
 ## Warnings
 

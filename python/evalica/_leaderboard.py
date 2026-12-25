@@ -118,12 +118,12 @@ def _estimate(
     cov: pd.DataFrame | npt.ArrayLike | None,
     draws: pd.DataFrame | npt.ArrayLike | None,
     stderr: pd.Series[float] | npt.ArrayLike | None,
-    n_clusters: int | pd.Series[int] | pd.DataFrame | npt.ArrayLike | None,
+    n_clusters: int | pd.Series[int] | npt.ArrayLike | None,
 ) -> tuple[
     pd.Series[float],
     pd.DataFrame | npt.ArrayLike | None,
     pd.DataFrame | npt.ArrayLike | None,
-    int | pd.Series[int] | pd.DataFrame | npt.ArrayLike | None,
+    int | pd.Series[int] | npt.ArrayLike | None,
 ]:
     """Return the scores to subtract from each other, with their covariance or draws and the number of clusters."""
     given = sum(value is not None for value in (cov, draws, stderr))
@@ -140,9 +140,9 @@ def _estimate(
         raise ValueError(msg)
 
     if isinstance(scores, CovarianceResult):
-        return scores.scores, scores.cov, None, scores.effective_clusters
+        return scores.scores, scores.cov, None, scores.n_clusters
 
-    clusters = scores.effective_clusters
+    clusters = scores.n_clusters
 
     if isinstance(scores.result, (BradleyTerryResult, NewmanResult)):
         # Bradley and Terry (1952), Davidson (1970): the probabilities depend only on the ratios of the scores.
@@ -157,7 +157,7 @@ def rank_intervals(
     cov: pd.DataFrame | npt.ArrayLike | None = None,
     draws: pd.DataFrame | npt.ArrayLike | None = None,
     stderr: pd.Series[float] | npt.ArrayLike | None = None,
-    n_clusters: int | pd.Series[int] | pd.DataFrame | npt.ArrayLike | None = None,
+    n_clusters: int | pd.Series[int] | npt.ArrayLike | None = None,
     confidence_level: float = 0.95,
     simultaneous: bool = True,
     solver: SolverName = SOLVER,
@@ -179,13 +179,14 @@ def rank_intervals(
     (Mogstad et al., 2024); Bazylik et al. (2024) prove that this holds for any tests with that property,
     and recommend Holm's.
 
-    The t-test of two elements has the number of clusters behind their difference minus 1 degrees of freedom,
-    as Cameron and Miller (2015) advise for clustered standard errors. `covariance` and `bootstrap` count
-    the clusters of every difference, `leaderboard` takes the smaller number of the two models. Every item or
-    comparison without a cluster is its own, and uneven clusters count as fewer equal ones (Carter et al., 2017;
-    Imbens and Kolesár, 2016). MacKinnon and Webb (2017) test this choice, and find it more often accurate than
-    counting all the clusters.
-    Draws give at most their number minus 1 degrees of freedom. A difference whose estimated standard error
+    The t-tests have the number of clusters minus 1 degrees of freedom, as Cameron and Miller (2015) advise for
+    clustered standard errors, and MacKinnon et al. (2024) for logistic models such as that of Bradley and Terry. Every
+    item or comparison without a cluster is its own. The results of `covariance` and `bootstrap` count for each element
+    only the clusters with its comparisons, as Stata does for subpopulations (StataCorp). Two elements with
+    different numbers of clusters get the smaller one, which is never too large for separate samples (Mickey and Brown,
+    1966). A few large clusters can still give too many claims, and a warning names the elements that have them.
+    Draws give at most their number minus 1 degrees of freedom. An element with one cluster has none, so nothing is
+    claimed about it, and its interval from a covariance is infinite. A difference whose estimated standard error
     is 0 has no t-test and gives no claim: few data can fail to vary by chance.
 
     Only differences matter, so the scores may have any location, as Elo scores do. Bradley-Terry and Newman
@@ -207,16 +208,14 @@ def rank_intervals(
         Cameron, A.C., Miller, D.L.: A Practitioner's Guide to Cluster-Robust Inference.
         Journal of Human Resources 50(2), 317--372 (2015). https://doi.org/10.3368/jhr.50.2.317
 
-        Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
-        Heterogeneity. The Review of Economics and Statistics 99(4), 698--709 (2017).
-        https://doi.org/10.1162/REST_a_00639
+        MacKinnon, J.G., Nielsen, M.Ø., Webb, M.D.: Cluster-Robust Jackknife and Bootstrap Inference
+        for Logistic Regression Models (2024). https://arxiv.org/abs/2406.00650
 
-        Imbens, G.W., Kolesár, M.: Robust Standard Errors in Small Samples: Some Practical Advice.
-        The Review of Economics and Statistics 98(4), 701--712 (2016).
-        https://doi.org/10.1162/REST_a_00552
+        Mickey, M.R., Brown, M.B.: Bounds on the Distribution Functions of the Behrens-Fisher Statistic.
+        The Annals of Mathematical Statistics 37(3), 639--642 (1966). https://doi.org/10.1214/aoms/1177699457
 
-        MacKinnon, J.G., Webb, M.D.: Wild Bootstrap Inference for Wildly Different Cluster Sizes.
-        Journal of Applied Econometrics 32(2), 233--254 (2017). https://doi.org/10.1002/jae.2508
+        StataCorp: Survey Data Reference Manual, Variance estimation for survey data (option dofsubpop).
+        https://www.stata.com/manuals/svyvarianceestimation.pdf
 
     Args:
         scores: The result of `covariance` or `bootstrap`, or the point estimates, one per element.
@@ -226,9 +225,8 @@ def rank_intervals(
             every element needs at least two draws, and a warning names those with too few to be reliable.
         stderr: The standard errors of the scores, taken as independent; positive.
         n_clusters: The number of independent clusters behind cov, draws, or stderr, or of items when they are
-            independent: one for all the elements, one per element, or a symmetric matrix with one per difference
-            and those of the elements on the diagonal, such as `effective_clusters` of `covariance`. By default,
-            it is taken as large, and the t-tests become normal.
+            independent: one for all the elements, or one per element. By default, it is taken as large, and
+            the t-tests become normal.
         confidence_level: The confidence level.
         simultaneous: Whether the ranks hold for all the elements at once (default),
             or for each element alone.
@@ -246,7 +244,7 @@ def rank_intervals(
 
     point = scores.to_numpy().astype(np.float64)
     counts = _cluster_counts(n_clusters, scores.index)
-    native_counts = None if n_clusters is None else counts.astype(np.uintp).ravel().tolist()
+    native_counts = None if n_clusters is None else counts.astype(np.uintp).tolist()
     basis: Basis
 
     if draws is None:
@@ -293,12 +291,12 @@ def rank_intervals(
             low, high = np.nanquantile(samples, [tail, 1 - tail], axis=0)
             missing = np.isnan(samples).mean(axis=0)
             present = (~np.isnan(samples)).astype(np.float64)
-            # Lumley's survey::degf: the rank of the matrix of resampling weights, here at most the smaller
-            # of the numbers of draws and clusters, minus 1.
+            # Lumley (2004), doi:10.18637/jss.v009.i08, `degf` of the R package survey: the rank of the matrix of
+            # resampling weights, here at most the smaller of the numbers of draws and clusters, minus 1.
             better, n_better, n_worse = _clearly_better(
                 point,
                 _pair_stderr(samples - point, ROUNDING * np.maximum.outer(np.abs(point), np.abs(point))),
-                np.minimum(counts, present.T @ present) - 1,
+                np.minimum(np.minimum.outer(counts, counts), present.T @ present) - 1,
                 confidence_level,
                 simultaneous=simultaneous,
             )
@@ -328,12 +326,13 @@ def _rank_covariance(
     """Return what `_clearly_better` does, but claim nothing about the refused pairs, and the bounds of the scores."""
     stderr = _difference_stderr(covariance)
     # Cameron and Miller (2015), Section VI: Student's t with C - 1 degrees of freedom.
-    margin = -stdtrit(np.diag(counts) - 1, (1 - confidence_level) / 2)
-    margin *= np.sqrt(np.clip(np.diag(covariance), 0.0, None))
+    deviation = np.sqrt(np.clip(np.diag(covariance), 0.0, None))
+    margin = np.where(counts > 1, -stdtrit(np.maximum(counts - 1, 1), (1 - confidence_level) / 2) * deviation, np.inf)
     ranks = _clearly_better(
         point,
         stderr if refused is None else np.where(refused, 0.0, stderr),
-        counts - 1,
+        # Mickey and Brown (1966), doi:10.1214/aoms/1177699457: never too large for separate samples.
+        np.minimum.outer(counts, counts) - 1,
         confidence_level,
         simultaneous=simultaneous,
     )
@@ -397,16 +396,16 @@ def leaderboard(
     the sum of its denominators, and its uncertainty comes from the delta method.
 
     The models may be scored on different items; each model is averaged over its own items.
-    The covariance of the means is clustered (CR1), and each item is its own cluster unless the
+    The covariance of the means is clustered, and each item is its own cluster unless the
     cluster column says otherwise. Every model is corrected by C/(C-1) with its own number of
-    clusters C, as Stata's `mean, vce(cluster)` and Inspect do for one model. The covariance of
-    two models is corrected by the geometric mean of their two corrections. Without clusters, this is close to
-    the t-test of Derrick et al. (2017) for samples that share only some of their items, and equal
-    to it when they share all or none. The degrees of freedom of the t-tests
-    in `rank_intervals` come from the effective numbers of clusters, (sum of v)² / (sum of v²) for clusters that
-    add the variances v to the score (Carter et al., 2017), where the items of a cluster share one correlation,
-    estimated from the scores (Imbens and Kolesár, 2016). When each item is its own cluster, a mean has as many
-    as items.
+    clusters C, as Stata's `mean, vce(cluster)` and Inspect do for one model, and the covariance of
+    two models by the square roots of both corrections. When all the clusters of a model have equally many
+    items, as without clusters, this is the estimator CR2 of Bell and McCaffrey (2002) for the regression of the scores
+    on the models. The t-tests have the smaller number of clusters of the two models minus 1 degrees of freedom: these
+    are the paired t-test when the models share all the items, and Welch's with a cautious number of degrees
+    of freedom (Mickey and Brown, 1966) when they share none. A warning names the models with fewer than 300 items, or
+    with fewer than 30 clusters, where uneven clusters count as the smaller number of equal ones that are worth as much
+    (Carter et al., 2017; Imbens and Kolesár, 2016).
 
     The interval of a score is the score plus or minus t standard errors. When every score in the data is 0 or 1 and
     every item is its own cluster, it is the interval of Wilson (1927) for a proportion, one of those that Brown
@@ -421,7 +420,8 @@ def leaderboard(
     When the scores come from a judge, such as an LLM, pass the human scores of a subset of the
     items as `human` to correct the judge with PPI++ (Angelopoulos et al., 2023): the bias of any
     judge vanishes as the human scores grow in number, and the better the judge, the narrower the
-    intervals; a useless judge falls back to the human scores alone. The clusters are then counted
+    intervals; a useless judge falls back to the human scores alone. With clusters, this is
+    the method of Broska and Howes (2026). The clusters are then counted
     among the items with human scores, and a warning names the models with too few of them. The human
     subset must be a random sample of the items: labelling only the hard or disputed items breaks
     the guarantee, and no code can check this.
@@ -445,9 +445,13 @@ def leaderboard(
         The Review of Economics and Statistics 98(4), 701--712 (2016).
         https://doi.org/10.1162/REST_a_00552
 
-        Derrick, B., Russ, B., Toher, D., White, P.: Test Statistics for the Comparison of Means for Two Samples
-        That Include Both Paired and Independent Observations. Journal of Modern Applied Statistical Methods 16(1),
-        137--157 (2017). https://doi.org/10.22237/jmasm/1493597280
+        Bell, R.M., McCaffrey, D.F.: Bias Reduction in Standard Errors for Linear Regression with Multi-Stage
+        Samples. Survey Methodology 28(2), 169--181 (2002).
+
+        Mickey, M.R., Brown, M.B.: Bounds on the Distribution Functions of the Behrens-Fisher Statistic.
+        The Annals of Mathematical Statistics 37(3), 639--642 (1966). https://doi.org/10.1214/aoms/1177699457
+
+        Broska, D., Howes, M.: Cluster-Robust Prediction-Powered Inference (2026). https://arxiv.org/abs/2610.09601
 
         Andrews, I., Kitagawa, T., McCloskey, A.: Inference on Winners.
         The Quarterly Journal of Economics 139(1), 305--358 (2024). https://doi.org/10.1093/qje/qjad043
@@ -485,7 +489,7 @@ def leaderboard(
         ranks, low, high = _rank_covariance(
             _scores(pd.Series(point, index=models)).to_numpy().astype(np.float64),
             _covariance(covariance, models),
-            _cluster_counts(checked.effective, models),
+            _cluster_counts(checked.per_model, models),
             confidence_level,
             simultaneous=simultaneous,
             refused=_refused(checked, np.diag(covariance)),
@@ -673,13 +677,16 @@ def _residuals(values: npt.NDArray[np.float64], fitted: npt.NDArray[np.float64])
 
 
 def _estimated(checked: CheckedScores) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """Return the sums of the ratios of every model with their clustered covariance."""
+    """
+    Return the sums of the ratios of every model with their clustered covariance.
+
+    A ratio without items, such as that of the judge when humans scored every item, adds nothing.
+    """
     n_models = len(checked.per_model)
     point, sums = np.zeros(n_models), np.zeros((n_models, int(np.max(checked.clusters)) + 1))
 
     for ratio in checked.ratios:
         totals = ratio.denominator.sum(axis=1)
-        # A ratio without items, such as the judge scores when humans scored every item, adds nothing.
         totals = np.where(totals > 0, totals, 1.0)
         part = ratio.numerator.sum(axis=1) / totals
         # Cochran (1977), Chapter 6: the linearised variance of a ratio comes from the residuals y - R x.
@@ -687,7 +694,8 @@ def _estimated(checked: CheckedScores) -> tuple[npt.NDArray[np.float64], npt.NDA
         np.add.at(sums.T, checked.clusters, influence.T)
         point += part
 
-    # Cameron and Miller (2015), Section II: the influences are summed within clusters, corrected by C / (C - 1).
+    # Cameron and Miller (2015), Section II: the influences are summed within clusters, corrected by C / (C - 1);
+    # Bell and McCaffrey (2002): with clusters of m items out of n, the residuals are divided by sqrt(1 - m / n).
     correction = np.sqrt(checked.per_model / (checked.per_model - 1))
     return point, correction[:, np.newaxis] * (sums @ sums.T) * correction
 
@@ -708,12 +716,15 @@ def _wilson(
     n: npt.NDArray[np.intp],
     confidence_level: float,
 ) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
-    """Return the bounds of the interval of Wilson (1927) for every share of successes among n items."""
+    """
+    Return the bounds of the interval of Wilson (1927) for every share of successes among n items.
+
+    The bounds are clipped, as rounding errors can put them on the wrong side of the share or outside of [0, 1].
+    """
     square = float(ndtri((1 - confidence_level) / 2)) ** 2
     # Brown et al. (2001), the Wilson interval, doi:10.1214/ss/1009213286.
     centre = (share + square / (2 * n)) / (1 + square / n)
     margin = np.sqrt(square * share * (1 - share) / n + (square / (2 * n)) ** 2) / (1 + square / n)
-    # The interval contains the share and stays in [0, 1], but for the rounding errors.
     return np.clip(centre - margin, 0, share), np.clip(centre + margin, share, 1)
 
 
@@ -795,7 +806,7 @@ def _aligned(values: object, index: pd.Index, name: str) -> npt.NDArray[np.float
     if isinstance(values, (pd.Series, pd.DataFrame)):
         labels = values.index if isinstance(values, pd.Series) else values.columns
 
-        square = isinstance(values, pd.DataFrame) and name in ("cov", "n_clusters")
+        square = isinstance(values, pd.DataFrame) and name == "cov"
 
         if not labels.is_unique or (square and not values.index.is_unique):
             msg = f"{name} must have unique labels"
@@ -862,33 +873,23 @@ def _stderr(stderr: object, index: pd.Index) -> npt.NDArray[np.float64]:
 
 
 def _cluster_counts(n_clusters: object, index: pd.Index) -> npt.NDArray[np.float64]:
-    """Return the clusters of every difference, and of every element on the diagonal; infinite when not known."""
+    """Return the number of clusters of every element, infinite when not known."""
     n = len(index)
 
     if n_clusters is None:
-        return np.full((n, n), np.inf)
+        return np.full(n, np.inf)
 
     counts = _aligned(n_clusters, index, "n_clusters")
 
-    if counts.shape not in {(), (n,), (n, n)}:
-        msg = f"n_clusters must be one number, or have {n} or {n} x {n} values, not {counts.shape}"
+    if counts.shape not in {(), (n,)}:
+        msg = f"n_clusters must be one number, or have {n} values, not {counts.shape}"
         raise ValueError(msg)
 
-    if not (np.isfinite(counts) & (counts >= 2) & (counts == np.floor(counts))).all():  # noqa: PLR2004
-        msg = "n_clusters must be whole numbers of at least 2"
+    if not (np.isfinite(counts) & (counts >= 1) & (counts == np.floor(counts))).all():
+        msg = "n_clusters must be whole numbers of at least 1"
         raise ValueError(msg)
 
-    if counts.ndim < 2:  # noqa: PLR2004
-        # Derrick et al. (2016), doi:10.20982/tqmp.12.1.p030: the variances of two independent scores add up, so their
-        # difference never has fewer effective clusters, nor degrees of freedom, than the score with fewer.
-        counts = np.broadcast_to(counts, (n,))
-        return np.minimum.outer(counts, counts)
-
-    if not np.array_equal(counts, counts.T):
-        msg = "n_clusters must be symmetric"
-        raise ValueError(msg)
-
-    return counts
+    return np.broadcast_to(counts, (n,))
 
 
 def _draws(draws: object, index: pd.Index) -> npt.NDArray[np.float64]:
@@ -923,7 +924,8 @@ def _clearly_better(
     Return which element is clearly better than which, and for each element the numbers of better and worse.
 
     The standard errors and the degrees of freedom are those of the pairwise differences. A difference without
-    a standard error, or with an estimate of 0, has no t-test: few data can fail to vary by chance.
+    degrees of freedom or a standard error, or with an estimate of 0, has no t-test: few data can fail to vary by
+    chance.
     """
     delta = point[:, np.newaxis] - point[np.newaxis, :]
     pairs = ~np.eye(len(point), dtype=np.bool_)
@@ -998,6 +1000,7 @@ def _holm(
 
     A rejected pair leaves the next steps, but its reverse stays, as it is a hypothesis of its own.
     A pair without a t-test stays in the family, as Holm's correction counts the hypotheses before the data.
+    At a level above 1/2, the test would accept a negative difference, which is no evidence, so none is accepted.
     """
     rejected: npt.NDArray[np.bool_] = np.zeros_like(pairs)
     active = pairs.copy()
@@ -1005,10 +1008,9 @@ def _holm(
     while active.any():
         # Holm (1979): with m hypotheses left, each of them is tested at the level alpha / m.
         level = (1 - confidence_level) / active.sum()
-        tested = active & (stderr > 0)
+        tested = active & (stderr > 0) & (degrees > 0)
         new = np.zeros_like(active)
         new[tested] = delta[tested] > -stdtrit(degrees[tested], level) * stderr[tested]
-        # A level above 1/2 would accept a negative difference, but such a difference is no evidence.
         new &= delta > 0
 
         if not new.any():
@@ -1137,9 +1139,13 @@ def few_items(checked: CheckedScores) -> SmallSampleWarning | None:
 
 
 def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confidence_level: float) -> None:
+    """
+    Warn when some elements have too few draws for their percentile intervals.
+
+    An interval from B perfect draws covers (B - 1) / (B + 1) of its level on average, so with ten draws beyond the
+    level, a rule of thumb, it misses at most a fifth more often than it should.
+    """
     present = (~np.isnan(samples)).sum(axis=0)
-    # A percentile interval from B perfect draws covers (B - 1) / (B + 1) of its level on average,
-    # so with ten draws beyond the level, it misses at most a fifth more often than it should.
     threshold = max(FEW_DRAWS, math.ceil(round(10 / (1 - confidence_level), 6)))
     few = present < threshold
 

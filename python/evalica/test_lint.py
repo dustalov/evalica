@@ -12,6 +12,7 @@ from hypothesis import example, given, settings
 
 import evalica
 from evalica import Winner, lint
+from evalica._clusters import count_linking_clusters
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -141,8 +142,8 @@ def test_comparisons_find_what_the_intervals_report(data: Votes, name: str, func
         # Only a fit shows that every comparison changes a score equally.
         assert _without(reported, "ZeroWidthWarning") == promised
     else:
-        # Only a fit shows that the scores do not fit in floating-point numbers, or that no resample has them.
-        assert reported[0][0] in {"ScoreRangeError", "ScoresUndefinedError"}
+        # Only a fit shows that the scores do not fit in floating-point numbers, or in fewer than two resamples.
+        assert reported[0][0] in {"ScoreRangeError", "InsufficientDataError"}
 
 
 @given(score_tables())
@@ -192,6 +193,44 @@ def test_findings_have_details() -> None:
     assert few.problem.elements == ["a", "b", "c"]
     assert isinstance(one_sided.problem, evalica.OneSidedPairsWarning)
     assert one_sided.problem.pairs == [("a", "b")]
+
+
+def test_few_users_who_link_groups_are_found() -> None:
+    triads = [(x, y) for x, y in [("a", "b"), ("b", "c"), ("c", "a"), ("d", "e"), ("e", "f"), ("f", "d")] * 40]
+    xs, ys = zip(*triads, *[("c", "d")] * 4, strict=True)
+    winners = ([Winner.X] * 6 + [Winner.Y] * 6) * 20 + [Winner.X, Winner.Y] * 2
+    (few,) = lint.comparisons(xs, ys, winners, clusters=[*range(240), *[240, 241] * 2])
+
+    assert isinstance(few.problem, evalica.SmallSampleWarning)
+    assert (few.problem.count, few.problem.elements) == (2, ["a", "b", "c", "d", "e", "f"])
+    assert str(few) == (
+        "SmallSampleWarning: only 2 effective clusters behind some differences for ['a', 'b', 'c', 'd', 'e', 'f']; "
+        "with fewer than 30, the intervals can be too narrow (affects bootstrap(bradley_terry), bootstrap(newman), "
+        "covariance(bradley_terry), covariance(newman))"
+    )
+
+
+@given(votes())
+def test_linking_clusters_are_those_of_the_differences(data: Votes) -> None:
+    xs, ys = np.array(data.xs, dtype=np.intp), np.array(data.ys, dtype=np.intp)
+    used = xs != ys
+    clusters = np.arange(len(xs)) if data.clusters is None else np.array(data.clusters, dtype=np.intp)
+    xs, ys, clusters = xs[used], ys[used], clusters[used]
+    design = np.eye(MAX_ELEMENTS)[xs] - np.eye(MAX_ELEMENTS)[ys]
+    inverse = np.linalg.pinv(design.T @ design)
+    reached = np.linalg.matrix_power(np.eye(MAX_ELEMENTS) + abs(design.T @ design), MAX_ELEMENTS) > 0
+    effective = count_linking_clusters(xs, ys, clusters, reached, 30)
+
+    for i, j in np.ndindex(effective.shape):
+        # Carter, Schnepel, and Steigerwald (2017), doi:10.1162/REST_a_00639, for the difference of two scores.
+        effects = design @ (inverse[i] - inverse[j])
+        added = np.array([np.sum(effects[clusters == cluster] ** 2) for cluster in np.unique(clusters)])
+        expected = np.sum(added) ** 2 / np.sum(added**2) if i != j and reached[i, j] else np.inf
+
+        if np.isinf(effective[i, j]):
+            assert expected >= 30 - 1e-6
+        else:
+            assert effective[i, j] == pytest.approx(expected)
 
 
 def test_good_data_have_no_findings() -> None:

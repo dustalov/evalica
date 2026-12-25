@@ -431,9 +431,11 @@ def test_covariance_of_counting_is_that_of_a_sum(
         columns=["cluster", "element", "points"],
     )
     points = votes.pivot_table(index="cluster", columns="element", values="points", aggfunc="sum", fill_value=0.0)
-    expected = fit.n_clusters * points.cov()
+    expected = len(np.unique(clusters)) * points.cov()
 
-    assert fit.n_clusters == len(np.unique(clusters))
+    pd.testing.assert_series_equal(
+        fit.n_clusters.sort_index(), votes.groupby("element")["cluster"].nunique(), check_names=False
+    )
     _assert_same_covariance(fit.cov, expected, atol=1e-9, floor=1e-12 * factor**2)
 
 
@@ -728,7 +730,7 @@ def test_covariance_of_nothing_and_of_one_cluster(name: str, solver: SolverName)
 
     empty = _covariance(Games([], [], [], []), name, solver)
     assert empty.cov.shape == (0, 0)
-    assert empty.n_clusters == 0
+    assert empty.n_clusters.empty
 
     cycle = Games(["a", "b"], ["b", "a"], [Winner.X, Winner.X], [1.0, 1.0])
 
@@ -989,7 +991,7 @@ def test_bootstrap_keeps_the_defaults_of_the_method(name: str, solver: SolverNam
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        result = evalica.bootstrap(_method(name), xs, ys, winners, n_resamples=2, random_state=0, solver=solver)
+        result = evalica.bootstrap(_method(name), xs, ys, winners, n_resamples=20, random_state=0, solver=solver)
 
     pd.testing.assert_series_equal(result.result.scores, expected)
 
@@ -1099,7 +1101,7 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     "fractional resamples": (
         partial(evalica.bootstrap, evalica.counting, *X2, n_resamples=10.5),  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
         ValueError,
-        "n_resamples must be a positive integer",
+        "n_resamples must be an integer of at least 2",
     ),
     "ratings of one rater": (
         partial(evalica.alpha, [1, 2, 3]),
@@ -1285,24 +1287,14 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         "confidence_level must be between 0 and 1",
     ),
     "too few clusters": (
-        partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0], n_clusters=1),
+        partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0], n_clusters=0),
         ValueError,
-        "n_clusters must be whole numbers of at least 2",
+        "n_clusters must be whole numbers of at least 1",
     ),
     "ragged clusters": (
         partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), cov=np.eye(2), n_clusters=[2, 2, 2]),
         ValueError,
-        r"n_clusters must be one number, or have 2 or 2 x 2 values, not \(3,\)",
-    ),
-    "asymmetric clusters": (
-        partial(
-            evalica.rank_intervals,
-            pd.Series([1.0, 0.0], index=["a", "b"]),
-            cov=np.eye(2),
-            n_clusters=[[9, 2], [3, 9]],
-        ),
-        ValueError,
-        "n_clusters must be symmetric",
+        r"n_clusters must be one number, or have 2 values, not \(3,\)",
     ),
     "negative index": (
         partial(evalica.matrices, [-1], [0], [Winner.X], index=pd.Index(["a"])),

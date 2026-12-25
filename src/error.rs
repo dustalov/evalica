@@ -14,7 +14,7 @@ pub enum Error {
     UnknownWinner(String),
     /// The distance is not a known distance.
     UnknownDistance(String),
-    /// There are too few units, comparisons, or clusters of them to compute anything.
+    /// There are too few units, comparisons, clusters of them, or resamples to compute anything.
     InsufficientData(Cow<'static, str>),
     /// No unit has at least two ratings.
     InsufficientRatings,

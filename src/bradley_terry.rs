@@ -96,7 +96,6 @@ pub fn bradley_terry<A: Float + FromPrimitive + ScalarOperand + AddAssign>(
         };
 
         scores_new.mapv_inplace(|x| x / mean);
-        // The intervals and the ranks come from the log-scores, so a small score must settle as well as a large one.
         converged = largest_change(&scores_new, &scores) < tolerance;
 
         std::mem::swap(&mut scores, &mut scores_new);
@@ -276,7 +275,6 @@ pub fn newman(
 
         v = (v_numerator / 2.0) / (v_denominator * 2.0);
 
-        // The intervals and the ranks come from the log-scores, so a small score must settle as well as a large one.
         converged =
             largest_change(&scores, &scores_old) < tolerance && (v - v_old).abs() <= tolerance * v;
     }

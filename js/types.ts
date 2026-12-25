@@ -11,6 +11,8 @@ import {
     judgeCheck,
     leaderboard,
     lint,
+    matrices,
+    pairwiseScores,
     rankIntervals,
     rankIntervalsFromCovariance,
 } from "evalica";
@@ -22,9 +24,12 @@ const winners = [Winner.X, Winner.Y, Winner.Draw, Winner.X];
 export const scores: Float64Array = bradleyTerry(xs, ys, winners, 3).scores;
 export const iterations: number | undefined = bradleyTerry(xs, ys, winners, 3, { smoothing: 1, tieWeight: 0.5 }).iterations;
 
+export const wins: Float64Array = matrices(xs, ys, winners, 3, { weights: [1, 1, 1, 2] }).winMatrix;
+export const probabilities: Float64Array = pairwiseScores(scores);
+
 const fit = covariance(Method.newman({ tolerance: 1e-9 }), xs, ys, winners, 3, { clusters: [0, 1, 2, 3] });
 export const rankLow = fit.rankIntervals({ simultaneous: false }).rankLow;
-export const rankHigh = rankIntervalsFromCovariance(fit.scores, fit.cov, { nClusters: fit.effectiveClusters }).rankHigh;
+export const rankHigh = rankIntervalsFromCovariance(fit.scores, fit.cov, { nClusters: fit.nClusters }).rankHigh;
 
 const draws = bootstrap(Method.elo({ k: 32 }), xs, ys, winners, 3, { randomState: 0n, bootstrapMethod: "basic" });
 export const better = rankIntervals(draws.scores, draws.distribution).better;

@@ -2,7 +2,7 @@
 
 ## Crowd-Kit
 
-Users of the [Crowd-Kit](https://github.com/Toloka/crowd-kit) library can easily switch to Evalica by replacing their `label` item references with the corresponding `Winner` values, enjoying the faster and cleaner code.
+Users of the [Crowd-Kit](https://github.com/Toloka/crowd-kit) library can easily switch to Evalica by replacing their `label` item references with the corresponding `Winner` values.
 
 ```python
 import pandas as pd
@@ -20,7 +20,7 @@ df = pd.DataFrame(
 agg_bt = BradleyTerry(n_iter=100).fit_predict(df)
 ```
 
-Evalica is not bound to the specific column names, reducing the potentially expensive operation of building a data frame, while remaining fully compatible with NumPy and pandas.
+Evalica takes lists, NumPy arrays and pandas columns with any names, so no data frame is needed.
 
 ```pycon
 >>> import pandas as pd
@@ -58,7 +58,7 @@ If one item never loses, its Bradley–Terry score does not exist, and Evalica r
 
 ## NLTK
 
-Users of the [NLTK](https://www.nltk.org/) library computing Krippendorff's alpha via `AnnotationTask` can switch to Evalica for a cleaner and more efficient interface.
+Users of the [NLTK](https://www.nltk.org/) library computing Krippendorff's alpha via `AnnotationTask` can pass the same labels to `alpha` as a table of coders by items.
 
 ```python
 from nltk.metrics import binary_distance

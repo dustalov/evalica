@@ -657,7 +657,7 @@ pub fn alpha_bootstrap_from_factorized<S: Data<Elem = f64>>(
 
     if distribution.is_empty() {
         return Err(Error::Value(
-            "n_resamples must be a positive integer".to_owned(),
+            "n_resamples must be an integer of at least 2".to_owned(),
         ));
     }
 
@@ -669,11 +669,11 @@ pub fn alpha_bootstrap_from_factorized<S: Data<Elem = f64>>(
     })
 }
 
-/// The number of clusters of the units and the effective one, at most their number, for the influence of every unit
-/// on alpha together with its cluster.
+/// The number of clusters of the units and the effective one, for the influence of every unit on alpha together
+/// with its cluster.
 fn influential_clusters(influence: &[(usize, f64)]) -> (usize, usize) {
     let mean = influence.iter().map(|(_, change)| change).sum::<f64>() / influence.len() as f64;
-    let (n_clusters, effective) = count_clusters(
+    count_clusters(
         influence
             .iter()
             .map(|&(cluster, change)| Entry {
@@ -686,16 +686,14 @@ fn influential_clusters(influence: &[(usize, f64)]) -> (usize, usize) {
                 },
             })
             .collect(),
-    );
-
-    (n_clusters, effective.min(n_clusters))
+    )
 }
 
-/// The number of equal clusters worth as much for alpha as the given ones, at least 2 and at most their number.
+/// The number of equal clusters worth as much for alpha as the given ones, for [`crate::checks::few_units`].
 ///
-/// Large clusters decide the standard error alone, whatever the number of small ones, so the interval takes its
-/// degrees of freedom from this number of Carter, Schnepel, and Steigerwald (2017),
-/// <https://doi.org/10.1162/REST_a_00639>. Without clusters, it is the number of units with two or more ratings.
+/// Large clusters decide the standard error alone, whatever the number of small ones, so a small number of Carter,
+/// Schnepel, and Steigerwald (2017), <https://doi.org/10.1162/REST_a_00639>, is a warning. Without clusters, it is
+/// the number of units with two or more ratings.
 ///
 /// # Arguments
 ///
@@ -730,7 +728,8 @@ pub fn effective_clusters(
 /// The standard error is the linearisation of Gwet (2015), with Krippendorff's observed agreement throughout,
 /// the movement of the ordinal ranks, and the changes summed within the clusters. The interval is symmetric on the
 /// scale of Hughes (2022), log((1 + (n - 1) alpha) / (1 - alpha)) for n ratings per unit, and uses Student's t
-/// distribution, as Hughes recommends for alpha with few units, for the number of [`effective_clusters`].
+/// distribution, as Hughes recommends for alpha with few units, with one degree of freedom less than there are units,
+/// or clusters.
 /// It has no width when the raters never disagree or every unit changes alpha equally; see [`has_no_width`].
 ///
 /// # Arguments
@@ -822,11 +821,10 @@ pub fn alpha_confidence_interval_from_factorized(
     }
 
     // Hughes (2022), Section 6: the interval of log(theta), where alpha = (theta - 1) / (theta + n - 1), with
-    // Student's t with one degree of freedom less than there are units; MacKinnon and Webb (2017),
-    // <https://doi.org/10.1002/jae.2508>, Sections 3 and 4: or than there are effective clusters.
+    // Student's t with one degree of freedom less than there are units; Cameron and Miller (2015), Section VI: or than
+    // there are clusters.
     let log_theta = (scaled / ratio).ln();
-    let margin =
-        student_quantile(effective_clusters - 1, confidence_level) * spread * raters / scaled;
+    let margin = student_quantile(n_clusters - 1, confidence_level) * spread * raters / scaled;
     let bound = |log_theta: f64| {
         1.0 - raters / (raters - 1.0) / (1.0 + (log_theta - (raters - 1.0).ln()).exp())
     };
@@ -853,12 +851,15 @@ pub fn has_no_width(alpha: f64, stderr: f64) -> bool {
 ///
 /// # Errors
 ///
-/// Returns an error if the confidence level is outside (0, 1) or no draw is defined.
+/// Returns an error if the confidence level is outside (0, 1) or fewer than two draws are defined.
 pub fn percentile_interval(distribution: &[f64], confidence_level: f64) -> Result<Interval, Error> {
     check_confidence_level(confidence_level)?;
 
-    Interval::percentile(distribution.iter().copied(), confidence_level)
-        .ok_or_else(|| Error::Value("no resample has an alpha; increase n_resamples".to_owned()))
+    Interval::percentile(distribution.iter().copied(), confidence_level).ok_or_else(|| {
+        Error::InsufficientData(
+            "fewer than two resamples have an alpha; increase n_resamples".into(),
+        )
+    })
 }
 
 /// Compute Krippendorff's alpha.
@@ -1025,12 +1026,12 @@ mod tests {
             (1.0 - result.alpha) / 2.0_f64.sqrt(),
             epsilon = 1e-12
         );
-        assert!(percentile_interval(&[f64::NAN], 0.95).is_err());
+        assert!(percentile_interval(&[1.0, f64::NAN], 0.95).is_err());
 
         assert_eq!(
             run(Array2::zeros((0, 3))),
             Err(Error::Value(
-                "n_resamples must be a positive integer".to_owned()
+                "n_resamples must be an integer of at least 2".to_owned()
             ))
         );
         assert_eq!(run(array![[1.0, 1.0]]), Err(Error::LengthMismatch));
