@@ -11,8 +11,8 @@ import numpy as np
 import numpy.typing as npt
 from scipy.special import stdtrit
 
+from ._clusters import count_clusters
 from ._errors import InsufficientDataError, InsufficientRatingsError, NoVariationError, UnknownDistanceError
-from ._inputs import count_clusters
 
 if TYPE_CHECKING:
     import pandas as pd
@@ -445,7 +445,7 @@ def _alpha_effective_clusters_naive(
 
     """
     _, observed, _ = _alpha_naive(matrix_indices, unique_values, distance)
-    influence = np.zeros(len(clusters))
+    influence: npt.NDArray[np.float64] = np.zeros(len(clusters))
 
     if observed > 0.0:
         influence = _alpha_influence(matrix_indices, unique_values, distance)

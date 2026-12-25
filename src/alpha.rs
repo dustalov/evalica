@@ -20,9 +20,8 @@
 //! [hughes]: https://arxiv.org/abs/2210.13265
 
 use crate::checks::{check_confidence_level, is_non_negative};
-use crate::covariance::Variance;
+use crate::clusters::{Entry, count_clusters};
 use crate::error::Error;
-use crate::leaderboard::ROUNDING;
 use crate::method::Interval;
 use crate::utils::student_quantile;
 
@@ -670,60 +669,26 @@ pub fn alpha_bootstrap_from_factorized<S: Data<Elem = f64>>(
     })
 }
 
-/// The number of equal clusters worth as much as those of the units, at most their number, for the influence
-/// of every unit on alpha together with its cluster.
-fn effective_number(influence: &[(usize, f64)]) -> usize {
-    let n = influence.len() as f64;
-    let mean = influence.iter().map(|(_, change)| change).sum::<f64>() / n;
-    let centred = |threshold: f64, scale: f64, mean: f64, change: f64| {
-        let residual = change / scale - mean;
-        if residual.abs() <= threshold {
-            0.0
-        } else {
-            residual
-        }
-    };
-    let mut residuals: Vec<(usize, f64)> = influence
-        .iter()
-        .map(|&(cluster, change)| (cluster, centred(EQUAL_INFLUENCE, 1.0, mean, change)))
-        .collect();
-    let largest = residuals.iter().fold(0.0_f64, |largest, (_, residual)| {
-        largest.max(residual.abs())
-    });
-
-    if largest > 0.0 {
-        let mean = residuals
+/// The number of clusters of the units and the effective one, at most their number, for the influence of every unit
+/// on alpha together with its cluster.
+fn influential_clusters(influence: &[(usize, f64)]) -> (usize, usize) {
+    let mean = influence.iter().map(|(_, change)| change).sum::<f64>() / influence.len() as f64;
+    let (n_clusters, effective) = count_clusters(
+        influence
             .iter()
-            .map(|(_, residual)| residual / largest)
-            .sum::<f64>()
-            / n;
-        for (_, residual) in &mut residuals {
-            *residual = centred(ROUNDING, largest, mean, *residual);
-        }
-    }
+            .map(|&(cluster, change)| Entry {
+                cluster,
+                size: 1.0,
+                amount: if (change - mean).abs() <= EQUAL_INFLUENCE {
+                    0.0
+                } else {
+                    change - mean
+                },
+            })
+            .collect(),
+    );
 
-    let spread: f64 = residuals.iter().map(|(_, residual)| residual.powi(2)).sum();
-    let mut clusters: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
-
-    for (cluster, residual) in residuals {
-        let (size, change) = clusters.entry(cluster).or_default();
-        *size += 1.0;
-        *change += residual;
-    }
-
-    let mut variance = Variance::default();
-
-    for (size, change) in clusters.values() {
-        // Residuals that do not vary say nothing about the correlation, so it is taken as perfect.
-        let observed = if spread > 0.0 {
-            n / spread * change.powi(2)
-        } else {
-            size.powi(2)
-        };
-        variance.add(*size, size.powi(2), observed);
-    }
-
-    variance.effective_number().min(clusters.len())
+    (n_clusters, effective.min(n_clusters))
 }
 
 /// The number of equal clusters worth as much for alpha as the given ones, at least 2 and at most their number.
@@ -757,9 +722,7 @@ pub fn effective_clusters(
     let units = Units::new(matrix_indices, unique_values, distance)?;
     let (_, observed, expected) = units.alpha()?;
 
-    Ok(effective_number(
-        &units.clustered_influence(clusters, observed, expected),
-    ))
+    Ok(influential_clusters(&units.clustered_influence(clusters, observed, expected)).1)
 }
 
 /// Computes the closed-form confidence interval of Krippendorff's alpha.
@@ -806,7 +769,7 @@ pub fn alpha_confidence_interval_from_factorized(
         *changes.entry(cluster).or_default() += change;
     }
 
-    let n_clusters = changes.len();
+    let (n_clusters, effective_clusters) = influential_clusters(&influence);
 
     if n_clusters < 2 {
         return Err(Error::InsufficientData(
@@ -822,7 +785,6 @@ pub fn alpha_confidence_interval_from_factorized(
         ));
     }
 
-    let effective_clusters = effective_number(&influence);
     let without_width = AlphaConfidenceInterval {
         alpha,
         observed,

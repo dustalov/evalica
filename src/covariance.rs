@@ -2,6 +2,7 @@ use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut1, Axis, s};
 
 use crate::Winner;
 use crate::checks::{FEW_CLUSTERS, check_elements, check_lengths};
+use crate::clusters::{Entry, Variance, count_clusters};
 use crate::counting::win_rate;
 use crate::error::Error;
 use crate::leaderboard::ROUNDING;
@@ -232,149 +233,31 @@ pub fn effective_clusters(
     }
 }
 
-/// Sums over the clusters of the variance that a cluster would add to a score or a difference if its comparisons
-/// were independent, if they were perfectly correlated, and as observed.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Variance {
-    apart: f64,
-    together: f64,
-    observed: f64,
-    /// The sum of the squares of the first.
-    apart_apart: f64,
-    /// The sum of the products of the first two.
-    apart_together: f64,
-    /// The sum of the squares of the second.
-    together_together: f64,
-}
-
-impl Variance {
-    /// Adds a cluster.
-    pub(crate) fn add(&mut self, apart: f64, together: f64, observed: f64) {
-        self.apart += apart;
-        self.together += together;
-        self.observed += observed;
-        self.apart_apart += apart * apart;
-        self.apart_together += apart * together;
-        self.together_together += together * together;
-    }
-
-    /// Adds clusters with one effect, whose sums of such variances and of their squares are in `sums`.
-    fn add_scaled(&mut self, effect: f64, sums: &Self) {
-        let square = effect * effect;
-        let fourth = square * square;
-        self.apart += square * sums.apart;
-        self.together += square * sums.together;
-        self.observed += square * sums.observed;
-        self.apart_apart += fourth * sums.apart_apart;
-        self.apart_together += fourth * sums.apart_together;
-        self.together_together += fourth * sums.together_together;
-    }
-
-    /// The number of equal clusters worth as much as these, rounded down, but at least 2.
-    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    pub(crate) fn effective_number(&self) -> usize {
-        // Imbens and Kolesár (2016), <https://doi.org/10.1162/REST_a_00552>, Section 4: the entries of a cluster
-        // share one correlation, estimated from the products of their residuals.
-        let excess = self.together - self.apart;
-        let correlation = if excess > 0.0 {
-            ((self.observed - self.apart) / excess).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let total = self.apart + correlation * excess;
-        let squares = (1.0 - correlation).powi(2) * self.apart_apart
-            + 2.0 * correlation * (1.0 - correlation) * self.apart_together
-            + correlation.powi(2) * self.together_together;
-
-        // Carter, Schnepel, and Steigerwald (2017), <https://doi.org/10.1162/REST_a_00639>: clusters that add
-        // the variances v are worth (Σv)² / Σv² equal ones; 1e-6 is for rounding errors.
-        if squares > 0.0 {
-            ((total * total / squares * (1.0 + 1e-6)) as usize).max(2)
-        } else {
-            2
-        }
-    }
-}
-
 /// The number of clusters of the comparisons of each of `n` elements, and the effective one, from the shares that they won.
 fn own_clusters(kept: &[Comparison], n: usize) -> Vec<(usize, usize)> {
-    let mut largest = vec![0.0_f64; n];
+    let mut entries = vec![Vec::new(); n];
 
-    for &Comparison { x, y, weight, .. } in kept {
-        largest[x] = largest[x].max(weight);
-        largest[y] = largest[y].max(weight);
-    }
-
-    let mut order: Vec<&Comparison> = kept.iter().collect();
-    order.sort_by_key(|comparison| comparison.group);
-
-    // A common factor of the weights of an element changes nothing but keeps their squares in range.
-    let entries = |&&Comparison {
-                       x,
-                       y,
-                       win,
-                       loss,
-                       weight,
-                       ..
-                   }: &&Comparison| {
+    for &Comparison {
+        x,
+        y,
+        win,
+        loss,
+        weight,
+        group,
+        ..
+    } in kept
+    {
         let won = win_rate(win, loss).unwrap_or(0.5);
-        [
-            (x, weight / largest[x], won),
-            (y, weight / largest[y], 1.0 - won),
-        ]
-    };
-    let (mut sizes, mut wins) = (vec![0.0; n], vec![0.0; n]);
-
-    for (element, size, won) in order.iter().flat_map(entries) {
-        sizes[element] += size;
-        wins[element] += size * won;
-    }
-
-    let residual = |element: usize, size: f64, won: f64| {
-        let residual = size * won - wins[element] / sizes[element] * size;
-        if residual.abs() <= ROUNDING {
-            0.0
-        } else {
-            residual
-        }
-    };
-    let (mut spreads, mut squares) = (vec![0.0; n], vec![0.0; n]);
-
-    for (element, size, won) in order.iter().flat_map(entries) {
-        spreads[element] += residual(element, size, won).powi(2);
-        squares[element] += size.powi(2);
-    }
-
-    let mut variances = vec![Variance::default(); n];
-    let mut n_clusters = vec![0; n];
-    let mut cluster_sums = vec![(0.0_f64, 0.0_f64, 0.0_f64); n];
-
-    for cluster in order.chunk_by(|a, b| a.group == b.group) {
-        for (element, size, won) in cluster.iter().flat_map(entries) {
-            let sums = &mut cluster_sums[element];
-            sums.0 += size.powi(2);
-            sums.1 += size;
-            sums.2 += residual(element, size, won);
-        }
-
-        for (element, ..) in cluster.iter().flat_map(entries) {
-            let (apart, size, change) = std::mem::take(&mut cluster_sums[element]);
-
-            if apart > 0.0 {
-                // Residuals that do not vary say nothing about the correlation, so it is taken as perfect.
-                let observed = if spreads[element] > 0.0 {
-                    squares[element] / spreads[element] * change.powi(2)
-                } else {
-                    size.powi(2)
-                };
-                variances[element].add(apart, size.powi(2), observed);
-                n_clusters[element] += 1;
-            }
+        for (element, share) in [(x, won), (y, 1.0 - won)] {
+            entries[element].push(Entry {
+                cluster: group,
+                size: weight,
+                amount: weight * share,
+            });
         }
     }
 
-    let effective = variances.iter().map(Variance::effective_number);
-    n_clusters.into_iter().zip(effective).collect()
+    entries.into_iter().map(count_clusters).collect()
 }
 
 /// Warns when the comparisons of some elements have fewer than [`FEW_CLUSTERS`] effective groups.
