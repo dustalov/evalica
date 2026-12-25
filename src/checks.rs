@@ -21,9 +21,10 @@ pub const FEW_CLUSTERS: usize = 30;
 /// with fewer than a few hundred items.
 pub const FEW_ITEMS: usize = 300;
 
-/// Disagreeing units below which the interval of alpha is unreliable; textbooks ask for five or ten cases
-/// before they take a proportion as normal, which is no guarantee (Brown et al., 2001,
-/// <https://doi.org/10.1214/ss/1009213286>).
+/// Disagreeing units below which the interval of alpha is unreliable.
+///
+/// Textbooks ask for five or ten cases before they take a proportion as normal, which is no guarantee
+/// (Brown et al., 2001, <https://doi.org/10.1214/ss/1009213286>).
 pub const FEW_DISAGREEMENTS: usize = 10;
 
 /// With fewer draws, the intervals can be too narrow.
