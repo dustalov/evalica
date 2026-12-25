@@ -107,7 +107,7 @@ result.annotators.forEach((annotator, i) =>
 
 Each person is left out in turn. The judge matches the other two at least as well as this person does on 92% of the answers, so it can replace all three, and it passes when it can replace at least half of them.
 
-Python compares any labels; in Rust and JavaScript, number them first, for example with [`indexing`](languages.md). For grades, such as 1 to 5, `scoring="neg_rmse"` counts how far a label is from the others, not only whether it is equal.
+Python compares any labels; in Rust and JavaScript, number them first, for example with [`indexing`](languages.md). For grades, such as 1 to 5, `scoring="neg_rmse"` counts how far a label is from the others, not only whether it is equal. The test still counts on how many items the judge is at least as close, so `epsilon` is a share of items there, too.
 
 ## What It Assumes
 
@@ -134,6 +134,8 @@ The question is asked once per annotator, so the p-values are corrected for the 
 
 ```
 
+So the expected share of wrong replacements among all is at most `q`. This is not the probability of passing by mistake, which can be larger with many annotators: [Can a Judge Replace a Person?](foundations.md#can-a-judge-replace-a-person) gives its limit.
+
 ## One More Win for Each Side
 
 The test is a paired t-test, and Evalica departs from the paper in one place. When the annotator rarely wins, the difference between the two hardly varies, or not at all, and the plain t-test takes that for certainty. So we add one item that the judge wins and one that the annotator wins, as [Bonett and Price (2012)](https://doi.org/10.3102/1076998611411915) do for the difference of two paired proportions. Take 30 items where the annotator wins 10% and the judge none, so the judge is worse by exactly `epsilon=0.1` and must not pass more than 5% of the time:
@@ -152,3 +154,25 @@ The test is a paired t-test, and Evalica departs from the paper in one place. Wh
 (0.18, 0.041)
 
 ```
+
+This makes the test better, not exact. For a judge that never wins an item, the binomial distribution gives the exact probability of passing by mistake. This is its largest value for any number of items from 30 to 1,000, by `epsilon`:
+
+```pycon
+>>> from scipy.stats import binom
+>>> def error(n, epsilon, extra):
+...     wins, size = np.arange(n + 1), n + 2 * extra  # the number of items that the annotator wins
+...     mean = wins / size
+...     variance = ((wins + 2 * extra) / size - mean**2) / (size - 1)
+...     with np.errstate(divide="ignore", invalid="ignore"):
+...         p_values = stdtr(n - 1, (mean - epsilon) / np.sqrt(variance))
+...     return binom.pmf(wins, n, epsilon)[p_values <= 0.05].sum()
+>>> for epsilon in [0.05, 0.1, 0.2]:
+...     plain, ours = (max(error(n, epsilon, extra) for n in range(30, 1001)) for extra in [0, 1])
+...     print(f"epsilon {epsilon}: {plain:.2f} for the plain t-test, {ours:.2f} with the two items")
+epsilon 0.05: 0.24 for the plain t-test, 0.10 with the two items
+epsilon 0.1: 0.18 for the plain t-test, 0.10 with the two items
+epsilon 0.2: 0.12 for the plain t-test, 0.09 with the two items
+
+```
+
+So if the judge wins no items, or almost none, take a p-value just below the limit as unclear.

@@ -503,7 +503,8 @@ fn difference_stderr(x: &ArrayView1<f64>, y: &ArrayView1<f64>, rounding: f64) ->
 ///
 /// The rank intervals hold for one look at the comparisons, and every round of this rule is another look
 /// (Armitage et al., 1969). To keep the error over at most K rounds, by the inequality of Bonferroni,
-/// rank at the confidence level `1 - 0.05 / K`.
+/// rank at the confidence level `1 - 0.05 / K`. This is approximate, as the earlier results also decide which pairs
+/// come next, which can bias the scores (Nie et al., 2018, <https://arxiv.org/abs/1708.01977>).
 ///
 /// Armitage, P., `McPherson`, C.K., Rowe, B.C.: Repeated Significance Tests on Accumulating Data.
 /// Journal of the Royal Statistical Society. Series A 132(2), 235--244 (1969). <https://doi.org/10.2307/2343787>

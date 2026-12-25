@@ -727,7 +727,7 @@ pub fn effective_clusters(
 
 /// Computes the closed-form confidence interval of Krippendorff's alpha.
 ///
-/// The standard error is the linearisation of Gwet (2015), with Krippendorff's expected disagreement throughout,
+/// The standard error is the linearisation of Gwet (2015), with Krippendorff's observed agreement throughout,
 /// the movement of the ordinal ranks, and the changes summed within the clusters. The interval is symmetric for
 /// Fisher's z and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units,
 /// for the number of [`effective_clusters`].

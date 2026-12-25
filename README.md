@@ -70,7 +70,7 @@ Pizza and sushi are tied for the first place, and burger is clearly the last.
 | an LLM judge and some human labels | whether to trust the judge, or corrected scores | `judge_check`, and `leaderboard` with `human`; [Annotators and Judges](https://evalica.readthedocs.io/latest/judges.html) |
 | any of these | to know if there are enough data | `lint`; [Check Your Data](https://evalica.readthedocs.io/latest/check-data.html) |
 
-The [documentation](https://evalica.readthedocs.io/) has a [tutorial](https://evalica.readthedocs.io/latest/tutorial.html), case studies that reproduce published results on public data, and the [command-line interface](https://evalica.readthedocs.io/latest/cli.html). Try Evalica in the [web demo](https://huggingface.co/spaces/dustalov/evalica).
+[Statistical Foundations](https://evalica.readthedocs.io/latest/foundations.html) explains why the methods are right, what they assume and when not to use them. The [documentation](https://evalica.readthedocs.io/) has a [tutorial](https://evalica.readthedocs.io/latest/tutorial.html), case studies that reproduce published results on public data, and the [command-line interface](https://evalica.readthedocs.io/latest/cli.html). Try Evalica in the [web demo](https://huggingface.co/spaces/dustalov/evalica).
 
 ## Citation
 

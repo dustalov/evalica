@@ -30,6 +30,7 @@ class JudgeCheck:
 
     Attributes:
         passed: Whether the judge can replace the humans: the winning rate is at least 0.5.
+            Its error rate can be above q with many annotators.
         winning_rate: The share of the tested annotators that the judge can replace.
         advantage: How often the judge agrees with the other humans at least as well as an annotator, averaged.
         annotators: One row per tested annotator: items, judge_advantage, human_advantage, p_value, replaced.
@@ -70,8 +71,9 @@ def judge_check(
     as Bonett and Price (2012) do for paired proportions. When the annotator rarely wins, the difference hardly
     varies, or not at all, and the plain t-test takes that as certainty: with 30 items, it can accept a judge
     that is worse by just `epsilon=0.1` in 18% of the cases at the 5% level, and the corrected one in 4%.
-    The p-values are corrected by Benjamini-Yekutieli at the rate `q`. The judge passes when it replaces at least
-    half of the annotators.
+    The p-values are corrected by Benjamini-Yekutieli at the rate `q`, the largest expected share of the wrong
+    replacements among all. The judge passes when it replaces at least half of the annotators. When it can truly
+    replace some, but fewer than half, the probability of passing can be above `q`.
 
     Only items with a judge label and at least two human labels count. The authors recommend 50-100 such items;
     use `epsilon=0.2` for expert annotators and 0.1 for crowd workers.

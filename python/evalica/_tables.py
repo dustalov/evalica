@@ -48,7 +48,8 @@ def table_pairs(table: pd.DataFrame, *, weights: Mapping[Any, float] | pd.Series
 
     Negate the columns where lower is better, and select the columns to rank on a subset.
     A summary table has no sampling unit, so it gives a ranking, not intervals;
-    check its robustness with `scipy.stats.kendalltau` instead.
+    check its robustness with `scipy.stats.kendalltau` instead. When the columns are items, `leaderboard` gives
+    the intervals; `covariance` needs the column of every comparison as its cluster, as they all share the item.
 
     Args:
         table: The scores with one row per model and one column per benchmark; higher is better.

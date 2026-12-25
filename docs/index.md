@@ -128,6 +128,7 @@ Every function and option is shown on public data. The case studies use data fro
 | How do I correct a judge with a few human labels? | `leaderboard(..., human=...)` | [Same Words](case-studies/same-words.ipynb) (2026), [MT-Bench](case-studies/mt-bench.ipynb) (2023) | one quantity with a biased judge; six models judged by GPT-4 and by people, where GPT-4 favours itself |
 | Which pairs should be compared next? | `next_pairs` with `top` and `index` | [Next Pairs](case-studies/next-pairs.ipynb) (2025) | LMArena's votes replayed pair by pair, where the 5th and the 6th model are close |
 | How do I control for style? | `indexing`, `rank_intervals` with `cov` | [Style Control](case-studies/style-control.ipynb) (2025) | LMArena's votes with the length and markdown of every answer |
+| Why are the methods right, and when are they not? | | [Statistical Foundations](foundations.md) | every method with its sources, its assumptions and its limits |
 | What can no interval fix? | | [AlpacaEval 2.0](case-studies/alpaca-eval.ipynb) (2024) | the judge prefers longer answers and can be gamed |
 
 Each case study downloads a public dataset, reproduces a published number, and then shows what Evalica adds. Evalica does not run models, store results or draw plots; it works alongside the tools that do.
@@ -195,6 +196,7 @@ migration
 :hidden:
 :caption: Explanation
 
+foundations
 methods
 uncertainty
 alternatives
