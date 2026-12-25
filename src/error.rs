@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 
 use ndarray::ShapeError;
@@ -14,7 +15,7 @@ pub enum Error {
     /// The distance is not a known distance.
     UnknownDistance(String),
     /// There are too few units, comparisons, or clusters of them to compute anything.
-    InsufficientData(&'static str),
+    InsufficientData(Cow<'static, str>),
     /// No unit has at least two ratings.
     InsufficientRatings,
     /// The ratings do not vary, so alpha is undefined.

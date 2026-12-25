@@ -119,6 +119,8 @@ pub mod lint;
 pub mod method;
 #[cfg(feature = "python")]
 mod python;
+/// Ranks models by their scores on the items of a benchmark.
+pub mod scores;
 /// Contains utility functions and macros.
 pub mod utils;
 /// Defines the warnings of every binding.
@@ -131,6 +133,7 @@ pub use error::Error;
 pub use method::{BradleyTerry, Comparisons, Eigen, Elo, Fit, Method, Newman, PageRank};
 /// The version of `ndarray` whose arrays the functions take.
 pub use ndarray;
+pub use scores::ItemScores;
 pub use warning::Warning;
 
 /// How an iterative solver stopped.

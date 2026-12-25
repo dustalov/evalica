@@ -31,10 +31,13 @@ use ndarray::ArrayView2;
 use crate::alpha::{
     Distance, alpha_from_factorized, effective_clusters, n_disagreeing, pairable_units,
 };
-use crate::checks::{few_disagreements, few_units, one_sided, self_comparisons};
+use crate::checks::{
+    constant_scores, few_disagreements, few_items, few_units, one_sided, self_comparisons,
+};
 use crate::covariance::few_clusters;
 use crate::error::Error;
 use crate::method::{BradleyTerry, Comparisons, Eigen, Method, Newman, WIN_WEIGHT};
+use crate::scores::{Checked, ItemScores, stderr_of};
 use crate::warning::Warning;
 
 /// The methods that rank elements from comparisons.
@@ -184,7 +187,8 @@ pub fn comparisons(
         .collect();
 
     if !alone.is_empty() {
-        let error = Error::InsufficientData("the comparisons must come from at least two clusters");
+        let error =
+            Error::InsufficientData("the comparisons must come from at least two clusters".into());
         findings.push(Finding::new(error, alone));
     }
 
@@ -238,6 +242,38 @@ fn undefined_scores(comparisons: &Comparisons) -> Result<Vec<Finding>, Error> {
     Ok(findings)
 }
 
+/// Finds why scores on the items of a benchmark may not support a leaderboard.
+///
+/// There can be too few items, or clusters of them, for a model, or its scores do not vary, so that its interval
+/// has no width. No finding does not mean that the data are good: no check can see that the items are related
+/// when there are no clusters, or that they leaked into the training data.
+///
+/// # Errors
+///
+/// Returns an error if the input is malformed, as [`crate::scores::leaderboard`] does.
+pub fn scores(scores: &ItemScores) -> Result<Vec<Finding>, Error> {
+    let affects = ["leaderboard"];
+    let checked = match Checked::new(scores) {
+        Err(error @ Error::InsufficientData(_)) => return Ok(vec![Finding::new(error, affects)]),
+        checked => checked?,
+    };
+    let (point, covariance) = checked.estimated(0);
+
+    Ok([
+        few_items(
+            &checked.n_clusters,
+            &checked.effective_clusters,
+            scores.clusters.is_some(),
+            scores.human.is_some(),
+        ),
+        constant_scores(&stderr_of(&point.view(), &covariance.view()).view()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|warning| Finding::new(warning, affects))
+    .collect())
+}
+
 /// Finds why ratings may not support an interval of Krippendorff's alpha.
 ///
 /// Alpha does not exist, or there are too few units, or clusters of them, or the raters disagree in too few.
@@ -286,7 +322,7 @@ pub fn ratings(
 
     if units.len() < 2 {
         let error = Error::InsufficientData(
-            "an interval needs at least two units with two or more ratings, or two clusters of them",
+            "an interval needs at least two units with two or more ratings, or two clusters of them".into(),
         );
         return Ok(vec![Finding::new(error, INTERVALS)]);
     }
@@ -315,12 +351,13 @@ mod tests {
     use rand::rngs::StdRng;
     use rand::{RngExt, SeedableRng};
 
-    use super::{BTreeSet, Finding, Problem, comparisons, ratings};
+    use super::{BTreeSet, Finding, Problem, comparisons, ratings, scores as scores_findings};
     use crate::Winner;
     use crate::alpha::{Distance, alpha_confidence_interval_from_factorized};
     use crate::covariance::covariance;
     use crate::error::Error;
     use crate::method::{BradleyTerry, Comparisons, Eigen, Elo, Method, Newman, PageRank};
+    use crate::scores::ItemScores;
 
     fn methods() -> [Method; 7] {
         // The checks do not depend on the limit, and only they matter here.
@@ -498,5 +535,38 @@ mod tests {
             ratings(&codes.view(), &[1.0, 2.0], &Distance::Nominal, Some(&[0])),
             Err(Error::LengthMismatch)
         );
+    }
+
+    #[test]
+    fn test_scores_find_the_warnings_of_a_leaderboard() {
+        let table = Array2::from_shape_fn((2, 40), |(model, item)| {
+            f64::from(u8::from(model == 0 || item % 2 == 0))
+        });
+        let findings = |scores: &ItemScores| -> Vec<String> {
+            let findings = scores_findings(scores).unwrap();
+            assert!(
+                findings
+                    .iter()
+                    .all(|finding| finding.affects == ["leaderboard"])
+            );
+            findings
+                .iter()
+                .map(|finding| finding.problem.to_string())
+                .collect()
+        };
+
+        assert_eq!(
+            findings(&ItemScores::new(&table)),
+            [
+                "only 40 items for [0, 1]; with fewer than 300, the intervals can be too narrow",
+                "the intervals of [0] have no width, which does not mean that their scores are certain: \
+                 the scores do not vary",
+            ]
+        );
+        assert_eq!(
+            findings(&ItemScores::new(&Array2::ones((2, 1)))),
+            ["scores need at least two items, or two clusters"]
+        );
+        assert!(scores_findings(&ItemScores::new(&(table * f64::INFINITY))).is_err());
     }
 }

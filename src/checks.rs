@@ -14,6 +14,12 @@ use crate::warning::Warning;
 /// Without clusters, every comparison is its own.
 pub const FEW_CLUSTERS: usize = 30;
 
+/// With fewer items, the intervals of a leaderboard can be too narrow.
+///
+/// Bowyer et al. (2025), <https://arxiv.org/abs/2503.01747>: no normal intervals in the evaluation of language models
+/// with fewer than a few hundred items.
+pub const FEW_ITEMS: usize = 300;
+
 /// Disagreeing units below which the interval of alpha is unreliable; textbooks ask for ten cases before
 /// they take a proportion as normal (Brown et al., 2001, <https://doi.org/10.1214/ss/1009213286>).
 pub const FEW_DISAGREEMENTS: usize = 10;
@@ -76,6 +82,57 @@ pub fn one_sided(comparisons: &Comparisons) -> Result<Option<Warning>, Error> {
         .collect();
 
     Ok((!pairs.is_empty()).then_some(Warning::OneSidedPairs { pairs }))
+}
+
+/// Warns when some models have fewer than [`FEW_ITEMS`] items, or [`FEW_CLUSTERS`] effective clusters of them.
+///
+/// The numbers are the `n_clusters` and the `effective_clusters` of a [`crate::scores::Leaderboard`]; `clustered` and
+/// `human` say whether its scores had clusters and human scores.
+#[must_use]
+pub fn few_items(
+    n_clusters: &[usize],
+    effective: &[usize],
+    clustered: bool,
+    human: bool,
+) -> Option<Warning> {
+    let threshold = if clustered { FEW_CLUSTERS } else { FEW_ITEMS };
+    let few: Vec<usize> = (0..effective.len())
+        .filter(|&model| effective[model] < threshold)
+        .collect();
+    let uneven = few
+        .iter()
+        .any(|&model| effective[model] < n_clusters[model]);
+    let count = few.iter().map(|&model| effective[model]).min()?;
+
+    Some(Warning::SmallSample {
+        count,
+        threshold,
+        unit: match (clustered, uneven, human) {
+            (true, true, true) => "effective clusters with human scores",
+            (true, true, false) => "effective clusters",
+            (true, false, true) => "clusters with human scores",
+            (true, false, false) => "clusters",
+            (false, true, true) => "effective items with human scores",
+            (false, true, false) => "effective items",
+            (false, false, true) => "items with human scores",
+            (false, false, false) => "items",
+        },
+        elements: few,
+    })
+}
+
+/// Warns when the scores of some models do not vary, so that their intervals have no width; `stderr` is that
+/// of a [`crate::scores::Leaderboard`].
+#[must_use]
+pub fn constant_scores(stderr: &ArrayView1<f64>) -> Option<Warning> {
+    let elements: Vec<usize> = (0..stderr.len())
+        .filter(|&model| stderr[model] <= 0.0)
+        .collect();
+
+    (!elements.is_empty()).then_some(Warning::ZeroWidth {
+        reason: "the scores do not vary",
+        elements,
+    })
 }
 
 /// Warns when there are fewer than [`FEW_CLUSTERS`] units with two or more ratings, or effective clusters of them;
