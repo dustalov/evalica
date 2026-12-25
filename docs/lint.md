@@ -105,6 +105,8 @@ Malformed input, such as columns of different lengths, raises an error, as every
 | `ZeroWidthWarning` | The scores or ratings do not vary, so an interval would have no width. | More items; the interval does not mean certainty |
 | `OneSidedPairsWarning` | One element won every comparison of a pair, which no resample changes. | `covariance` instead of `bootstrap` for the average win rate |
 
+`lint.ratings` takes the `distance` of `alpha`, which decides how much every unit counts.
+
 [What the intervals assume](uncertainty.md#what-the-intervals-assume) gives the sources of the thresholds. [Enough Data?](case-studies/enough-data.ipynb) runs `lint` on three popular datasets.
 
 ## In a Pipeline

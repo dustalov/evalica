@@ -16,6 +16,7 @@ from ._alpha import (
     EQUAL_INFLUENCE,
     _alpha_bootstrap_naive,
     _alpha_confidence_interval_naive,
+    _alpha_effective_clusters_naive,
     _alpha_naive,
     _as_unit_matrix,
     _check_span,
@@ -218,11 +219,11 @@ def _warn_if_no_width(alpha: float, stderr: float) -> None:
         warn(ZeroWidthWarning(reason))
 
 
-def few_units(groups: npt.NDArray[np.int64], *, clustered: bool) -> SmallSampleWarning | None:
-    """Return a warning when there are fewer than `FEW_CLUSTERS` units, or clusters of them."""
-    n_units = len(np.unique(groups))
-    unit = "clusters" if clustered else "units with two or more ratings"
-    return SmallSampleWarning(n_units, FEW_CLUSTERS, unit) if n_units < FEW_CLUSTERS else None
+def few_units(groups: npt.NDArray[np.int64], effective: int, *, clustered: bool) -> SmallSampleWarning | None:
+    """Return a warning when there are fewer than `FEW_CLUSTERS` units, or effective clusters of them."""
+    uneven = "effective " if effective < len(np.unique(groups)) else ""
+    unit = f"{uneven}clusters" if clustered else "units with two or more ratings"
+    return SmallSampleWarning(effective, FEW_CLUSTERS, unit) if effective < FEW_CLUSTERS else None
 
 
 def few_disagreements(
@@ -236,6 +237,26 @@ def few_disagreements(
     unit = "clusters" if clustered else "units"
     few = 0 < disagreeing < FEW_DISAGREEMENTS
     return FewDisagreementsWarning(disagreeing, FEW_DISAGREEMENTS, unit) if few else None
+
+
+def effective_clusters(
+    ratings: tuple[
+        npt.NDArray[np.int64],
+        npt.NDArray[np.object_],
+        npt.NDArray[np.float64],
+        DistanceName | npt.NDArray[np.float64],
+    ],
+    groups: npt.NDArray[np.int64],
+    solver: SolverName,
+) -> int:
+    """Return the effective number of clusters of the units, from what `_alpha_inputs` returns."""
+    codes, unique_values, numeric_values, metric = ratings
+
+    if solver == "pyo3":
+        effective: int = _brzo.alpha_effective_clusters(codes, numeric_values, metric, groups.astype(np.uintp))
+        return effective
+
+    return _alpha_effective_clusters_naive(codes, unique_values, metric, groups)
 
 
 def pairable_groups(data: pd.DataFrame, clusters: Collection[Hashable] | None) -> npt.NDArray[np.int64]:
@@ -302,7 +323,8 @@ def alpha_confidence_interval(
     many units; the ordinal distance adds how every unit moves the ranks; and with clusters, the changes
     are summed within them. The interval is symmetric for Fisher's z = atanh(alpha) and not for alpha, so it stays
     between -1 and 1, and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
-    The units, or the clusters, are taken as independent, and fewer than 30 of them raise a warning, as do
+    The units, or the clusters, are taken as independent. Clusters of different sizes count as the smaller number
+    of equal ones that are worth as much, as in `covariance`, and fewer than 30 raise a warning, as do
     fewer than 10 where the raters disagree: the disagreement that few of them decide is as uncertain as a proportion
     of few cases, however many units agree.
     When the raters never disagree, or every unit changes alpha equally, the interval has no width, and a warning says
@@ -312,6 +334,9 @@ def alpha_confidence_interval(
         Gwet, K.L.: On Krippendorff's Alpha Coefficient (2015).
         Hughes, J.: Toward improved inference for Krippendorff's Alpha agreement coefficient. arXiv:2210.13265 (2022).
         <https://arxiv.org/abs/2210.13265>.
+        Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
+        Heterogeneity. The Review of Economics and Statistics. 99, 698–709 (2017).
+        <https://doi.org/10.1162/REST_a_00639>.
 
     Args:
         data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
@@ -342,10 +367,10 @@ def alpha_confidence_interval(
     else:
         result = _alpha_confidence_interval_naive(codes, unique_values, metric, groups, confidence_level)
 
-    _alpha, observed, expected, stderr, low, high = result
+    _alpha, observed, expected, stderr, low, high, effective = result
 
     _warn_if_no_width(_alpha, stderr)
-    warn(few_units(groups, clustered=clusters is not None))
+    warn(few_units(groups, effective, clustered=clusters is not None))
     warn(few_disagreements(codes, groups, clustered=clusters is not None))
 
     return AlphaConfidenceIntervalResult(
@@ -379,7 +404,7 @@ def alpha_bootstrap(
     disagreement: Zapf et al. (2016) found that its 95% intervals contain the true alpha in only 60% of the cases.
     A resample whose ratings do not vary has no alpha: it is NaN in the distribution and left out of the interval,
     and a warning counts such resamples. When units are related, their clusters are drawn whole instead.
-    Fewer than 30 units with two or more ratings, or clusters of them, raise a warning, as do fewer than 10
+    Fewer than 30 units with two or more ratings, or effective clusters of them, raise a warning, as do fewer than 10
     where the raters disagree.
     When the raters never disagree, or every unit changes alpha equally, all the resamples have the same alpha,
     so the interval has no width, and a warning says that it does not mean certainty.
@@ -410,7 +435,7 @@ def alpha_bootstrap(
     data = _ratings(data)
     point = alpha(data, distance=distance, solver=solver)
 
-    codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
+    ratings = codes, unique_values, numeric_values, metric = _alpha_inputs(data, distance)
     groups = pairable_groups(data, clusters)
     n_groups = int(np.max(groups)) + 1
 
@@ -446,7 +471,7 @@ def alpha_bootstrap(
 
     stderr = float(defined.std(ddof=1)) if len(defined) > 1 else 0.0
     _warn_if_no_width(point.alpha, stderr)
-    warn(few_units(groups, clustered=clusters is not None))
+    warn(few_units(groups, effective_clusters(ratings, groups, solver), clustered=clusters is not None))
     warn(few_disagreements(codes, groups, clustered=clusters is not None))
 
     tail = (1.0 - confidence_level) / 2.0

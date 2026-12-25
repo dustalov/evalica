@@ -323,7 +323,24 @@ fn alpha_pyo3<'py>(
     )?)
 }
 
-/// Returns alpha, its observed and expected disagreement, its standard error, and its lower and upper bound.
+/// Returns the effective number of clusters of the units.
+#[pyfunction(name = "alpha_effective_clusters")]
+fn alpha_effective_clusters_pyo3<'py>(
+    codes: PyArrayLike2<'py, i64>,
+    unique_values: PyArrayLike1<'py, f64>,
+    distance: DistanceLike<'py>,
+    clusters: PyArrayLike1<'py, usize>,
+) -> PyResult<usize> {
+    Ok(alpha::effective_clusters(
+        &codes.as_array(),
+        unique_values.as_slice()?,
+        distance.try_into()?,
+        clusters.as_slice()?,
+    )?)
+}
+
+/// Returns alpha, its observed and expected disagreement, its standard error, its lower and upper bound,
+/// and the effective number of clusters.
 #[pyfunction(name = "alpha_confidence_interval")]
 fn alpha_confidence_interval_pyo3<'py>(
     codes: PyArrayLike2<'py, i64>,
@@ -331,7 +348,7 @@ fn alpha_confidence_interval_pyo3<'py>(
     distance: DistanceLike<'py>,
     clusters: PyArrayLike1<'py, usize>,
     confidence_level: f64,
-) -> PyResult<(f64, f64, f64, f64, f64, f64)> {
+) -> PyResult<(f64, f64, f64, f64, f64, f64, usize)> {
     let result = alpha::alpha_confidence_interval_from_factorized(
         &codes.as_array(),
         unique_values.as_slice()?,
@@ -347,6 +364,7 @@ fn alpha_confidence_interval_pyo3<'py>(
         result.stderr,
         result.low,
         result.high,
+        result.effective_clusters,
     ))
 }
 
@@ -625,11 +643,11 @@ fn covariance_pyo3<'py>(
 mod brzo {
     #[pymodule_export]
     use super::{
-        alpha_bootstrap_pyo3, alpha_confidence_interval_pyo3, alpha_pyo3, average_win_rate_pyo3,
-        bootstrap_pyo3, bradley_terry_pyo3, compared_pyo3, counting_pyo3, covariance_pyo3,
-        eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3, newman_pyo3, next_pairs_pyo3,
-        pagerank_pyo3, pairwise_scores_pyo3, rank_covariance_pyo3, rank_draws_pyo3,
-        separation_pyo3, tie_parameter_exists_pyo3, weakly_linked_pyo3,
+        alpha_bootstrap_pyo3, alpha_confidence_interval_pyo3, alpha_effective_clusters_pyo3,
+        alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3, bradley_terry_pyo3, compared_pyo3,
+        counting_pyo3, covariance_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3,
+        newman_pyo3, next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_covariance_pyo3,
+        rank_draws_pyo3, separation_pyo3, tie_parameter_exists_pyo3, weakly_linked_pyo3,
     };
 
     /// The version of the Rust core.

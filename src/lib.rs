@@ -99,6 +99,8 @@ pub mod alpha;
 pub mod bradley_terry;
 /// Checks the options once for every binding.
 pub mod checks;
+/// Counts the clusters that decide the uncertainty of a score.
+mod clusters;
 /// Implements counting-based rating methods.
 pub mod counting;
 /// Estimates the covariance of the scores of every method except Elo.

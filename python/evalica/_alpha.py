@@ -11,6 +11,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.special import stdtrit
 
+from ._clusters import count_clusters
 from ._errors import InsufficientDataError, InsufficientRatingsError, NoVariationError, UnknownDistanceError
 
 if TYPE_CHECKING:
@@ -422,13 +423,47 @@ def _alpha_influence(
     return result
 
 
+def _alpha_effective_clusters_naive(
+    matrix_indices: npt.NDArray[np.int64],
+    unique_values: npt.NDArray[np.object_],
+    distance: DistanceMatrix | DistanceName,
+    clusters: npt.NDArray[np.int64],
+) -> int:
+    """
+    Count the equal clusters of units worth as much for alpha as the given ones (naive Python).
+
+    Without clusters, this is the number of units.
+
+    Args:
+        matrix_indices: The coded unit matrix with -1 for missing values; every unit has two or more ratings.
+        unique_values: The unique values.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a matrix of distances.
+        clusters: The code from 0 of the cluster of every unit; every code has a unit.
+
+    Returns:
+        The effective number of clusters, at least 2 and at most the number of clusters.
+
+    """
+    _, observed, _ = _alpha_naive(matrix_indices, unique_values, distance)
+    influence: npt.NDArray[np.float64] = np.zeros(len(clusters))
+
+    if observed > 0.0:
+        influence = _alpha_influence(matrix_indices, unique_values, distance)
+        influence -= np.mean(influence)
+        influence[np.abs(influence) <= EQUAL_INFLUENCE] = 0.0
+
+    units = np.zeros(len(clusters), dtype=np.intp)
+    n_clusters, effective = count_clusters(units, clusters.astype(np.intp), np.ones(len(clusters)), influence, 1)
+    return int(min(n_clusters[0], effective[0]))
+
+
 def _alpha_confidence_interval_naive(
     matrix_indices: npt.NDArray[np.int64],
     unique_values: npt.NDArray[np.object_],
     distance: DistanceMatrix | DistanceName,
     clusters: npt.NDArray[np.int64],
     confidence_level: float,
-) -> tuple[float, float, float, float, float, float]:
+) -> tuple[float, float, float, float, float, float, int]:
     """
     Compute the closed-form confidence interval of Krippendorff's alpha (naive Python).
 
@@ -436,11 +471,11 @@ def _alpha_confidence_interval_naive(
         matrix_indices: The coded unit matrix with -1 for missing values; every unit has two or more ratings.
         unique_values: The unique values.
         distance: Distance metric (nominal, ordinal, interval, ratio) or a matrix of distances.
-        clusters: The code of the cluster of every unit.
+        clusters: The code from 0 of the cluster of every unit; every code has a unit.
         confidence_level: The confidence level.
 
     Returns:
-        A tuple of (alpha, observed_disagreement, expected_disagreement, stderr, low, high).
+        A tuple of (alpha, observed_disagreement, expected_disagreement, stderr, low, high, effective_clusters).
 
     """
     alpha, observed, expected = _alpha_naive(matrix_indices, unique_values, distance)
@@ -456,8 +491,10 @@ def _alpha_confidence_interval_naive(
         msg = "alpha has no confidence interval: alpha must be above -1"
         raise ValueError(msg)
 
+    effective = _alpha_effective_clusters_naive(matrix_indices, unique_values, distance, clusters)
+
     if ratio <= 0.0:
-        return alpha, observed, expected, 0.0, alpha, alpha
+        return alpha, observed, expected, 0.0, alpha, alpha, effective
 
     # Cameron and Miller (2015), Section II: sum within the clusters, with the correction C / (C - 1).
     influence = np.bincount(clusters, _alpha_influence(matrix_indices, unique_values, distance))
@@ -465,11 +502,12 @@ def _alpha_confidence_interval_naive(
     spread = float(np.sqrt(n_clusters / (n_clusters - 1) * np.sum(deviations**2)))
 
     if spread <= EQUAL_INFLUENCE:
-        return alpha, observed, expected, 0.0, alpha, alpha
+        return alpha, observed, expected, 0.0, alpha, alpha, effective
 
     # Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
-    # Hughes (2022): Student's t with one degree of freedom less than there are units.
+    # Hughes (2022): Student's t with one degree of freedom less than there are units; MacKinnon and Webb (2017),
+    # doi:10.1002/jae.2508, Sections 3 and 4: or than there are effective clusters.
     z = 0.5 * np.log((2.0 - ratio) / ratio)
-    margin = -stdtrit(n_clusters - 1, (1.0 - confidence_level) / 2.0) * spread / (2.0 - ratio)
+    margin = -stdtrit(effective - 1, (1.0 - confidence_level) / 2.0) * spread / (2.0 - ratio)
 
-    return alpha, observed, expected, ratio * spread, float(np.tanh(z - margin)), float(np.tanh(z + margin))
+    return alpha, observed, expected, ratio * spread, float(np.tanh(z - margin)), float(np.tanh(z + margin)), effective

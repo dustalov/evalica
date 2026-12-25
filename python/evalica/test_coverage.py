@@ -107,6 +107,21 @@ def test_alpha_coverage_in_clusters(
     _covers(study, runs)
 
 
+def test_alpha_coverage_with_one_large_cluster() -> None:
+    # As above, but one question has a third of the units, so an interval that counts all 30 questions covers 83%.
+    truth = 1 - (0.3 * 0.5 + 0.7 * 2 * 0.95 * 0.05) / 0.5
+    questions = np.repeat(np.arange(30), [145] + [10] * 29)
+
+    def study(rng: np.random.Generator) -> bool:
+        labels = rng.random(len(questions)) < 0.5
+        correct = np.where(rng.random(30) < 0.3, 0.5, 0.95)[questions]
+        ratings = np.where(rng.random((3, len(questions))) < correct, labels, ~labels).astype(int)
+        result = evalica.alpha_confidence_interval(pd.DataFrame(ratings), clusters=questions)
+        return result.low <= truth <= result.high
+
+    _covers(study, 300)
+
+
 @pytest.mark.parametrize("strengths", [np.zeros(5), np.linspace(-0.5, 0.5, 5)])
 def test_covariance_coverage(strengths: npt.NDArray[np.float64]) -> None:
     def study(rng: np.random.Generator) -> bool:

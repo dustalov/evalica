@@ -78,16 +78,17 @@ pub fn one_sided(comparisons: &Comparisons) -> Result<Option<Warning>, Error> {
     Ok((!pairs.is_empty()).then_some(Warning::OneSidedPairs { pairs }))
 }
 
-/// Warns when there are fewer than [`FEW_CLUSTERS`] units with two or more ratings, or clusters of them.
+/// Warns when there are fewer than [`FEW_CLUSTERS`] units with two or more ratings, or effective clusters of them;
+/// see [`crate::alpha::effective_clusters`].
 #[must_use]
-pub fn few_units(n_units: usize, clustered: bool) -> Option<Warning> {
-    (n_units < FEW_CLUSTERS).then(|| Warning::SmallSample {
-        count: n_units,
+pub fn few_units(n_units: usize, effective: usize, clustered: bool) -> Option<Warning> {
+    (effective < FEW_CLUSTERS).then(|| Warning::SmallSample {
+        count: effective,
         threshold: FEW_CLUSTERS,
-        unit: if clustered {
-            "clusters"
-        } else {
-            "units with two or more ratings"
+        unit: match (clustered, effective < n_units) {
+            (true, true) => "effective clusters",
+            (true, false) => "clusters",
+            (false, _) => "units with two or more ratings",
         },
         elements: Vec::new(),
     })

@@ -1046,8 +1046,31 @@ def test_alpha_confidence_interval_warns_about_few_units(codings: pd.DataFrame, 
     with pytest.warns(evalica.SmallSampleWarning, match=r"only \d+ units with two or more ratings"):
         evalica.alpha_confidence_interval(codings, solver=solver)
 
-    with pytest.warns(evalica.SmallSampleWarning, match="only 4 clusters"):
+    with pytest.warns(evalica.SmallSampleWarning, match=r"only [234] (effective )?clusters"):
         evalica.alpha_confidence_interval(codings, solver=solver, clusters=np.arange(n_units) % 4)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("function", [evalica.alpha_confidence_interval, evalica.alpha_bootstrap])
+def test_alpha_counts_effective_clusters(
+    function: Callable[..., AlphaConfidenceIntervalResult | AlphaBootstrapResult],
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    # The units of a cluster are copies, so a cluster adds a variance proportional to its squared size.
+    sizes = np.array([4] * 10 + [1] * 40)
+    clusters = np.repeat(np.arange(50), sizes)
+    ratings = pd.DataFrame([clusters % 2, np.where(clusters < 5, 1 - clusters % 2, clusters % 2)])
+    effective = int((sizes**2).sum() ** 2 / (sizes**4).sum())
+
+    with pytest.warns(evalica.SmallSampleWarning, match=f"only {effective} effective clusters; with fewer than 30"):
+        function(ratings, clusters=clusters, solver=solver)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", evalica.SmallSampleWarning)
+        function(ratings, solver=solver)
 
 
 @pytest.mark.parametrize("solver", ["pyo3", "naive"])

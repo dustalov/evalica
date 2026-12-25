@@ -134,7 +134,7 @@ export interface LintComparisonsOptions {
 }
 
 /** The options of `lint.ratings`. */
-export interface LintRatingsOptions {
+export interface LintRatingsOptions extends AlphaOptions {
     /** The group of each unit, such as its document; by default, each unit is its own. */
     clusters?: ArrayLike<number>;
 }
@@ -1163,7 +1163,7 @@ pub fn alpha_confidence_interval_wasm(
     warn_if_no_width(result.alpha, result.stderr);
 
     warn_about([
-        few_units(result.n_clusters, clustered),
+        few_units(result.n_clusters, result.effective_clusters, clustered),
         few_disagreements(&codes.view(), &clusters, clustered),
     ]);
 
@@ -1219,7 +1219,7 @@ pub fn alpha_bootstrap_wasm(
     let result = alpha::alpha_bootstrap_from_factorized(
         &codes.view(),
         unique_values,
-        distance,
+        distance.clone(),
         &groups,
         resamples(n_groups, n_resamples, random_state),
     )?;
@@ -1240,8 +1240,10 @@ pub fn alpha_bootstrap_wasm(
 
     warn_if_no_width(result.alpha, interval.stderr);
 
+    let effective = alpha::effective_clusters(&codes.view(), unique_values, distance, &groups)?;
+
     warn_about([
-        few_units(n_groups, clustered),
+        few_units(n_groups, effective, clustered),
         few_disagreements(&codes.view(), &groups, clustered),
     ]);
 
@@ -1724,11 +1726,12 @@ pub fn lint_ratings_wasm(
     #[wasm_bindgen(unchecked_optional_param_type = "LintRatingsOptions")] options: &JsValue,
 ) -> Result<Array, Error> {
     let mut options = Options::new(options)?;
+    let distance = distance_of(&mut options)?;
     let clusters = options.indices("clusters")?;
     options.finish()?;
 
     let codes = codes_of(codes, n_units, n_raters)?;
-    lint::ratings(&codes.view(), unique_values, clusters.as_deref()).map(findings_of)
+    lint::ratings(&codes.view(), unique_values, &distance, clusters.as_deref()).map(findings_of)
 }
 
 #[cfg(test)]

@@ -14,13 +14,12 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import stdtrit
 
+from ._clusters import ROUNDING, count_clusters
 from ._errors import FewDrawsWarning, InsufficientDataError, SmallSampleWarning, ZeroWidthWarning
 from ._inputs import (
     FEW_CLUSTERS,
-    ROUNDING,
     _check_confidence_level,
     check_positive,
-    count_clusters,
     warn,
 )
 from ._rankings import BradleyTerryResult, NewmanResult
