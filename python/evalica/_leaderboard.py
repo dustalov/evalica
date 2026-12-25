@@ -410,8 +410,9 @@ def leaderboard(
 
     The interval of a score is the score plus or minus t standard errors. When every score in the data is 0 or 1 and
     every item is its own cluster, it is the interval of Wilson (1927) for a proportion, one of those that Brown
-    et al. (2001) recommend, as the one with t is too narrow near 0 and 1. Low and high are pointwise: they do not allow for the
-    choice of the best of several models, whose score is too high on average (Andrews et al., 2024).
+    et al. (2001) recommend, as the one with t is too narrow near 0 and 1. Low and high are
+    pointwise: they do not allow for the choice of the best of several models, whose score is too high on average
+    (Andrews et al., 2024).
 
     A model that solves all of its few items seems to have no variance. So when the scores of a model do not vary and
     it has fewer items, or clusters, than another, the two are not compared. When its human scores do not vary, it is
