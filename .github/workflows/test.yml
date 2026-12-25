@@ -76,17 +76,10 @@ jobs:
         cargo binstall -y --force "wasm-bindgen-cli@$WASM_BINDGEN_VERSION"
     - name: Check Wasm
       run: make wasm
-    - name: Check JavaScript examples
+    - name: Check the npm package
       run: make js
-    - name: Build Wasm package
-      run: |
-        cargo build --locked --target wasm32-unknown-unknown --features wasm --release
-        wasm-bindgen target/wasm32-unknown-unknown/release/evalica.wasm --out-dir pkg --target web
-        ls -lh pkg/
     - name: Prepare artifact
-      run: |
-        mkdir examples/wasm/pkg
-        cp pkg/* examples/wasm/pkg/
+      run: cp -r target/js/node_modules/evalica/web examples/wasm/pkg
     - name: Upload Wasm
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

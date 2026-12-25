@@ -39,9 +39,9 @@ $ make test RUN=
 | `src/` | The Rust core, one file per family of methods; `python.rs` binds it to Python and `wasm.rs` to JavaScript |
 | `docs/` | The documentation on [Read the Docs](https://evalica.readthedocs.io/): reference pages in Markdown, the tutorial and the case studies as notebooks |
 | `data/` | Small datasets for the tests and the command line, with the expected outputs in `*-golden.csv` |
-| `js/` | The manifest and the README of the npm package |
-| `examples/wasm/` | A web page that runs the WebAssembly build in a browser |
-| `scripts/` | `stubs.sh` regenerates the type stubs of the Rust extension, `javascript.mjs` runs the JavaScript examples, `version.py` checks that all versions match |
+| `js/` | The manifest and the README of the npm package, and the test of its types |
+| `examples/wasm/` | A web page that runs the WebAssembly build in a browser; see [below](#checking-a-change) how to open it |
+| `scripts/` | `stubs.sh` regenerates the type stubs of the Rust extension, `javascript.mjs` tests the npm package, `version.py` checks that all versions match |
 | `coling2025/` | The code of the experiments in the COLING 2025 paper |
 
 ## Checking a Change
@@ -61,7 +61,13 @@ This runs every check of the CI, which calls the same targets of the `Makefile`;
 
 `make -k check` goes on past a failure.
 
-The `wasm` and `js` targets need Node.js, the WebAssembly target, `rustup target add wasm32-unknown-unknown`, and `wasm-bindgen-cli`; if it is missing, `make wasm` prints the command that installs the right version.
+The `wasm` and `js` targets need Node.js, the WebAssembly target, `rustup target add wasm32-unknown-unknown`, and `wasm-bindgen-cli`; if it is missing, `make wasm` prints the command that installs the right version. `make npm` builds the npm package into `target/js/node_modules/evalica`. To try it in a browser:
+
+```console
+$ make npm
+$ cp -r target/js/node_modules/evalica/web examples/wasm/pkg
+$ python3 -m http.server --directory examples/wasm
+```
 
 The `docs` target runs the case studies, which download their data, and needs [pandoc](https://pandoc.org/). `oldest` and `meta` download their tools.
 
