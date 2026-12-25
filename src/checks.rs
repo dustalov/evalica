@@ -197,6 +197,15 @@ pub fn is_non_negative<A: Float>(value: A) -> bool {
     value.is_finite() && value >= A::zero()
 }
 
+/// Checks that every weight is finite and non-negative.
+pub(crate) fn check_weights<A: Float>(weights: &ArrayView1<A>) -> Result<(), Error> {
+    if weights.iter().all(|&weight| is_non_negative(weight)) {
+        Ok(())
+    } else {
+        Err(Error::InvalidWeight)
+    }
+}
+
 /// Checks that an option is finite and non-negative.
 ///
 /// # Errors

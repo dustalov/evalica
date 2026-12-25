@@ -31,7 +31,7 @@ from ._errors import (
     UndefinedResamplesWarning,
     ZeroWidthWarning,
 )
-from ._inputs import FEW_CLUSTERS, _check_confidence_level, _clusters, check_positive, warn
+from ._inputs import FEW_CLUSTERS, _check_confidence_level, _clusters, check_resamples, warn
 from ._resampling import _resamples
 from ._solver import SOLVER, SolverName, _brzo, _check_solver
 
@@ -318,16 +318,16 @@ def alpha_confidence_interval(
     """
     Compute a confidence interval for Krippendorff's alpha in closed form.
 
-    The standard error is the linearisation of Gwet (2015), Equation (7), for any distance. It differs from his
-    in three ways: the observed agreement is Krippendorff's throughout, where he mixes it with a version for
-    many units; the ordinal distance adds how every unit moves the ranks; and with clusters, the changes
-    are summed within them. The interval is symmetric on the scale of Hughes (2022),
-    log((1 + (n - 1) alpha) / (1 - alpha)) for n ratings per unit, or their average number when some are missing.
-    So it stays below 1, and it uses Student's t distribution, as he recommends for alpha with few units.
-    The units, or the clusters, are taken as independent. Clusters of different sizes count as the smaller number
-    of equal ones that are worth as much, as in `covariance`, and fewer than 30 raise a warning, as do
-    fewer than 10 where the raters disagree: the disagreement that few of them decide is as uncertain as a proportion
-    of few cases, however many units agree.
+    The standard error is the infinitesimal jackknife of Efron (1981): it sums the squared derivatives of alpha by
+    the weight of every unit. For the nominal distance and many units, these are the terms of Gwet (2015), Equation (7),
+    but with the observed agreement of Krippendorff throughout, where Gwet mixes it with a version for many units. With
+    clusters, the derivatives are summed within them first (Binder, 1983). The interval is symmetric on the scale of
+    Hughes (2022), log((1 + (n - 1) alpha) / (1 - alpha)) for n ratings per unit, or their average number when some are
+    missing. So it stays below 1, and it uses Student's t distribution with one degree of freedom less than the number
+    of units, or of clusters, as in his jackknife interval.
+    The units, or the clusters, are taken as independent. Fewer than 30 raise a warning, where uneven clusters count as
+    the smaller number of equal ones that are worth as much, and so do fewer than 10 where the raters disagree: the
+    disagreement that few of them decide is as uncertain as a proportion of few cases, however many units agree.
     When the raters never disagree, or every unit changes alpha equally, the interval has no width, and a warning says
     that it does not mean certainty. Alpha at -1 / (n - 1) or below, where raters disagree far more than by chance,
     has no interval.
@@ -336,9 +336,10 @@ def alpha_confidence_interval(
         Gwet, K.L.: On Krippendorff's Alpha Coefficient (2015).
         Hughes, J.: Toward improved inference for Krippendorff's Alpha agreement coefficient. arXiv:2210.13265 (2022).
         <https://arxiv.org/abs/2210.13265>.
-        Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster
-        Heterogeneity. The Review of Economics and Statistics. 99, 698–709 (2017).
-        <https://doi.org/10.1162/REST_a_00639>.
+        Efron, B.: Nonparametric Estimates of Standard Error: The Jackknife, the Bootstrap and Other Methods.
+        Biometrika. 68, 589–599 (1981). <https://doi.org/10.1093/biomet/68.3.589>.
+        Binder, D.A.: On the Variances of Asymptotically Normal Estimators from Complex Surveys.
+        International Statistical Review. 51, 279–292 (1983). <https://doi.org/10.2307/1402588>.
 
     Args:
         data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
@@ -430,7 +431,7 @@ def alpha_bootstrap(
         The alpha bootstrap result.
 
     """
-    check_positive("n_resamples", n_resamples)
+    check_resamples(n_resamples)
     _check_confidence_level(confidence_level)
     rng = np.random.default_rng(random_state)
 
@@ -464,14 +465,14 @@ def alpha_bootstrap(
     distribution = np.concatenate(chunks)
     defined = distribution[~np.isnan(distribution)]
 
-    if len(defined) == 0:
-        msg = "no resample has an alpha; increase n_resamples"
-        raise ValueError(msg)
+    if len(defined) < 2:  # noqa: PLR2004
+        msg = "fewer than two resamples have an alpha; increase n_resamples"
+        raise InsufficientDataError(msg)
 
     if len(defined) < n_resamples:
         warn(UndefinedResamplesWarning(n_resamples - len(defined), n_resamples, "alpha"))
 
-    stderr = float(defined.std(ddof=1)) if len(defined) > 1 else 0.0
+    stderr = float(defined.std(ddof=1))
     _warn_if_no_width(point.alpha, stderr)
     warn(few_units(groups, effective_clusters(ratings, groups, solver), clustered=clusters is not None))
     warn(few_disagreements(codes, groups, clustered=clusters is not None))

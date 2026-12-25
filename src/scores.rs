@@ -55,7 +55,7 @@ pub struct Leaderboard {
     pub missing: Array1<f64>,
     /// The number of clusters of every model, or of items without clusters; with human scores, of those that have them.
     pub n_clusters: Vec<usize>,
-    /// The number of equal clusters worth as much as these.
+    /// The number of equal clusters worth as much as these, for [`crate::checks::few_items`].
     pub effective_clusters: Vec<usize>,
 }
 
@@ -439,7 +439,6 @@ impl Checked {
                 let denominators = ratio.denominators.row(model);
                 let total = denominators.sum();
 
-                // A ratio without items, such as the judge scores when humans scored every item, adds nothing.
                 if total <= 0.0 {
                     continue;
                 }
@@ -457,7 +456,8 @@ impl Checked {
             }
         }
 
-        // Cameron and Miller (2015), Section II: the influences are summed within clusters, corrected by C / (C - 1).
+        // Cameron and Miller (2015), Section II: the influences are summed within clusters, corrected by C / (C - 1);
+        // Bell and McCaffrey (2002): with clusters of m items out of n, the residuals are divided by sqrt(1 - m / n).
         let correction: Array1<f64> = self
             .n_clusters
             .iter()
@@ -475,6 +475,8 @@ impl Checked {
 
 /// The interval of Wilson (1927) for a share of successes among `n` items.
 ///
+/// The bounds are clipped, as rounding errors can put them on the wrong side of the share or outside of [0, 1].
+///
 /// Brown, L.D., Cai, T.T., `DasGupta`, A.: Interval Estimation for a Binomial Proportion.
 /// Statistical Science 16(2), 101--133 (2001). <https://doi.org/10.1214/ss/1009213286>
 fn wilson(share: f64, n: usize, confidence_level: f64) -> (f64, f64) {
@@ -484,7 +486,6 @@ fn wilson(share: f64, n: usize, confidence_level: f64) -> (f64, f64) {
     let variance = square * share * (1.0 - share) / n + (square / (2.0 * n)).powi(2);
     let margin = variance.sqrt() / (1.0 + square / n);
 
-    // The interval contains the share and stays in [0, 1], but for the rounding errors.
     (
         (centre - margin).clamp(0.0, share),
         (centre + margin).clamp(share, 1.0),
@@ -510,7 +511,9 @@ pub(crate) fn stderr_of(scores: &ArrayView1<f64>, covariance: &ArrayView2<f64>) 
 /// The models may be scored on different items; each is averaged over its own. For a ratio of sums, such as the corpus
 /// word error rate, give the `denominators`: the score is the sum of the numerators over that of the denominators, and
 /// its uncertainty comes from the delta method. The covariance of the scores is clustered (Cameron and Miller, 2015),
-/// and Student's t has one degree of freedom less than the effective number of clusters (Carter et al., 2017).
+/// and Student's t has one degree of freedom less than the number of clusters, for two models than the smaller one
+/// (Mickey and Brown, 1966). When all the clusters of a model have equally many items, as without clusters, this is
+/// the estimator CR2 of Bell and `McCaffrey` (2002) for the regression of the scores on the models.
 /// When every score in the data is 0 or 1 and every item is its own cluster, the intervals are those of Wilson (1927) for
 /// a proportion, one of those that Brown et al. (2001) recommend, as the one with t is too narrow near 0 and 1. They are
 /// pointwise: they do not allow for the choice of the best of several models, whose score is too high on average
@@ -520,8 +523,8 @@ pub(crate) fn stderr_of(scores: &ArrayView1<f64>, covariance: &ArrayView2<f64>) 
 /// has fewer items, or clusters, than another, the two are not compared. When its human scores do not vary, it is not
 /// compared at all, as they do not show how well the judge follows them.
 ///
-/// The `human` scores correct those of a judge with PPI++ (Angelopoulos et al., 2023). Their items must be a random
-/// sample of all, which no code can check.
+/// The `human` scores correct those of a judge with PPI++ (Angelopoulos et al., 2023), with clusters as in Broska and
+/// Howes (2026). Their items must be a random sample of all, which no code can check.
 ///
 /// Andrews, I., Kitagawa, T., `McCloskey`, A.: Inference on Winners.
 /// The Quarterly Journal of Economics 139(1), 305--358 (2024). <https://doi.org/10.1093/qje/qjad043>
@@ -529,14 +532,19 @@ pub(crate) fn stderr_of(scores: &ArrayView1<f64>, covariance: &ArrayView2<f64>) 
 /// Angelopoulos, A.N., Duchi, J.C., Zrnic, T.: PPI++: Efficient Prediction-Powered Inference (2023).
 /// <https://arxiv.org/abs/2311.01453>
 ///
+/// Bell, R.M., `McCaffrey`, D.F.: Bias Reduction in Standard Errors for Linear Regression with Multi-Stage Samples.
+/// Survey Methodology 28(2), 169--181 (2002).
+///
+/// Broska, D., Howes, M.: Cluster-Robust Prediction-Powered Inference (2026). <https://arxiv.org/abs/2610.09601>
+///
 /// Brown, L.D., Cai, T.T., `DasGupta`, A.: Interval Estimation for a Binomial Proportion.
 /// Statistical Science 16(2), 101--133 (2001). <https://doi.org/10.1214/ss/1009213286>
 ///
 /// Cameron, A.C., Miller, D.L.: A Practitioner's Guide to Cluster-Robust Inference.
 /// Journal of Human Resources 50(2), 317--372 (2015). <https://doi.org/10.3368/jhr.50.2.317>
 ///
-/// Carter, A.V., Schnepel, K.T., Steigerwald, D.G.: Asymptotic Behavior of a t-Test Robust to Cluster Heterogeneity.
-/// The Review of Economics and Statistics 99(4), 698--709 (2017). <https://doi.org/10.1162/REST_a_00639>
+/// Mickey, M.R., Brown, M.B.: Bounds on the Distribution Functions of the Behrens-Fisher Statistic.
+/// The Annals of Mathematical Statistics 37(3), 639--642 (1966). <https://doi.org/10.1214/aoms/1177699457>
 ///
 /// Wilson, E.B.: Probable Inference, the Law of Succession, and Statistical Inference.
 /// Journal of the American Statistical Association 22(158), 209--212 (1927).
@@ -565,7 +573,6 @@ pub fn leaderboard(
         return Err(Error::Value("cov must be finite".to_owned()));
     }
 
-    // Human scores that do not vary do not show how well the judge follows them.
     let fixed = |i: usize, j: usize| {
         covariance[[i, i]] <= 0.0
             && (scores.human.is_some() || checked.n_clusters[i] < checked.n_clusters[j])
@@ -577,7 +584,7 @@ pub fn leaderboard(
     } = rank_checked_covariance(
         &point.view(),
         &covariance.view(),
-        Some(&checked.effective_clusters),
+        Some(&checked.n_clusters),
         |i, j| fixed(i, j) || fixed(j, i),
         confidence_level,
         simultaneous,
@@ -654,11 +661,11 @@ mod tests {
                 [0.75, 0.428_571_428_571_428_55, 0.142_857_142_857_142_85],
                 [
                     0.290_653_442_240_730_3,
-                    0.077_334_471_040_860_28,
-                    -0.448_362_754_995_398_2,
+                    0.168_779_893_446_227_96,
+                    -0.294_437_172_466_462,
                 ],
                 [4, 4, 4],
-                array![0, 0, 0],
+                array![0, 0, 1],
             ),
             (
                 ItemScores {
@@ -667,12 +674,12 @@ mod tests {
                 },
                 [0.25, 0.130_434_782_608_695_65, 0.047_619_047_619_047_616],
                 [
-                    0.044_912_037_788_610_9,
-                    -0.044_663_143_125_271_25,
-                    -0.122_082_210_116_570_6,
+                    0.075_332_052_037_727_22,
+                    -0.023_880_960_492_886_155,
+                    -0.082_860_457_413_944_49,
                 ],
                 [8, 7, 7],
-                array![0, 0, 0],
+                array![0, 0, 1],
             ),
             (
                 ItemScores {

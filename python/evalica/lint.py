@@ -35,7 +35,7 @@ from ._inputs import T, Winner, _clusters, _prepare, few_clusters, self_comparis
 from ._leaderboard import checked_scores, constant_scores, few_items
 from ._rankings import bradley_terry_counts, eigen_counts, newman_counts
 from ._solver import SOLVER
-from ._uncertainty import one_sided_pairs
+from ._uncertainty import few_links, one_sided_pairs
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Hashable
@@ -47,6 +47,9 @@ if TYPE_CHECKING:
 
 RANKINGS = ("average_win_rate", "bradley_terry", "counting", "eigen", "elo", "newman", "pagerank")
 """The methods that rank elements from comparisons."""
+
+RELATIVE = ("bradley_terry", "newman")
+"""The methods that place every element relative to the others, also through those between them."""
 
 INTERVALS = ("alpha_bootstrap", "alpha_confidence_interval")
 """The functions that give Krippendorff's alpha an interval."""
@@ -84,9 +87,10 @@ def comparisons(
     Find why comparisons may not support a ranking, before fitting any method.
 
     The errors come first: the scores of some methods do not exist, or all the comparisons are one cluster.
-    The warnings follow: comparisons of an element with itself, elements with too few effective clusters, and
-    pairs where one element won every comparison. `covariance` and `bootstrap` also give the problems of the method
-    that they take. What only a fit shows, such as a method that does not converge, is not here.
+    The warnings follow: comparisons of an element with itself, elements with too few effective clusters, or whose
+    differences rest on too few, and pairs where one element won every comparison. `covariance` and `bootstrap`
+    also give the problems of the method that they take. What only a fit shows, such as a method that does not
+    converge, is not here.
 
     No finding does not mean that the data are good. No check can see that the comparisons in a cluster are related
     when `clusters` is not given, that the prompts or the voters are not those you care about, or that the votes
@@ -112,20 +116,20 @@ def comparisons(
     points = weights_array[used] * np.where(votes[-1] == Winner.Draw, 0.5, 1.0)
 
     findings = _undefined_scores(*prepared)
-    # The bootstrap also draws the comparisons that the methods leave out; the covariance of no scores is empty.
     alone = {"bootstrap": len(np.unique(groups)) <= 1, "covariance": len(np.unique(groups[used])) == 1}
 
     if any(alone.values()):
         problem = InsufficientDataError("the comparisons must come from at least two clusters")
         findings.append(Finding(problem, tuple(name for name, one in alone.items() if one)))
 
+    clustered = clusters is not None
+    few = few_clusters(*votes, weights_array[used], groups[used], index, clustered=clustered)
+    links = few_links(*votes[:2], groups[used], index, few, clustered=clustered)
     return (
         *findings,
         *_found(self_comparisons(xs_indexed, ys_indexed, weights_array), RANKINGS),
-        *_found(
-            few_clusters(*votes, weights_array[used], groups[used], index, clustered=clusters is not None),
-            ("bootstrap", "covariance"),
-        ),
+        *_found(few, ("bootstrap", "covariance")),
+        *_found(links, tuple(f"{name}({method})" for name in ("bootstrap", "covariance") for method in RELATIVE)),
         *_found(one_sided_pairs(*votes, points, index), ("bootstrap(average_win_rate)",)),
     )
 
@@ -137,10 +141,13 @@ def _undefined_scores(
     weights: npt.NDArray[np.float64],
     index: pd.Index,
 ) -> list[Finding]:
-    """Return why the scores of some methods do not exist; the methods with the same reason share one finding."""
+    """
+    Return why the scores of some methods do not exist; the methods with the same reason share one finding.
+
+    The finding has the hint of Newman's method when that is one of them, as it helps with all three.
+    """
     reasons: dict[str, tuple[ScoresUndefinedError, list[str]]] = {}
 
-    # The hint of Newman's method comes first because it helps with all three.
     for method, check in (("newman", newman_counts), ("eigen", eigen_counts), ("bradley_terry", bradley_terry_counts)):
         try:
             check(xs, ys, winners, weights, index)

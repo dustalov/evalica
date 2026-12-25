@@ -873,7 +873,7 @@ def test_bootstrap(
     except (evalica.ConvergenceWarning, ValueError) as error:
         assume(not isinstance(error, evalica.ConvergenceWarning))
 
-        if str(error).startswith(("BCa is undefined", "no resample has a score")):
+        if str(error).startswith(("BCa is undefined", "fewer than two resamples")):
             return
 
         with pytest.raises(type(error)):
@@ -1038,7 +1038,7 @@ def test_bootstrap_clusters() -> None:
     ("kwargs", "error", "match"),
     [
         ({"weights": [1.0] * 5}, evalica.LengthMismatchError, None),
-        ({"n_resamples": 0}, ValueError, "n_resamples must be a positive integer"),
+        ({"n_resamples": 1}, ValueError, "n_resamples must be an integer of at least 2"),
         ({"confidence_level": 1.0}, ValueError, "confidence_level must be between 0 and 1"),
         ({"bootstrap_method": "normal"}, ValueError, "bootstrap_method must be percentile, basic, or BCa"),
     ],
@@ -1054,10 +1054,10 @@ def test_bootstrap_errors(kwargs: dict[str, Any], error: type[Exception], match:
 
 def test_bootstrap_no_scores() -> None:
     with (
-        pytest.warns(evalica.UndefinedResamplesWarning, match="1 of 1 resamples have no scores"),
+        pytest.warns(evalica.UndefinedResamplesWarning, match="2 of 2 resamples have no scores"),
         pytest.raises(
-            evalica.ScoresUndefinedError,
-            match="no resample has a score for 'a'",
+            evalica.InsufficientDataError,
+            match="fewer than two resamples have a score for 'a'",
         ),
     ):
         evalica.bootstrap(
@@ -1065,7 +1065,7 @@ def test_bootstrap_no_scores() -> None:
             ["a", "b"],
             ["b", "a"],
             [evalica.Winner.X, evalica.Winner.X],
-            n_resamples=1,
+            n_resamples=2,
             random_state=3,
         )
 

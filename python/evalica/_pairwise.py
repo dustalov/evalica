@@ -8,7 +8,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy.special import expit
 
-from ._clusters import ROUNDING, effective_number
+from ._clusters import ROUNDING
 from ._errors import InsufficientDataError, LengthMismatchError, ScoreRangeError, WeightError
 from ._inputs import Winner, _check_non_negative
 
@@ -240,7 +240,11 @@ def bradley_terry(
     tolerance: float,
     limit: int,
 ) -> tuple[npt.NDArray[np.float64], int, bool]:
-    """Return the Bradley-Terry scores, the number of iterations, and whether they converged."""
+    """
+    Return the Bradley-Terry scores, the number of iterations, and whether they converged.
+
+    The intervals and the ranks come from the log-scores, so these must settle, however small the scores.
+    """
     scores = np.ones(matrix.shape[0])
 
     converged, iterations = False, 0
@@ -268,7 +272,6 @@ def bradley_terry(
 
             scores_new /= np.mean(scores_new) if smoothing > 0 else np.exp(np.mean(np.log(scores_new)))
 
-            # The intervals and the ranks come from the log-scores, so a small score must settle as well as a large one.
             converged = bool(np.max(np.abs(np.log(scores_new / scores))) < tolerance)
 
             scores[:] = scores_new
@@ -336,7 +339,6 @@ def newman(
             v_denominator = np.sum(win_matrix * sqrt_scores_outer / common_denominator) * 2
             v = float(v_numerator / v_denominator)
 
-            # The intervals and the ranks come from the log-scores, so a small score must settle as well as a large one.
             settled = np.max(np.abs(np.log(scores / scores_old))) < tolerance
             converged = bool(settled and abs(v - v_old) <= tolerance * v)
 
@@ -548,35 +550,6 @@ def _chain_inverse(matrix: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
         raise ValueError(SCORES_NOT_UNIQUE) from None
 
 
-def effective_clusters(effects: npt.NDArray[np.float64], group: npt.NDArray[np.int64]) -> npt.NDArray[np.int64]:
-    """
-    Return the effective number of clusters of every difference of two scores, but at least 2.
-
-    On the diagonal, it is the number of a score. The effects of every comparison (row) on the scores (columns)
-    come from the clusters coded in `group`.
-    """
-    n = effects.shape[1]
-    n_clusters = int(np.max(group, initial=0)) + 1
-    effects = effects / (np.max(np.abs(effects), initial=0.0) or 1.0)
-    sums = np.zeros((6, n, n))
-
-    for i in range(n):
-        differences = effects - effects[:, [i]]
-        differences[:, i] = effects[:, i]
-        apart, together, observed = np.zeros((3, n_clusters, n))
-        np.add.at(apart, group, differences**2)
-        np.add.at(together, group, np.abs(differences))
-        np.add.at(observed, group, differences)
-        parts = apart, together**2, observed**2, apart**2, apart * together**2, together**4
-        sums[:, i] = [part.sum(axis=0) for part in parts]
-
-    own = np.diag(sums[0])
-    # What rounding leaves of two equal effects is not an effect.
-    sums[:, sums[0] <= ROUNDING**2 * np.add.outer(own, own)] = 0.0
-
-    return effective_number(*sums)
-
-
 def sandwich(
     xs: npt.NDArray[np.int64],
     ys: npt.NDArray[np.int64],
@@ -587,18 +560,18 @@ def sandwich(
     scores: npt.NDArray[np.float64],
     v: float,
     smoothing: float,
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+) -> npt.NDArray[np.float64]:
     """
     Return the clustered sandwich covariance of the log-scores of the Bradley-Terry and Newman methods.
 
-    The second value is what `effective_clusters` returns. The tie parameter `v` is 0 without ties.
+    The tie parameter `v` is 0 without ties.
     """
     n = len(scores)
     codes, group = np.unique(groups, return_inverse=True)
     n_clusters = len(codes)
 
     if not n:
-        return np.zeros((0, 0)), np.zeros((0, 0), dtype=np.int64)
+        return np.zeros((0, 0))
 
     if n_clusters < 2:  # noqa: PLR2004
         msg = "the comparisons must come from at least two clusters"
@@ -661,7 +634,7 @@ def sandwich(
     bread -= bread.mean(axis=0)
     cov: npt.NDArray[np.float64] = bread @ meat @ bread.T
 
-    return (cov + cov.T) / 2, effective_clusters(contributions @ bread.T, group)
+    return (cov + cov.T) / 2
 
 
 def linearized(
@@ -673,12 +646,11 @@ def linearized(
     groups: npt.NDArray[np.int64],
     scores: npt.NDArray[np.float64],
     damping: float,
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.int64]]:
+) -> npt.NDArray[np.float64]:
     """
     Return the clustered covariance of the scores of the counting, eigenvector, and PageRank methods.
 
-    The second value is what `effective_clusters` returns. The effect of a comparison is its weight times
-    the derivative of the scores with respect to this weight.
+    The effect of a comparison is its weight times the derivative of the scores with respect to this weight.
     A tie is a win for each side.
     """
     n = len(scores)
@@ -686,7 +658,7 @@ def linearized(
     n_clusters = len(codes)
 
     if not n:
-        return np.zeros((0, 0)), np.zeros((0, 0), dtype=np.int64)
+        return np.zeros((0, 0))
 
     if n_clusters < 2:  # noqa: PLR2004
         msg = "the comparisons must come from at least two clusters"
@@ -738,7 +710,6 @@ def linearized(
     np.add.at(clustered, group, effects)
 
     if method == "counting":
-        # The effects of the clusters on a sum add up to the sum itself, not to zero.
         clustered -= clustered.mean(axis=0)
 
     # Efron (1981), doi:10.1093/biomet/68.3.589: the infinitesimal jackknife, which is the delta method;
@@ -747,13 +718,16 @@ def linearized(
     constant = np.sqrt(np.diag(cov)) <= ROUNDING * np.abs(scores)
     cov[constant, :] = cov[:, constant] = 0.0
 
-    return (cov + cov.T) / 2, effective_clusters(effects, group)
+    return (cov + cov.T) / 2
 
 
 def _check_squares(points: npt.NDArray[np.float64]) -> None:
-    """Raise an error if the variance of a sum of the points does not fit in floating-point numbers."""
+    """
+    Raise an error if the variance of a sum of the points does not fit in floating-point numbers.
+
+    The variance of a difference of two sums is at most 8 times the square of the total.
+    """
     with np.errstate(over="ignore", under="ignore"):
-        # The variance of a difference of two sums is at most 8 times the square of the total.
         largest = 8 * points.sum() ** 2
         fits = np.isfinite(largest) and np.max(points, initial=0.0) ** 2 >= np.finfo(np.float64).tiny
 

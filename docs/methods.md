@@ -1,6 +1,6 @@
 # Choosing a Pairwise Method
 
-All the pairwise methods take the same input: who was compared with whom, and who won. They differ in what they assume and in what they can tell you about uncertainty. [Statistical Foundations](foundations.md) says why each is right, and when it is not. The reference lists every option of [`bradley_terry` and `newman`](bradley-terry.md), [`elo`](elo.md), [`counting` and `average_win_rate`](counting.md), [`eigen` and `pagerank`](linalg.md), and [`covariance` and `bootstrap`](covariance.md).
+All the pairwise methods take the same input: who was compared with whom, and who won. They differ in what they assume and in what they can tell you about uncertainty. [Statistical Foundations](foundations.md) says why each is right, and when it is not. The reference lists every option of [`bradley_terry` and `newman`](bradley-terry.md), [`elo`](elo.md), [`counting` and `average_win_rate`](counting.md), [`eigen` and `pagerank`](linalg.md), and [`covariance` and `bootstrap`](covariance.md). The examples without tabs are in Python; [Rust and JavaScript](languages.md) have the same functions with the same options.
 
 | Method | What it assumes | Order of votes matters | Intervals | Use it for |
 |---|---|:---:|---|---|
@@ -13,7 +13,7 @@ All the pairwise methods take the same input: who was compared with whom, and wh
 
 ## Start with Bradley–Terry
 
-The Bradley–Terry model ([Bradley and Terry, 1952](https://doi.org/10.2307/2334029)) gives every model a strength and the probability that one beats another. Its scores are maximum-likelihood estimates, so they do not depend on the order of the votes, and their covariance has a closed form: `covariance` gives it, and `rank_intervals` turns it into ranks you can report. Evalica fits it with the iteration of [Newman (2023)](https://jmlr.org/papers/v24/22-1086.html), which converges in a few iterations on real data: 8 on the 6,124 WebDev Arena votes in the [case study](case-studies/webdev-arena.ipynb). It stops when no log-score moves by the `tolerance`, 10⁻⁶, or more, so a small score is as exact as a large one. The more weakly the models are linked, the more iterations it needs, up to a few thousand; the limit is 10,000, as in [choix](https://choix.lum.li/en/latest/api.html), and reaching it raises a `ConvergenceWarning`.
+The Bradley–Terry model ([Bradley and Terry, 1952](https://doi.org/10.2307/2334029)) gives every model a strength and the probability that one beats another. Its scores are maximum-likelihood estimates, so they do not depend on the order of the votes, and their covariance has a closed form: `covariance` gives it, and `rank_intervals` turns it into ranks you can report. Evalica fits it with the iteration of [Newman (2023)](https://jmlr.org/papers/v24/22-1086.html), which converges in a few iterations on real data: 8 on the 6,124 WebDev Arena votes in the [case study](case-studies/webdev-arena.ipynb). It stops when no log-score moves by the `tolerance`, 10{sup}`−6`, or more, so a small score is as exact as a large one. The more weakly the models are linked, the more iterations it needs, up to a few thousand; the limit is 10,000, as in [choix](https://choix.lum.li/en/latest/api.html), and reaching it raises a `ConvergenceWarning`.
 
 Chatbot Arena switched from Elo to Bradley–Terry for these reasons ([LMSYS, 2023](https://lmsys.org/blog/2023-12-07-leaderboard/)), and the Arena leaderboards still use it.
 
@@ -94,8 +94,14 @@ Every method goes through the same three steps:
 
 `covariance` and `bootstrap` score the models themselves, take the comparisons that belong together as `clusters=`, and give a result that goes into `rank_intervals` as it is:
 
+::::{tab-set}
+:sync-group: language
+
+:::{tab-item} Python
+:sync: python
+
 ```pycon
->>> from evalica import Winner, bootstrap, bradley_terry, covariance, rank_intervals
+>>> from evalica import Winner, bradley_terry, covariance, rank_intervals
 >>> xs = ["a", "a", "b", "b", "c", "a", "c", "b"] * 30
 >>> ys = ["b", "c", "c", "a", "a", "b", "b", "c"] * 30
 >>> X, Y, Draw = Winner.X, Winner.Y, Winner.Draw
@@ -106,6 +112,69 @@ Every method goes through the same three steps:
 a         1          1
 b         2          2
 c         3          3
+
+```
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```rust
+use evalica::{BradleyTerry, Comparisons, Method, Winner, covariance::covariance, leaderboard::rank_covariance};
+
+fn main() -> Result<(), evalica::Error> {
+    let models = ["a", "b", "c"];
+    let xs = [0, 0, 1, 1, 2, 0, 2, 1].repeat(30);
+    let ys = [1, 2, 2, 0, 0, 1, 1, 2].repeat(30);
+    let (x, y, draw) = (Winner::X, Winner::Y, Winner::Draw);
+    let winners = [x, y, x, y, y, x, draw, x].repeat(30);
+
+    let comparisons = Comparisons::new(&xs, &ys, &winners, models.len());
+    let clusters: Vec<usize> = (0..xs.len()).collect(); // every comparison is its own cluster
+    let result = covariance(&Method::from(BradleyTerry::default()), &comparisons, &clusters)?;
+
+    // n_clusters, confidence_level, simultaneous
+    let board = rank_covariance(&result.scores.view(), &result.cov.view(), Some(&result.n_clusters), 0.95, true)?;
+
+    for (i, model) in models.iter().enumerate() {
+        println!("{model} {} {}", 1 + board.ranks.n_better[i], models.len() - board.ranks.n_worse[i]);
+    }
+    // a 1 1
+    // b 2 2
+    // c 3 3
+
+    Ok(())
+}
+```
+:::
+
+:::{tab-item} JavaScript
+:sync: javascript
+
+```javascript
+const { Method, Winner, covariance } = require("evalica");
+
+const models = ["a", "b", "c"];
+const repeat = (values) => Array(30).fill(values).flat();
+const xs = repeat([0, 0, 1, 1, 2, 0, 2, 1]);
+const ys = repeat([1, 2, 2, 0, 0, 1, 1, 2]);
+const { X, Y, Draw } = Winner;
+const winners = repeat([X, Y, X, Y, Y, X, Draw, X]);
+
+const result = covariance(Method.bradleyTerry(), xs, ys, winners, models.length).rankIntervals();
+
+models.forEach((model, i) => console.log(model, result.rankLow[i], result.rankHigh[i]));
+// a 1 1
+// b 2 2
+// c 3 3
+```
+:::
+::::
+
+`bootstrap` gives the same ranks here:
+
+```pycon
+>>> from evalica import bootstrap
 >>> resampled = bootstrap(bradley_terry, xs, ys, winners, random_state=0)
 >>> rank_intervals(resampled).to_frame()[["rank_low", "rank_high"]]
    rank_low  rank_high
@@ -145,7 +214,7 @@ True
 
 ```
 
-The derivatives themselves have closed forms. For `eigen`, the derivatives are those of the leading eigenvector ([Fercoq, 2014](https://doi.org/10.1016/j.apnum.2012.12.006), Proposition 6), and for `pagerank`, those of its linear system ([Langville and Meyer, 2004](https://doi.org/10.1080/15427951.2004.10129091), Eq. 5.2). The first order is not enough when a few comparisons outweigh all the others: with weights that differ by factors of thousands, PageRank made a false claim in 8% of our simulated leaderboards instead of 5%. It is far from enough for `average_win_rate`, where a pair of models with one vote would seem certain, and `elo` depends on the order of the votes. `covariance` takes neither: use `bootstrap`, and read [Few Comparisons](uncertainty.md#few-comparisons).
+The derivatives themselves have closed forms. For `eigen`, the derivatives are those of the leading eigenvector ([Fercoq, 2014](https://doi.org/10.1016/j.apnum.2012.12.006), Proposition 6), and for `pagerank`, those of its linear system ([Langville and Meyer, 2004](https://doi.org/10.1080/15427951.2004.10129091), Eq. 5.2). The first order is not enough when a few comparisons outweigh all the others, and far from enough for `average_win_rate`, where a pair of models with one vote would seem certain, and `elo` depends on the order of the votes. `covariance` takes neither: use `bootstrap`, and read [Few Comparisons](uncertainty.md#few-comparisons).
 
 The scores of `counting` are sums, so a model that was shown more often has a higher score, and the uncertainty includes how often each model was shown.
 

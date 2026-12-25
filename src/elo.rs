@@ -4,7 +4,7 @@ use ndarray::{Array1, ArrayView1, Zip};
 use num_traits::Float;
 
 use crate::Winner;
-use crate::checks::{check_elements, check_lengths, check_non_negative, is_non_negative};
+use crate::checks::{check_elements, check_lengths, check_non_negative, check_weights};
 use crate::error::Error;
 
 /// Implements the Elo rating system.
@@ -68,9 +68,7 @@ where
         return Err(Error::Value("scale must be finite and non-zero".to_owned()));
     }
 
-    if !weights.iter().all(|&weight| is_non_negative(weight)) {
-        return Err(Error::InvalidWeight);
-    }
+    check_weights(weights)?;
 
     check_elements(xs, total)?;
     check_elements(ys, total)?;

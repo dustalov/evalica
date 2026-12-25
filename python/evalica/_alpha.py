@@ -406,7 +406,8 @@ def _alpha_influence(
     n_c = np.sum(coincidence, axis=1)
     n_total = np.sum(n_c)
 
-    # Gwet (2015), Equation (7): the linearised change of the observed and of the expected disagreement.
+    # Efron (1981), doi:10.1093/biomet/68.3.589, the infinitesimal jackknife: the derivatives of the logarithms of
+    # the observed and of the expected disagreement by the weight of the unit, as in Gwet (2015), Equation (7).
     observed_change = np.sum((counts @ relative) * counts, axis=1) / (m_u - 1)
     expected_change = (counts @ ((relative + relative.T) @ n_c) - m_u) / (n_total - 1)
 
@@ -441,7 +442,7 @@ def _alpha_effective_clusters_naive(
         clusters: The code from 0 of the cluster of every unit; every code has a unit.
 
     Returns:
-        The effective number of clusters, at least 2 and at most the number of clusters.
+        The effective number of clusters, at most the number of clusters.
 
     """
     _, observed, _ = _alpha_naive(matrix_indices, unique_values, distance)
@@ -453,8 +454,7 @@ def _alpha_effective_clusters_naive(
         influence[np.abs(influence) <= EQUAL_INFLUENCE] = 0.0
 
     units = np.zeros(len(clusters), dtype=np.intp)
-    n_clusters, effective = count_clusters(units, clusters.astype(np.intp), np.ones(len(clusters)), influence, 1)
-    return int(min(n_clusters[0], effective[0]))
+    return int(count_clusters(units, clusters.astype(np.intp), np.ones(len(clusters)), influence, 1)[1][0])
 
 
 def _alpha_confidence_interval_naive(
@@ -511,10 +511,10 @@ def _alpha_confidence_interval_naive(
         return alpha, observed, expected, 0.0, alpha, alpha, effective
 
     # Hughes (2022), Section 6: the interval of log(theta), where alpha = (theta - 1) / (theta + n - 1), with
-    # Student's t with one degree of freedom less than there are units; MacKinnon and Webb (2017),
-    # doi:10.1002/jae.2508, Sections 3 and 4: or than there are effective clusters.
+    # Student's t with one degree of freedom less than there are units; Cameron and Miller (2015), Section VI: or than
+    # there are clusters.
     log_theta = np.log(scaled / ratio)
-    margin = -stdtrit(effective - 1, (1.0 - confidence_level) / 2.0) * spread * raters / scaled
+    margin = -stdtrit(n_clusters - 1, (1.0 - confidence_level) / 2.0) * spread * raters / scaled
     bounds = log_theta + np.array([-margin, margin])
     low, high = 1.0 - raters / (raters - 1.0) * expit(np.log(raters - 1.0) - bounds)
 

@@ -1,6 +1,6 @@
 # Check Your Data
 
-`evalica.lint` tells you why your data may not support a ranking, before you rank anything. It runs the checks of the methods without fitting them and returns every problem that it finds, while a method stops at the first error and only warns about the rest. The [reference](lint.md) lists every option.
+`evalica.lint` tells you why your data may not support a ranking, before you rank anything. It runs the checks of the methods without fitting them and returns every problem that it finds, while a method stops at the first error and only warns about the rest. The [reference](lint.md) lists every option. The examples without tabs are in Python; [Rust and JavaScript](languages.md) have the same functions with the same options.
 
 Pizza won all of its comparisons here, and one comparison is of pizza with itself:
 
@@ -100,7 +100,7 @@ Malformed input, such as columns of different lengths, raises an error, as every
 | `InsufficientDataError` | There is only one item, unit or cluster, so nothing tells how much the scores vary. | More data, or clusters that are not the whole data |
 | `InsufficientRatingsError`, `NoVariationError` | No unit has two ratings, or all the ratings are the same. | More raters, or units on which they can differ |
 | `SelfComparisonWarning` | An element was compared with itself. | Nothing, if you expected them: they are left out |
-| `SmallSampleWarning` | An interval rests on too few items, units, or [clusters](uncertainty.md#dependent-items). | More of them, not more votes per cluster |
+| `SmallSampleWarning` | An interval, or a difference between two models, rests on too few items, units, or [clusters](uncertainty.md#dependent-items). | More of them, not more votes per cluster |
 | `FewDisagreementsWarning` | The raters disagree in too few units to tell how often they do, or a judge and an annotator on too few items. | More units or items |
 | `ZeroWidthWarning` | The scores or ratings do not vary, so an interval would have no width. | More items; the interval does not mean certainty |
 | `OneSidedPairsWarning` | One element won every comparison of a pair, so its win rate seems to have no variance. | `bradley_terry`, or more comparisons of these pairs |

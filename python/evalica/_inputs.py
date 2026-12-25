@@ -75,10 +75,10 @@ def _check_limit(limit: int) -> None:
         raise ValueError(msg)
 
 
-def check_positive(name: str, value: object) -> None:
-    """Raise an error that names the argument unless it is a positive integer."""
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
-        msg = f"{name} must be a positive integer"
+def check_resamples(n_resamples: object) -> None:
+    """Raise an error unless there are at least two resamples, as one has no standard error."""
+    if isinstance(n_resamples, bool) or not isinstance(n_resamples, (int, np.integer)) or n_resamples < 2:  # noqa: PLR2004
+        msg = "n_resamples must be an integer of at least 2"
         raise ValueError(msg)
 
 
@@ -272,21 +272,6 @@ def _clusters(
     return codes.astype(np.int64)
 
 
-def element_clusters(
-    xs: npt.NDArray[np.uintp],
-    ys: npt.NDArray[np.uintp],
-    winners: npt.NDArray[np.uint8],
-    weights: npt.NDArray[np.float64],
-    groups: npt.NDArray[np.int64],
-    total: int,
-) -> tuple[npt.NDArray[np.int64], npt.NDArray[np.int64]]:
-    """Return what `count_clusters` returns for the comparisons of every element, from the shares that it won."""
-    elements = np.concatenate((xs, ys)).astype(np.intp)
-    sizes = np.tile(weights, 2)
-    won = np.select([winners == Winner.X, winners == Winner.Y], [1.0, 0.0], 0.5)
-    return count_clusters(elements, np.tile(groups, 2), sizes, sizes * np.concatenate((won, 1.0 - won)), total)
-
-
 def few_clusters(
     xs: npt.NDArray[np.uintp],
     ys: npt.NDArray[np.uintp],
@@ -301,11 +286,13 @@ def few_clusters(
     Return a warning when the comparisons of some elements have fewer than `FEW_CLUSTERS` effective clusters.
 
     Take only the comparisons of two different elements that count. The number of clusters comes from the shares
-    that the elements won, not from a fit, so that it is the same for every method; the t-tests of `rank_intervals`
-    count the clusters behind every difference of two scores themselves.
+    that the elements won, not from a fit, so that it is the same for every method.
     """
-    n_clusters, effective = element_clusters(xs, ys, winners, weights, groups, len(index))
-    effective = np.minimum(effective, n_clusters)
+    elements = np.concatenate((xs, ys)).astype(np.intp)
+    sizes = np.tile(weights, 2)
+    won = np.select([winners == Winner.X, winners == Winner.Y], [1.0, 0.0], 0.5)
+    amounts = sizes * np.concatenate((won, 1.0 - won))
+    n_clusters, effective = count_clusters(elements, np.tile(groups, 2), sizes, amounts, len(index))
     few = (n_clusters > 0) & (effective < FEW_CLUSTERS)
 
     if not few.any():

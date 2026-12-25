@@ -1,6 +1,6 @@
 # From Eval Results to a Leaderboard You Can Trust
 
-A leaderboard sorted by average score says that the first model is the best. With a few hundred items, the first few models are often within noise of each other. This guide turns raw eval results into a leaderboard that says which differences are real.
+A leaderboard sorted by average score says that the first model is the best. With a few hundred items, the first few models are often within noise of each other. This guide turns raw eval results into a leaderboard that says which differences are real. The examples are in Python; [Rust and JavaScript](languages.md) have the same functions with the same options.
 
 ## 1. Get One Score per Model and Item
 
@@ -82,9 +82,9 @@ Arena-style data has no per-item scores, only which of two models won. `covarian
 >>> fit = evalica.covariance(evalica.bradley_terry, xs, ys, w)
 >>> evalica.rank_intervals(fit).to_frame().round(3)
    score    low   high  rank_low  rank_high  tied_with_leader  missing
-a  0.962  0.649  1.275         1          1              True      0.0
+a  0.962  0.655  1.269         1          1              True      0.0
 b -0.265 -0.399 -0.130         2          2             False      0.0
-c -0.697 -0.990 -0.405         3          3             False      0.0
+c -0.697 -0.985 -0.410         3          3             False      0.0
 
 ```
 

@@ -69,7 +69,7 @@ class SeparationError(ScoresUndefinedError):
 
 
 class InsufficientDataError(ValueError):
-    """There are too few items, units, comparisons, or clusters of them to compute anything."""
+    """There are too few items, units, comparisons, clusters of them, or resamples to compute anything."""
 
 
 class InsufficientRatingsError(InsufficientDataError):

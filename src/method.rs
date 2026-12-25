@@ -5,6 +5,7 @@ use rand::{RngExt, SeedableRng};
 use crate::bradley_terry::{bradley_terry, newman};
 use crate::checks::{check_confidence_level, check_damping, check_non_negative, check_tolerance};
 use crate::counting::{average_win_rate, counting};
+use crate::covariance::n_clusters;
 use crate::elo::elo;
 use crate::error::Error;
 use crate::linalg::{eigen, pagerank};
@@ -614,6 +615,8 @@ pub struct Draws {
     pub fit: Fit,
     /// The scores of every element of the index in every resample (resamples x elements); a missing draw is NaN.
     pub draws: Array2<f64>,
+    /// The number of groups with comparisons of every element of the index.
+    pub n_clusters: Vec<usize>,
     /// How the first resample whose iterative fit did not converge stopped.
     pub unconverged: Option<Convergence>,
 }
@@ -705,6 +708,7 @@ pub fn bootstrap<S: Data<Elem = f64>>(
     Ok(Draws {
         fit,
         draws: Array2::from_shape_vec((n_resamples, comparisons.total), draws)?,
+        n_clusters: n_clusters(method, comparisons, groups),
         unconverged,
     })
 }
@@ -744,9 +748,9 @@ pub fn check_bootstrap(
         ));
     }
 
-    if n_resamples < 1 {
+    if n_resamples < 2 {
         return Err(Error::Value(
-            "n_resamples must be a positive integer".to_owned(),
+            "n_resamples must be an integer of at least 2".to_owned(),
         ));
     }
 
@@ -760,12 +764,12 @@ pub struct Interval {
     pub low: f64,
     /// The upper bound.
     pub high: f64,
-    /// The sample standard deviation of the draws, or 0 with one draw.
+    /// The sample standard deviation of the draws.
     pub stderr: f64,
 }
 
 impl Interval {
-    /// The equal-tailed percentile interval of the draws without the missing ones, or nothing without any draws.
+    /// The equal-tailed percentile interval of the draws without the missing ones, or nothing with fewer than two draws.
     ///
     /// Efron & Tibshirani (1993), An Introduction to the Bootstrap, Section 13.3.
     pub(crate) fn percentile(
@@ -775,7 +779,7 @@ impl Interval {
         let mut draws: Vec<f64> = draws.into_iter().filter(|draw| !draw.is_nan()).collect();
         draws.sort_unstable_by(f64::total_cmp);
 
-        if draws.is_empty() {
+        if draws.len() < 2 {
             return None;
         }
 
@@ -787,7 +791,7 @@ impl Interval {
         Some(Self {
             low: quantile(&draws, tail),
             high: quantile(&draws, 1.0 - tail),
-            stderr: (squares / (n - 1.0).max(1.0)).sqrt(),
+            stderr: (squares / (n - 1.0)).sqrt(),
         })
     }
 }
@@ -798,7 +802,7 @@ impl Interval {
 ///
 /// # Errors
 ///
-/// Returns an error if every draw is missing.
+/// Returns an error if fewer than two draws are defined.
 pub fn interval(
     element: usize,
     draws: &ArrayView1<f64>,
@@ -808,9 +812,12 @@ pub fn interval(
 ) -> Result<Interval, Error> {
     let Interval { low, high, stderr } =
         Interval::percentile(draws.iter().copied(), confidence_level).ok_or_else(|| {
-            Error::Value(format!(
-                "no resample has a score for {element}; increase n_resamples or use smoothing"
-            ))
+            Error::InsufficientData(
+                format!(
+                    "fewer than two resamples have a score for {element}; increase n_resamples or use smoothing"
+                )
+                .into(),
+            )
         })?;
 
     Ok(if basic {
@@ -930,13 +937,13 @@ mod tests {
         assert_relative_eq!(basic.low, 0.0);
         assert_relative_eq!(basic.high, 2.0);
 
-        assert!(interval(0, &array![f64::NAN].view(), 0.0, 0.5, false).is_err());
+        assert!(interval(0, &array![1.0, f64::NAN].view(), 0.0, 0.5, false).is_err());
     }
 
     #[test]
     fn test_check_bootstrap() {
         assert!(check_bootstrap(1, 10, 0.95).is_err());
-        assert!(check_bootstrap(2, 0, 0.95).is_err());
+        assert!(check_bootstrap(2, 1, 0.95).is_err());
         assert!(check_bootstrap(2, 10, 1.0).is_err());
         assert!(check_bootstrap(2, 10, 0.95).is_ok());
     }

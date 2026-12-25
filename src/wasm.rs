@@ -4,10 +4,10 @@
 use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::checks::{
-    check_confidence_level, constant_scores, few_disagreements, few_draws, few_items, few_units,
-    one_sided, self_comparisons,
+    check_confidence_level, check_weights, constant_scores, few_disagreements, few_draws,
+    few_items, few_units, one_sided, self_comparisons,
 };
-use crate::covariance::{covariance, effective_clusters, few_clusters};
+use crate::covariance::{covariance, few_clusters, few_links};
 use crate::error::Error;
 use crate::judge::{JudgeOptions, judge_check};
 use crate::leaderboard::{Ranks, rank_covariance, rank_draws};
@@ -18,6 +18,7 @@ use crate::method::{
     interval, resamples,
 };
 use crate::scores::{ItemScores, leaderboard};
+use crate::utils::{matrices, pairwise_scores};
 use crate::warning::Warning;
 use js_sys::{Array, BigInt, Float64Array, Map, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
@@ -39,6 +40,18 @@ extern "C" {
 /// Logs the warning with the name of its Python class, so that it can be told apart from the others.
 fn warn(warning: &Warning) {
     console_warn(&format!("{}: {warning}", warning.name()));
+}
+
+/// The warnings about elements, and differences of elements, that rest on few clusters.
+fn few_warnings(
+    method: &Method,
+    comparisons: &Comparisons,
+    groups: &[usize],
+    clustered: bool,
+) -> Result<[Option<Warning>; 2], Error> {
+    let few = few_clusters(method, comparisons, groups, clustered)?;
+    let links = few_links(method, comparisons, groups, few.as_ref(), clustered)?;
+    Ok([few, links])
 }
 
 /// Logs the warnings that the checks return.
@@ -80,6 +93,12 @@ export interface ComparisonOptions {
     winWeight?: number;
     /** The weight of a tie; 0.5 by default, and 1 in Newman's method. */
     tieWeight?: number;
+}
+
+/** The options of `matrices`. */
+export interface MatricesOptions {
+    /** One weight per comparison; 1 by default. */
+    weights?: ArrayLike<number>;
 }
 
 /** The options of the iterative methods. */
@@ -211,9 +230,7 @@ export interface ResultRankIntervalsOptions {
 export interface RankIntervalsOptions extends ResultRankIntervalsOptions {
     /**
      * The number of independent clusters behind the draws or the covariance, or of items when they are independent:
-     * one for all the elements, one per element, or a symmetric row-major matrix with one per difference and those
-     * of the elements on the diagonal, such as `effectiveClusters`. By default, it is taken as large,
-     * and the t-tests become normal.
+     * one for all the elements, or one per element. By default, it is taken as large, and the t-tests become normal.
      */
     nClusters?: number | ArrayLike<number>;
 }
@@ -287,6 +304,18 @@ fn numbers(values: &[usize]) -> JsValue {
 fn set(object: &Object, name: &str, value: &JsValue) {
     js_sys::Reflect::set(object, &JsValue::from_str(name), value)
         .expect("a new object accepts any property");
+}
+
+/// The wins and the ties between the elements.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Debug, PartialEq)]
+pub struct Matrices {
+    /// The wins of element `i` over element `j`, at `i * n + j`.
+    #[wasm_bindgen(js_name = "winMatrix")]
+    pub win_matrix: Vec<f64>,
+    /// The ties between element `i` and element `j`, at `i * n + j`.
+    #[wasm_bindgen(js_name = "tieMatrix")]
+    pub tie_matrix: Vec<f64>,
 }
 
 /// The scores of the elements compared with at least one other element.
@@ -441,13 +470,9 @@ pub struct Covariance {
     pub v: Option<f64>,
     /// The covariance of these scores, row-major.
     pub cov: Vec<f64>,
-    /// The number of clusters that have comparisons; without clusters, of these comparisons.
+    /// The number of clusters with comparisons of each element; without clusters, of these comparisons.
     #[wasm_bindgen(js_name = "nClusters")]
-    pub n_clusters: usize,
-    /// The number of equal clusters worth as much as those that decide the difference of two scores, at least 2;
-    /// row-major, with those of each score on the diagonal.
-    #[wasm_bindgen(js_name = "effectiveClusters")]
-    pub effective_clusters: Vec<usize>,
+    pub n_clusters: Vec<usize>,
 }
 
 #[wasm_bindgen]
@@ -463,7 +488,7 @@ impl Covariance {
         #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
         options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        let options = RankOptions::of_result(options, &self.effective_clusters)?;
+        let options = RankOptions::of_result(options, self.n_clusters.clone())?;
         ranks_from_covariance(&self.scores, &self.cov, &options)
     }
 }
@@ -488,13 +513,9 @@ pub struct Bootstrap {
     pub missing: Vec<f64>,
     /// The draws, row-major: one row of the scored elements per resample, with `NaN` for a missing draw.
     pub distribution: Vec<f64>,
-    /// The number of clusters that the resamples draw from; without clusters, of the comparisons.
+    /// The number of clusters with comparisons of each element; without clusters, of these comparisons.
     #[wasm_bindgen(js_name = "nClusters")]
-    pub n_clusters: usize,
-    /// The number of equal clusters worth as much as those that decide the difference of two scores, at least 2;
-    /// row-major, with those of each score on the diagonal.
-    #[wasm_bindgen(js_name = "effectiveClusters")]
-    pub effective_clusters: Vec<usize>,
+    pub n_clusters: Vec<usize>,
     compares_ratios: bool,
 }
 
@@ -513,7 +534,7 @@ impl Bootstrap {
         #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
         options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        let options = RankOptions::of_result(options, &self.effective_clusters)?;
+        let options = RankOptions::of_result(options, self.n_clusters.clone())?;
 
         if !self.compares_ratios {
             return ranks_from_draws(&self.scores, &self.distribution, &options);
@@ -756,8 +777,8 @@ impl RankOptions {
     }
 
     /// Reads the options for a result, which has its own numbers of clusters.
-    fn of_result(options: &JsValue, effective_clusters: &[usize]) -> Result<Self, Error> {
-        Self::finish(Options::new(options)?, Some(effective_clusters.to_vec()))
+    fn of_result(options: &JsValue, n_clusters: Vec<usize>) -> Result<Self, Error> {
+        Self::finish(Options::new(options)?, Some(n_clusters))
     }
 
     fn finish(mut options: Options, n_clusters: Option<Vec<usize>>) -> Result<Self, Error> {
@@ -967,6 +988,56 @@ pub fn indexing_wasm(
     set(&result, "ys", &numbered(&ys)?.into());
     set(&result, "index", &labels);
     Ok(result)
+}
+
+/// Counts the wins and the ties between the elements, as `evalica.matrices` in Python.
+///
+/// # Errors
+///
+/// Throws an `Error` named after the Python exception when the input is invalid.
+#[wasm_bindgen(js_name = "matrices")]
+pub fn matrices_wasm(
+    xs: &Numbers,
+    ys: &Numbers,
+    winners: &Numbers,
+    total: usize,
+    #[wasm_bindgen(unchecked_optional_param_type = "MatricesOptions")] options: &JsValue,
+) -> Result<Matrices, Error> {
+    let mut options = Options::new(options)?;
+    let weights = options.numbers("weights")?;
+    options.finish()?;
+
+    let xs = indices("xs", &xs.read("xs")?)?;
+    let weights = weights.unwrap_or_else(|| vec![1.0; xs.len()]);
+    check_weights(&ArrayView1::from(&weights))?;
+
+    let (wins, ties) = matrices(
+        &ArrayView1::from(&xs),
+        &ArrayView1::from(&indices("ys", &ys.read("ys")?)?),
+        &ArrayView1::from(&winners_of(&winners.read("winners")?)?),
+        &ArrayView1::from(&weights),
+        total,
+    )?;
+
+    Ok(Matrices {
+        win_matrix: wins.into_iter().collect(),
+        tie_matrix: ties.into_iter().collect(),
+    })
+}
+
+/// Estimates how likely every element wins over every other from their scores, as `evalica.pairwise_scores` in Python.
+///
+/// The probability that element `i` wins over element `j` is at `i * n + j`.
+///
+/// # Errors
+///
+/// Throws a `ValueError` when a score is not finite and positive.
+#[wasm_bindgen(js_name = "pairwiseScores")]
+pub fn pairwise_scores_wasm(scores: &Numbers) -> Result<Vec<f64>, Error> {
+    let scores = scores.read("scores")?;
+    Ok(pairwise_scores(&ArrayView1::from(&scores))?
+        .into_iter()
+        .collect())
 }
 
 /// Counts the wins of every element, as `evalica.counting` in Python.
@@ -1758,12 +1829,12 @@ pub fn bootstrap_wasm(
         });
     }
 
-    warn_about([few_clusters(
+    warn_about(few_warnings(
         &method.0,
         &input.comparisons(),
         &groups,
         clustered,
-    )?]);
+    )?);
 
     if matches!(method.0, Method::AverageWinRate) {
         warn_about([one_sided(&input.comparisons())?]);
@@ -1771,8 +1842,12 @@ pub fn bootstrap_wasm(
 
     let point = result.fit.expanded();
     let ranking = Ranking::from_fit(&method.0, &result.fit);
-    let effective = effective_clusters(&method.0, &input.comparisons(), &groups)?;
     let draws = result.draws.select(Axis(1), &ranking.elements);
+    let n_clusters = ranking
+        .elements
+        .iter()
+        .map(|&i| result.n_clusters[i])
+        .collect();
     let mut bootstrap = Bootstrap {
         scores: ranking.scores,
         elements: ranking.elements,
@@ -1782,8 +1857,7 @@ pub fn bootstrap_wasm(
         stderr: Vec::new(),
         missing: Vec::new(),
         distribution: draws.iter().copied().collect(),
-        n_clusters: n_groups,
-        effective_clusters: effective.into_iter().collect(),
+        n_clusters,
         compares_ratios: method.0.compares_ratios(),
     };
 
@@ -1828,12 +1902,12 @@ pub fn covariance_wasm(
     let result = covariance(method, &input.comparisons(), &groups)?;
     let ranking = Ranking::from_fit(method, &result.fit);
 
-    warn_about([few_clusters(
+    warn_about(few_warnings(
         method,
         &input.comparisons(),
         &groups,
         clustered,
-    )?]);
+    )?);
 
     let constant = ranking.elements.iter().zip(result.cov.diag());
     let constant: Vec<usize> = constant
@@ -1850,7 +1924,6 @@ pub fn covariance_wasm(
         v: ranking.v,
         cov: result.cov.iter().copied().collect(),
         n_clusters: result.n_clusters,
-        effective_clusters: result.effective_clusters.into_iter().collect(),
     })
 }
 
@@ -2026,6 +2099,66 @@ mod tests {
         assert_eq!(result.scores, vec![1.0, 1.0, 1.0]);
         assert_eq!(result.elements, vec![0, 1, 2]);
         assert_eq!(result.absent, Vec::<usize>::new());
+    }
+
+    #[wasm_bindgen_test]
+    fn test_matrices() {
+        let run = |weights: JsValue| {
+            let winners = js(&[1.0, 2.0, 0.0]);
+            matrices_wasm(
+                &js(&[0.0, 0.0, 0.0]),
+                &js(&[1.0, 1.0, 1.0]),
+                &winners,
+                2,
+                &weights,
+            )
+        };
+        let expected = |win_matrix: [f64; 4], tie_matrix: [f64; 4]| {
+            Ok(Matrices {
+                win_matrix: win_matrix.to_vec(),
+                tie_matrix: tie_matrix.to_vec(),
+            })
+        };
+
+        assert_eq!(
+            run(NONE),
+            expected([0.0, 1.0, 1.0, 0.0], [0.0, 1.0, 1.0, 0.0])
+        );
+        assert_eq!(
+            run(options! { weights: vec![3.0, 2.0, 4.0] }),
+            expected([0.0, 3.0, 2.0, 0.0], [0.0, 4.0, 4.0, 0.0])
+        );
+        assert_eq!(
+            run(options! { weights: vec![1.0] }),
+            Err(Error::LengthMismatch)
+        );
+        assert_eq!(
+            run(options! { weights: vec![1.0, -1.0, 1.0] }),
+            Err(Error::InvalidWeight)
+        );
+        assert_eq!(
+            run(options! { winWeight: 1.0 }),
+            Err(value("unknown option \"winWeight\""))
+        );
+        assert_eq!(
+            matrices_wasm(&js(&[0.0]), &js(&[2.0]), &js(&[1.0]), 2, &NONE),
+            Err(Error::IndexOutOfRange)
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn test_pairwise_scores() {
+        assert_eq!(
+            pairwise_scores_wasm(&js(&[3.0, 1.0])),
+            Ok(vec![0.5, 0.75, 0.25, 0.5])
+        );
+
+        for wrong in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                pairwise_scores_wasm(&js(&[1.0, wrong])),
+                Err(value("scores must be finite and positive"))
+            );
+        }
     }
 
     #[wasm_bindgen_test]
@@ -2304,6 +2437,10 @@ mod tests {
         let alone = run(options! { confidenceLevel: 0.9, simultaneous: false });
         assert_eq!(alone.rank_low[2], 3);
 
+        let single = run(options! { nClusters: 1 });
+        assert_eq!(single.rank_low, vec![1; 5]);
+        assert_eq!(single.high, vec![f64::INFINITY; 5]);
+
         // evalica.rank_intervals(..., n_clusters=4)
         let few = run(options! { nClusters: 4 });
         assert_eq!(few, run(options! { nClusters: vec![4.0; 5] }));
@@ -2317,8 +2454,6 @@ mod tests {
         let ys = [1.0, 2.0, 2.0, 0.0, 0.0, 1.0, 1.0, 0.0].repeat(10);
         let winners = [1.0, 2.0, 0.0, 1.0, 2.0, 1.0, 1.0, 2.0].repeat(10);
         let seed = options! { randomState: 0 };
-        let floats =
-            |counts: &[usize]| counts.iter().map(|&count| count as f64).collect::<Vec<_>>();
         let logarithms = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
         let bootstrap = |method: &MethodJs| {
             bootstrap_wasm(method, &js(&xs), &js(&ys), &js(&winners), 3, &seed).unwrap()
@@ -2329,7 +2464,7 @@ mod tests {
             MethodJs::newman(&NONE).unwrap(),
         ] {
             let result = bootstrap(&method);
-            let clusters = options! { nClusters: floats(&result.effective_clusters) };
+            let clusters = options! { nClusters: numbers(&result.n_clusters) };
             assert_eq!(
                 result.rank_intervals(&NONE).unwrap(),
                 rank_intervals_wasm(
@@ -2342,7 +2477,7 @@ mod tests {
 
             let fit =
                 covariance_wasm(&method, &js(&xs), &js(&ys), &js(&winners), 3, &NONE).unwrap();
-            assert_eq!(fit.effective_clusters, result.effective_clusters);
+            assert_eq!(fit.n_clusters, result.n_clusters);
             assert_eq!(
                 fit.rank_intervals(&NONE).unwrap(),
                 rank_intervals_from_covariance_wasm(&js(&fit.scores), &js(&fit.cov), &clusters)
@@ -2352,7 +2487,7 @@ mod tests {
 
         let result = bootstrap(&MethodJs::counting());
         let options = options! { confidenceLevel: 0.9, simultaneous: false };
-        let clustered = options! { confidenceLevel: 0.9, simultaneous: false, nClusters: floats(&result.effective_clusters) };
+        let clustered = options! { confidenceLevel: 0.9, simultaneous: false, nClusters: numbers(&result.n_clusters) };
         assert_eq!(
             result.rank_intervals(&options).unwrap(),
             rank_intervals_wasm(&js(&result.scores), &js(&result.distribution), &clustered)
@@ -2516,7 +2651,7 @@ mod tests {
             &js(&ys),
             &js(&winners),
             3,
-            &options! { nResamples: 2, randomState: 0 },
+            &options! { nResamples: 20, randomState: 0 },
         )
         .unwrap();
         let expected = newman_wasm(&js(&xs), &js(&ys), &js(&winners), 3, &NONE).unwrap();
@@ -2754,8 +2889,8 @@ mod tests {
             .unwrap_err()
         };
         assert_eq!(
-            error(options! { nClusters: 1 }),
-            value("n_clusters must be whole numbers of at least 2")
+            error(options! { nClusters: 0 }),
+            value("n_clusters must be whole numbers of at least 1")
         );
         assert_eq!(
             error(options! { nClusters: 2.5 }),
@@ -2763,11 +2898,7 @@ mod tests {
         );
         assert_eq!(
             error(options! { nClusters: vec![2.0; 3] }),
-            value("n_clusters must be one number, or have 2 or 2 x 2 values, not (3,)")
-        );
-        assert_eq!(
-            error(options! { nClusters: vec![9.0, 2.0, 3.0, 9.0] }),
-            value("n_clusters must be symmetric")
+            value("n_clusters must be one number, or have 2 values, not (3,)")
         );
     }
 
@@ -2862,8 +2993,8 @@ mod tests {
             Error::LengthMismatch
         );
         assert_eq!(
-            bootstrap_error(options! { nResamples: 0 }),
-            value("n_resamples must be a positive integer")
+            bootstrap_error(options! { nResamples: 1 }),
+            value("n_resamples must be an integer of at least 2")
         );
         assert_eq!(
             bootstrap_error(options! { confidenceLevel: 1.0 }),

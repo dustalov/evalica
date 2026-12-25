@@ -1,6 +1,6 @@
 # Measuring Agreement
 
-Krippendorff's alpha tells how well several raters agree beyond chance. The [reference](alpha.md) lists every option.
+Krippendorff's alpha tells how well several raters agree beyond chance. The [reference](alpha.md) lists every option. The examples without tabs are in Python; [Rust and JavaScript](languages.md) have the same functions with the same options.
 
 `alpha` takes a matrix with one row per rater and one column per unit; a missing rating is `None` or NaN.
 
@@ -139,7 +139,7 @@ The interval assumes the following:
 |---|---|---|
 | The units are a random sample of those you care about | they were drawn at random | the interval describes only units like these |
 | The units are independent | each has its own text, image or conversation | pass what they share as [clusters](#related-units) |
-| There are enough units | 30 or more, or 30 [effective clusters](#uneven-clusters) | Evalica warns |
+| There are enough units | 30 or more, or 30 clusters [of about equal size](#uneven-clusters) | Evalica warns |
 | The raters disagree often enough | in ten units or more | Evalica warns; see [Rare Disagreement](#rare-disagreement) |
 | The raters are the ones you ask about | the same people label the rest of the data | the interval does not cover other raters; have more people rate |
 | A rating is missing for a reason unrelated to it | the units were split among the raters at random | raters who skip what they find hard make alpha too high |
@@ -171,41 +171,36 @@ The interval takes the units as independent. They are not when several units sha
 
 ### Uneven Clusters
 
-A few large clusters decide the standard error alone, whatever the number of small ones. So Student's t takes its degrees of freedom from the effective number of clusters, as in [`covariance` and `leaderboard`](uncertainty.md#dependent-items): from how much every unit changes alpha, we estimate one correlation within all the clusters ([Imbens and Kolesár, 2016](https://doi.org/10.1162/REST_a_00552), Section 4), and clusters that then add the variances v are worth (Σv)² / Σv² equal ones ([Carter et al., 2017](https://doi.org/10.1162/REST_a_00639)). In the next studies, the raters guess as above on 30 questions, but one question has a third of the units:
+A few large clusters decide the standard error alone, whatever the number of small ones, and the interval is then too narrow. In the next studies, the raters guess as above on 30 questions, but one question has a third of the units:
 
 ```pycon
 >>> questions = np.repeat(np.arange(30), [145] + [10] * 29)
->>> hits = {"all clusters": 0, "effective clusters": 0}
+>>> hits = 0
 >>> for _ in range(1000):
 ...     labels = rng.random(435) < 0.5
 ...     correct = np.where(rng.random(30) < 0.3, 0.5, 0.95)[questions]
 ...     ratings = pd.DataFrame(np.where(rng.random((3, 435)) < correct, labels, ~labels).astype(int))
 ...     result = alpha_confidence_interval(ratings, clusters=questions)
-...     hits["effective clusters"] += result.low <= 0.567 <= result.high
-...     theta = (1 + 2 * result.alpha) / (1 - result.alpha)  # the scale of Hughes (2022) for three raters
-...     margin = 2.045 * result.stderr * 3 / ((1 + 2 * result.alpha) * (1 - result.alpha))  # t with 30 - 1 degrees
-...     low, high = theta * np.exp([-margin, margin])
-...     hits["all clusters"] += bool((low - 1) / (low + 2) <= 0.567 <= (high - 1) / (high + 2))
->>> {name: count / 1000 for name, count in hits.items()}
-{'all clusters': 0.872, 'effective clusters': 0.999}
+...     hits += result.low <= 0.567 <= result.high
+>>> hits / 1000
+0.873
 
 ```
 
-The interval from all the clusters is too narrow. The one from the effective clusters is wider than necessary, as one question decides most of the standard error; we prefer to err on this side. [MacKinnon and Webb (2017)](https://doi.org/10.1002/jae.2508) also find the effective number right more often than the actual one (Sections 3 and 4). With clusters of the same size, or without clusters, the effective number is the actual one, and nothing changes. Fewer than 30 raise a warning, for example "only 2 effective clusters".
+Evalica warns when the clusters are worth fewer than 30 equal ones, as [for leaderboards](uncertainty.md#dependent-items), for example "only 2 effective clusters". Then rate more questions, or fewer units of the large one.
 
 ### Where the Formula Comes From
 
-[Gwet (2015)](https://www.researchgate.net/publication/267823285) measures how much alpha changes when the weight of one unit changes a little, and sums the squares of these changes (Equation 7). We checked his formula by hand and against the numeric derivative of alpha, and changed five things:
+The standard error is the infinitesimal jackknife of [Efron (1981)](https://doi.org/10.1093/biomet/68.3.589): it measures how much alpha changes when the weight of one unit changes a little, and sums the squares of these changes. [Gwet (2015)](https://www.researchgate.net/publication/267823285) derives the changes for alpha (Equation 7). We checked his formula by hand and against the numeric derivative of alpha. Evalica differs from it as follows:
 
 | | Gwet (2015) | `alpha_confidence_interval` | Why |
 |---|---|---|---|
 | Observed agreement | mixes Krippendorff's with a version for many units | Krippendorff's throughout | the mix is not the derivative of alpha; the two differ by a share of about 1/n, so his Table 3 has a standard error of 0.1455 for the eleven units above, and we get 0.142 |
 | `ordinal` | fixed weights | adds how a unit moves the ranks | Krippendorff's ordinal distance depends on how often every value occurs, so every unit changes the distances too |
-| Related units | none | sums the changes within the clusters | the same correction as in `leaderboard` ([Cameron and Miller, 2015](https://doi.org/10.3368/jhr.50.2.317), Section II) |
-| Degrees of freedom | the units less one | the [effective clusters](#uneven-clusters) less one | a few large clusters decide the standard error alone |
+| Related units | none | sums the changes within the clusters | the estimator of [Binder (1983)](https://doi.org/10.2307/1402588), as in `leaderboard`; Student's t then has one degree of freedom less than the clusters |
 | Interval | alpha ± t · stderr | the same on the scale of Hughes (2022), then back | alpha ends at 1, so its errors are lopsided near 1, and alpha ± t · stderr can pass 1 |
 
-[Hughes (2022)](https://arxiv.org/abs/2210.13265) derives this scale from the ratio of two variances, θ, in Section 6: with n ratings per unit, alpha = (θ − 1) / (θ + n − 1), and log θ has a stable variance and an interval with Student's t with one degree of freedom less than there are units. When ratings are missing, n is his average for such data (Section 5.2), which is a little below the plain one: (N − Σm² / N) / (a − 1) for a units with m ratings each and N in all. For two raters, log θ is twice Fisher's z. He writes that the method suits the usual alpha too, but shows it for his own, slightly different estimate, and derives the scale for normal data; for the usual alpha and for labels, our evidence is the simulations on this page. He takes the standard error from the jackknife, and we from its limit for many units: the tests check this for every distance, with and without clusters.
+[Hughes (2022)](https://arxiv.org/abs/2210.13265) derives this scale from the ratio of two variances, θ, in Section 6: with n ratings per unit, alpha = (θ − 1) / (θ + n − 1), and log θ has a stable variance and an interval with Student's t with one degree of freedom less than there are units. When ratings are missing, n is his average for such data (Section 5.2), which is a little below the plain one: (N − Σm{sup}`2` / N) / (a − 1) for a units with m ratings each and N in all. For two raters, log θ is twice Fisher's z. He writes that the method suits the usual alpha too, but shows it for his own, slightly different estimate, and derives the scale for normal data; for the usual alpha and for labels, our evidence is the simulations on this page. He takes the standard error from the jackknife, and we from its limit for many units: the tests check this for every distance, with and without clusters.
 
 The scale matters when the raters almost always agree. Three raters report one of two equally likely labels, each correctly with probability 0.98, for 100 units. The true alpha is 1 − 2 · 0.98 · 0.02 / 0.5 = 0.9216:
 
@@ -321,7 +316,7 @@ You can check the coverage yourself. Ten raters report one of two equally likely
 
 ```
 
-Expect other numbers than from KALPHA: about the same with two raters, and usually a wider interval with more. The bootstrap takes [related units](#related-units) as `clusters` too, and then draws whole clusters, each with all its units; it warns below 30 units or effective clusters. Both intervals describe the raters at hand, not other raters.
+Expect other numbers than from KALPHA: about the same with two raters, and usually a wider interval with more. The bootstrap takes [related units](#related-units) as `clusters` too, and then draws whole clusters, each with all its units; it warns below 30 units or clusters. Both intervals describe the raters at hand, not other raters.
 
 ## Ratings without Variation
 

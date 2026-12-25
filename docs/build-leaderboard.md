@@ -1,6 +1,6 @@
 # Building a Leaderboard
 
-`leaderboard` ranks models by their scores on every item; the [guide](guide.md) shows it step by step. `covariance` and `bootstrap` measure how uncertain the scores of a [pairwise method](methods.md) are. [Reading a Leaderboard](uncertainty.md) explains the result and what it assumes. The reference lists every option of the [leaderboards](leaderboard.md), of [`covariance` and `bootstrap`](covariance.md), and of [`table_pairs`](pairs.md).
+`leaderboard` ranks models by their scores on every item; the [guide](guide.md) shows it step by step. `covariance` and `bootstrap` measure how uncertain the scores of a [pairwise method](methods.md) are. [Reading a Leaderboard](uncertainty.md) explains the result and what it assumes. The reference lists every option of the [leaderboards](leaderboard.md), of [`covariance` and `bootstrap`](covariance.md), and of [`table_pairs`](pairs.md). The examples without tabs are in Python; [Rust and JavaScript](languages.md) have the same functions with the same options, except `table_pairs`, which only Python has.
 
 ## Scores per Item
 
@@ -170,6 +170,6 @@ For intervals, use `leaderboard` on the scores of the items. The comparisons on 
 ...         for name, board in boards.items():
 ...             claims[name] += int(board.better.any(axis=None))
 >>> {name: count / 100 for name, count in claims.items()}
-{'comparisons': 0.33, 'clustered by item': 0.05, 'leaderboard': 0.06}
+{'comparisons': 0.34, 'clustered by item': 0.06, 'leaderboard': 0.06}
 
 ```

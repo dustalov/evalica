@@ -6,7 +6,7 @@ Three questions come up when people or models label data:
 - Can an LLM judge replace the annotators? Use `judge_check`. It needs items labelled by at least two humans.
 - The judge labelled everything, but humans labelled only a random subset. What are the scores? Pass both to `leaderboard(judge_scores, human=human_scores)`. This works with one human label per item.
 
-The reference lists every option of [`judge_check`](judge-check.md), [`alpha`](alpha.md) and [`leaderboard`](leaderboard.md).
+The reference lists every option of [`judge_check`](judge-check.md), [`alpha`](alpha.md) and [`leaderboard`](leaderboard.md). The examples without tabs are in Python; [Rust and JavaScript](languages.md) have the same functions with the same options.
 
 ## Testing a Judge
 

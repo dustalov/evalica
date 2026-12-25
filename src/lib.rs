@@ -38,19 +38,19 @@
 //! ```
 //! use evalica::{BradleyTerry, Comparisons, Method, Winner, covariance::covariance, leaderboard::rank_covariance};
 //!
-//! let xs = [0, 1, 0].repeat(50);
-//! let ys = [1, 2, 2].repeat(50);
-//! let winners = [Winner::X, Winner::Y, Winner::Draw].repeat(50);
-//! let comparisons = Comparisons::new(&xs, &ys, &winners, 3);
-//! let method = Method::from(BradleyTerry { smoothing: 1.0, ..Default::default() });
+//! let xs = [0, 0, 1, 1, 2, 0, 2, 1].repeat(30);
+//! let ys = [1, 2, 2, 0, 0, 1, 1, 2].repeat(30);
+//! let (x, y, draw) = (Winner::X, Winner::Y, Winner::Draw);
+//! let winners = [x, y, x, y, y, x, draw, x].repeat(30);
 //!
+//! let comparisons = Comparisons::new(&xs, &ys, &winners, 3);
 //! let clusters: Vec<usize> = (0..xs.len()).collect(); // every comparison is its own cluster
-//! let result = covariance(&method, &comparisons, &clusters)?;
+//! let result = covariance(&Method::from(BradleyTerry::default()), &comparisons, &clusters)?;
 //!
 //! // n_clusters, confidence_level, simultaneous
-//! let ranks = rank_covariance(&result.scores.view(), &result.cov.view(), result.effective_clusters.as_slice(), 0.95, true)?.ranks;
+//! let ranks = rank_covariance(&result.scores.view(), &result.cov.view(), Some(&result.n_clusters), 0.95, true)?.ranks;
 //!
-//! assert_eq!(ranks.n_better.to_vec(), [0, 2, 0]); // two elements are clearly better than burger
+//! assert_eq!(ranks.n_better.to_vec(), [0, 1, 2]); // every rank is settled
 //! # Ok::<(), evalica::Error>(())
 //! ```
 //!
@@ -130,7 +130,19 @@
 //! # Ok::<(), evalica::Error>(())
 //! ```
 //!
-//! Every check runs before the computation and returns a named [`Error`].
+//! Invalid input is rejected before the computation with a named [`Error`]. Pizza has won every comparison here, and no
+//! finite scores exist:
+//!
+//! ```
+//! use evalica::{BradleyTerry, Comparisons, Error, Method, Winner};
+//!
+//! let winners = [Winner::X, Winner::Draw];
+//! let comparisons = Comparisons::new(&[0, 1], &[1, 2], &winners, 3);
+//! let result = Method::from(BradleyTerry::default()).fit(&comparisons);
+//!
+//! assert!(matches!(result, Err(Error::Separated { groups, .. }) if groups == [vec![0], vec![1, 2]]));
+//! ```
+//!
 //! The Python package, its documentation and the walkthroughs on public data are at <https://evalica.readthedocs.io/>.
 
 use ndarray::ArrayView1;
