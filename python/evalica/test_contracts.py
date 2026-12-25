@@ -723,6 +723,24 @@ def test_covariance_of_win_rates_approaches_the_jackknife(data: Games, solver: S
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("damping", [0.85, 1 - 1e-12, 1.0])
+def test_covariance_of_pagerank_is_the_jackknife_with_any_damping(damping: float, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    xs, ys = ["a", "a", "b", "b", "c", "a"] * 10, ["b", "c", "c", "a", "a", "b"] * 10
+    winners, step = [Winner.X, Winner.X, Winner.X, Winner.X, Winner.X, Winner.Draw] * 10, 1e-5
+    method = partial(evalica.pagerank, damping=damping, tolerance=1e-15, solver=solver)
+
+    def scores(change: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+        fit = method(xs, ys, winners, weights=(1 + step * change).tolist())
+        return np.asarray(fit.scores[["a", "b", "c"]], dtype=np.float64)
+
+    effects = np.array([(scores(one) - scores(-one)) / (2 * step) for one in np.eye(60)])
+    fit = evalica.covariance(method, xs, ys, winners)
+
+    np.testing.assert_allclose(fit.cov.loc[["a", "b", "c"], ["a", "b", "c"]], 60 / 59 * effects.T @ effects, rtol=1e-4)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize(
     ("name", "winners"),
     [
@@ -1058,6 +1076,11 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         partial(evalica.bradley_terry, ["a", "b"], ["b", "a"], [Winner.X, Winner.X], weights=[1e300, 1e-20]),
         evalica.ScoreRangeError,
         "do not fit in floating-point numbers",
+    ),
+    "pagerank of two separate groups without damping": (
+        partial(evalica.covariance, evalica.pagerank, list("abcd"), list("badc"), [Winner.X] * 4, damping=1.0),
+        ValueError,
+        "the comparisons do not determine the scores of pagerank with this damping; use a smaller one",
     ),
     "ties without wins": (
         partial(evalica.newman, ["a", "b"], ["b", "c"], [Winner.Draw, Winner.Draw]),
