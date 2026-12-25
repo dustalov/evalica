@@ -1,6 +1,6 @@
 # Design Principles
 
-Evalica is used for high-stakes decision making, so correctness comes first: we prefer correctness and clarity over wit and brevity. Every other principle follows from this one.
+Evalica is used for high-stakes decision making, so correctness comes first: we prefer correctness and clarity over wit and universality. Every other principle follows from this one.
 
 ## What goes in
 
