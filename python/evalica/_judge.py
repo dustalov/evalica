@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import numpy.typing as npt
@@ -11,6 +11,13 @@ import pandas as pd
 from scipy.special import stdtr
 
 from ._errors import InsufficientDataError
+from ._solver import SOLVER, _brzo, _check_solver
+
+if TYPE_CHECKING:
+    from ._solver import SolverName
+
+LABEL_LIMIT = 1e150
+"""The largest absolute value of a label whose squared differences cannot overflow when summed."""
 
 MIN_ITEMS = 30
 """The items that an annotator needs to be tested, by default."""
@@ -29,6 +36,7 @@ class JudgeCheck:
         skipped: The annotators with fewer than `min_items` items; they are not tested.
         epsilon: The allowed advantage of the humans.
         q: The false discovery rate.
+        solver: The solver used.
 
     """
 
@@ -39,6 +47,7 @@ class JudgeCheck:
     skipped: tuple[object, ...]
     epsilon: float
     q: float
+    solver: SolverName
 
 
 def judge_check(
@@ -49,6 +58,7 @@ def judge_check(
     epsilon: float = 0.2,
     q: float = 0.05,
     min_items: int = MIN_ITEMS,
+    solver: SolverName = SOLVER,
 ) -> JudgeCheck:
     """
     Check whether the judge can replace the human annotators.
@@ -83,15 +93,16 @@ def judge_check(
         epsilon: The allowed advantage of the humans, between 0 and 1.
         q: The false discovery rate, between 0 and 1.
         min_items: Annotators with fewer items are skipped.
+        solver: The solver.
 
     Returns:
         The test result.
 
     """
+    _check_solver(solver)
     _check_arguments(judge, humans, scoring=scoring, epsilon=epsilon, q=q, min_items=min_items)
 
-    items = humans.columns.intersection(judge.index[judge.notna()], sort=False)
-    labels = humans[items]
+    labels = humans[humans.columns.intersection(judge.index[judge.notna()], sort=False)]
     labels = labels.loc[:, labels.notna().sum(axis=0) >= 2]  # noqa: PLR2004
     machine = judge[labels.columns]
 
@@ -106,42 +117,25 @@ def judge_check(
         values = labels.to_numpy(dtype=np.float64)
         predicted = machine.to_numpy(dtype=np.float64)
 
-        if np.isinf(values).any() or np.isinf(predicted).any():
-            msg = "neg_rmse needs finite labels"
-            raise ValueError(msg)
-
-    rows, skipped = [], []
-
-    for position, annotator in enumerate(labels.index):
-        rated = ~np.isnan(values[position])
-
-        if rated.sum() < min_items:
-            skipped.append(annotator)
-            continue
-
-        others = np.delete(values[:, rated], position, axis=0)
-        human = _score(values[position, rated], others, scoring)
-        machine_score = _score(predicted[rated], others, scoring)
-        judge_wins = (machine_score >= human).astype(np.float64)
-        human_wins = (human >= machine_score).astype(np.float64)
-        rows.append(
-            {
-                "annotator": annotator,
-                "items": int(rated.sum()),
-                "judge_advantage": judge_wins.mean(),
-                "human_advantage": human_wins.mean(),
-                "p_value": _p_value(human_wins - judge_wins, epsilon),
-            },
-        )
-
-    if not rows:
-        msg = f"no annotator has {min_items} items with a judge label and another human label; lower min_items"
-        raise InsufficientDataError(msg)
-
-    table = pd.DataFrame(rows).set_index("annotator")
-    adjusted = _benjamini_yekutieli(table["p_value"].to_numpy())
-    table["replaced"] = adjusted <= q
-
+    test = _brzo.judge_check if solver == "pyo3" else _judge_check
+    (items, judge_advantage, human_advantage, p_values), replaced, skipped = test(
+        predicted,
+        values,
+        scoring,
+        epsilon,
+        q,
+        min_items,
+    )
+    table = pd.DataFrame(
+        {
+            "items": np.asarray(items, dtype=np.int64),
+            "judge_advantage": judge_advantage,
+            "human_advantage": human_advantage,
+            "p_value": p_values,
+            "replaced": replaced,
+        },
+        index=labels.index.delete(skipped).rename("annotator"),
+    )
     winning_rate = float(table["replaced"].mean())
 
     return JudgeCheck(
@@ -149,9 +143,10 @@ def judge_check(
         winning_rate=winning_rate,
         advantage=float(table["judge_advantage"].mean()),
         annotators=table,
-        skipped=tuple(skipped),
+        skipped=tuple(labels.index[skipped]),
         epsilon=epsilon,
         q=q,
+        solver=solver,
     )
 
 
@@ -187,6 +182,61 @@ def _check_arguments(
     if not humans.columns.is_unique or not judge.index.is_unique:
         msg = "the items must be unique"
         raise ValueError(msg)
+
+
+def _judge_check(
+    judge: npt.NDArray[np.float64],
+    humans: npt.NDArray[np.float64],
+    scoring: str,
+    epsilon: float,
+    q: float,
+    min_items: int,
+) -> tuple[tuple[npt.NDArray[Any], ...], npt.NDArray[np.bool_], npt.NDArray[np.intp]]:
+    """
+    Test the judge against every annotator with enough items, as the Rust core does.
+
+    Args:
+        judge: The judge labels by item, coded as numbers.
+        humans: The human labels by annotator and item, two or more per item; missing labels are NaN.
+        scoring: How a label is compared with the remaining humans.
+        epsilon: The allowed advantage of the humans.
+        q: The false discovery rate.
+        min_items: Annotators with fewer items are skipped.
+
+    Returns:
+        The items, the advantages of the judge and the human and the p-value of every tested annotator,
+        whether the judge replaces them, and the positions of the skipped annotators.
+
+    """
+    if scoring == "neg_rmse" and (np.abs(judge) > LABEL_LIMIT).any() | (np.abs(humans) > LABEL_LIMIT).any():
+        msg = "neg_rmse needs labels between -1e150 and 1e150"
+        raise ValueError(msg)
+
+    present = ~np.isnan(humans)
+    counts = present.sum(axis=1)
+    rows = []
+
+    for position in np.flatnonzero(counts >= min_items):
+        rated = present[position]
+        others = np.delete(humans[:, rated], position, axis=0)
+        human = _score(humans[position, rated], others, scoring)
+        machine = _score(judge[rated], others, scoring)
+        judge_wins = (machine >= human).astype(np.float64)
+        human_wins = (human >= machine).astype(np.float64)
+        rows.append((judge_wins.mean(), human_wins.mean(), _p_value(human_wins - judge_wins, epsilon)))
+
+    if not rows:
+        msg = f"no annotator has {min_items} items with a judge label and another human label; lower min_items"
+        raise InsufficientDataError(msg)
+
+    judge_advantage, human_advantage, p_values = np.array(rows).T
+    replaced = _benjamini_yekutieli(p_values) <= q
+
+    return (
+        (counts[counts >= min_items], judge_advantage, human_advantage, p_values),
+        replaced,
+        np.flatnonzero(counts < min_items),
+    )
 
 
 def _score(label: npt.NDArray[np.float64], others: npt.NDArray[np.float64], scoring: str) -> npt.NDArray[np.float64]:

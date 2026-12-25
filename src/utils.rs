@@ -538,6 +538,54 @@ pub fn student_quantile(degrees: usize, probability: f64) -> f64 {
     }
 }
 
+/// The probability that Student's t with the given degrees of freedom does not exceed `t`, as `scipy.special.stdtr`.
+///
+/// Abramowitz, M., Stegun, I.A.: Handbook of Mathematical Functions, Equations 26.7.3 and 26.7.4 (1964), as in
+/// [`student_quantile`]. The finite sum is the start of a series that adds up to 1, so the rest of the series is
+/// the probability of the tails, which keeps its precision where 1 minus the sum has none.
+#[must_use]
+pub fn student_cdf(degrees: usize, t: f64) -> f64 {
+    let angle = t.abs().atan2((degrees as f64).sqrt());
+    let (sin, cos) = angle.sin_cos();
+    let (mut inside, mut term, first) = if degrees % 2 == 1 {
+        (angle * FRAC_2_PI, FRAC_2_PI * sin * cos, 1)
+    } else {
+        (sin, sin * cos * cos / 2.0, 2)
+    };
+    let mut next = |j: usize| {
+        let value = term;
+        term *= cos * cos * (j + 1) as f64 / (j + 2) as f64;
+        value
+    };
+
+    for j in (first..degrees).step_by(2) {
+        inside += next(j);
+    }
+
+    let outside = if inside < 0.9 {
+        1.0 - inside
+    } else {
+        let mut sum = 0.0;
+
+        for j in (first.max(degrees)..).step_by(2) {
+            let value = next(j);
+            sum += value;
+
+            if value <= sum * f64::EPSILON {
+                break;
+            }
+        }
+
+        sum
+    };
+
+    if t < 0.0 {
+        outside / 2.0
+    } else {
+        1.0 - outside / 2.0
+    }
+}
+
 fn polynomial(coefficients: &[f64], x: f64) -> f64 {
     coefficients
         .iter()
@@ -666,7 +714,7 @@ pub mod fixtures {
 mod tests {
     use super::{
         Array2, Error, Winner, compared, fsum, indexing, matrices, ndtri, pairwise_scores,
-        quantile, separation, student_quantile, tie_parameter_exists, weakly_linked,
+        quantile, separation, student_cdf, student_quantile, tie_parameter_exists, weakly_linked,
     };
 
     #[test]
@@ -716,6 +764,33 @@ mod tests {
         assert!(student_quantile(1, 1.0 - f64::EPSILON / 2.0).is_finite());
         assert!(student_quantile(1_000_000, 1e-300) >= 0.0);
         assert!((student_quantile(1_000_000, 0.95) - 1.959_966).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_student_cdf() {
+        // scipy.special.stdtr
+        for (degrees, t, expected) in [
+            (1, -1.0, 0.25),
+            (2, 0.5, 0.666_666_666_666_666_6),
+            (4, 0.0, 0.5),
+            (5, 3.0, 0.984_950_376_051_268_7),
+            (29, -2.0, 0.027_471_818_591_483_59),
+            (30, -40.0, 6.863_022_597_203_209e-28),
+            (200, -30.0, 2.862_080_604_413_926_5e-76),
+            (999, -1.96, 0.025_136_731_366_905_023),
+            (10_000, -0.01, 0.496_010_743_424_677_9),
+        ] {
+            let actual = student_cdf(degrees, t);
+            assert!((actual / expected - 1.0).abs() < 1e-12, "{degrees} {t}");
+        }
+
+        for degrees in [1, 2, 7, 100, 999] {
+            for probability in [0.1, 0.5, 0.95, 0.999] {
+                let t = student_quantile(degrees, probability);
+                let actual = student_cdf(degrees, t) - student_cdf(degrees, -t);
+                assert!((actual - probability).abs() < 1e-12);
+            }
+        }
     }
 
     #[test]

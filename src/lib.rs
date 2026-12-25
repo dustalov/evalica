@@ -108,6 +108,27 @@
 //! # Ok::<(), evalica::Error>(())
 //! ```
 //!
+//! [`judge::judge_check`] tests whether an LLM judge can replace the human annotators:
+//!
+//! ```
+//! use evalica::{JudgeOptions, judge::judge_check, ndarray::{Array1, Array2}};
+//!
+//! // one row per annotator, one column per answer: 1 for right, 0 for wrong, NaN if missing
+//! let humans = [
+//!     [1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
+//!     [1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
+//!     [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
+//! ];
+//! let humans = Array2::from_shape_vec((3, 36), humans.concat())?;
+//! let judge = Array1::from([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0].repeat(3));
+//!
+//! let result = judge_check(&judge.view(), &humans.view(), &JudgeOptions::default())?;
+//!
+//! assert!(result.passed);
+//! assert_eq!(format!("{:.3}", result.annotators[0].p_value), "0.022");
+//! # Ok::<(), evalica::Error>(())
+//! ```
+//!
 //! Every check runs before the computation and returns a named [`Error`].
 //! The Python package, its documentation and the walkthroughs on public data are at <https://evalica.readthedocs.io/>.
 
@@ -129,6 +150,8 @@ pub mod covariance;
 pub mod elo;
 /// Defines the errors of every binding.
 pub mod error;
+/// Tests whether a judge can replace the human annotators.
+pub mod judge;
 /// Implements rank intervals.
 pub mod leaderboard;
 /// Implements linear algebra-based rating methods.
@@ -150,6 +173,7 @@ pub mod warning;
 pub mod wasm;
 
 pub use error::Error;
+pub use judge::JudgeOptions;
 pub use method::{BradleyTerry, Comparisons, Eigen, Elo, Fit, Method, Newman, PageRank};
 /// The version of `ndarray` whose arrays the functions take.
 pub use ndarray;

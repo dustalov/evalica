@@ -17,6 +17,7 @@ use crate::counting::{average_win_rate, counting};
 use crate::covariance::covariance;
 use crate::elo::elo;
 use crate::error::Error;
+use crate::judge::{AnnotatorTest, JudgeOptions, judge_check};
 use crate::leaderboard::{Ranks, next_pairs, rank_checked_covariance, rank_draws};
 use crate::linalg::{eigen, pagerank};
 use crate::method::{
@@ -474,6 +475,51 @@ fn leaderboard_pyo3<'py>(
     ))
 }
 
+/// Returns the items, the advantages of the judge and the human and the p-value of every tested annotator,
+/// whether the judge replaces them, and the positions of the skipped annotators.
+#[pyfunction(name = "judge_check")]
+#[pyo3(signature = (judge, humans, scoring, epsilon, q, min_items))]
+fn judge_check_pyo3<'py>(
+    py: Python<'py>,
+    judge: PyArrayLike1<'py, f64>,
+    humans: PyArrayLike2<'py, f64>,
+    scoring: &str,
+    epsilon: f64,
+    q: f64,
+    min_items: usize,
+) -> PyResult<(
+    (
+        Bound<'py, PyArray1<usize>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+        Bound<'py, PyArray1<f64>>,
+    ),
+    Bound<'py, PyArray1<bool>>,
+    Bound<'py, PyArray1<usize>>,
+)> {
+    let options = JudgeOptions {
+        scoring: scoring.parse()?,
+        epsilon,
+        q,
+        min_items,
+    };
+    let result = judge_check(&judge.as_array(), &humans.as_array(), &options)?;
+    let tests = &result.annotators;
+    let column =
+        |value: fn(&AnnotatorTest) -> f64| PyArray1::from_iter(py, tests.iter().map(value));
+
+    Ok((
+        (
+            PyArray1::from_iter(py, tests.iter().map(|test| test.items)),
+            column(|test| test.judge_advantage),
+            column(|test| test.human_advantage),
+            column(|test| test.p_value),
+        ),
+        PyArray1::from_iter(py, tests.iter().map(|test| test.replaced)),
+        result.skipped.into_pyarray(py),
+    ))
+}
+
 /// Returns the ranks as `rank_covariance` does, the lower and upper bounds, and the share of missing draws.
 #[pyfunction(name = "rank_draws")]
 #[pyo3(signature = (scores, draws, n_clusters, confidence_level, simultaneous))]
@@ -679,10 +725,10 @@ mod brzo {
     use super::{
         alpha_bootstrap_pyo3, alpha_confidence_interval_pyo3, alpha_effective_clusters_pyo3,
         alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3, bradley_terry_pyo3, compared_pyo3,
-        counting_pyo3, covariance_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, leaderboard_pyo3,
-        matrices_pyo3, newman_pyo3, next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3,
-        rank_covariance_pyo3, rank_draws_pyo3, separation_pyo3, tie_parameter_exists_pyo3,
-        weakly_linked_pyo3,
+        counting_pyo3, covariance_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, judge_check_pyo3,
+        leaderboard_pyo3, matrices_pyo3, newman_pyo3, next_pairs_pyo3, pagerank_pyo3,
+        pairwise_scores_pyo3, rank_covariance_pyo3, rank_draws_pyo3, separation_pyo3,
+        tie_parameter_exists_pyo3, weakly_linked_pyo3,
     };
 
     /// The version of the Rust core.

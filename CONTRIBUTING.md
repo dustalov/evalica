@@ -81,7 +81,7 @@ Every method is written twice: a pure-Python reference that is easy to check aga
 3. `newman` in `src/bradley_terry.rs` is the core. `src/python.rs` exposes it to Python, and `src/method.rs` puts it behind `Method`, which the bootstrap, the covariance and `src/wasm.rs` use.
 4. `python/evalica/test_contracts.py` runs every implementation on the same generated input and compares the results and the errors.
 
-`leaderboard` follows the same steps, with its core in `src/scores.rs`. What prepares data for the methods, such as `table_pairs`, is only in Python, as is `judge_check`.
+`leaderboard` and `judge_check` follow the same steps, with their cores in `src/scores.rs` and `src/judge.rs`. What prepares data for the methods, such as `table_pairs`, is only in Python.
 
 ## Changing Evalica
 
