@@ -235,7 +235,7 @@ pub fn effective_clusters(
 /// Sums over the clusters of the variance that a cluster would add to a score or a difference if its comparisons
 /// were independent, if they were perfectly correlated, and as observed.
 #[derive(Clone, Copy, Default)]
-struct Variance {
+pub(crate) struct Variance {
     apart: f64,
     together: f64,
     observed: f64,
@@ -249,7 +249,7 @@ struct Variance {
 
 impl Variance {
     /// Adds a cluster.
-    fn add(&mut self, apart: f64, together: f64, observed: f64) {
+    pub(crate) fn add(&mut self, apart: f64, together: f64, observed: f64) {
         self.apart += apart;
         self.together += together;
         self.observed += observed;
@@ -272,7 +272,7 @@ impl Variance {
 
     /// The number of equal clusters worth as much as these, rounded down, but at least 2.
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    fn effective_number(&self) -> usize {
+    pub(crate) fn effective_number(&self) -> usize {
         // Imbens and Kolesár (2016), <https://doi.org/10.1162/REST_a_00552>, Section 4: the entries of a cluster
         // share one correlation, estimated from the products of their residuals.
         let excess = self.together - self.apart;

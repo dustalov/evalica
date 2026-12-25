@@ -12,8 +12,16 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ._agreement import _factorize_matrix, _ratings, alpha, few_disagreements, few_units, pairable_groups
-from ._alpha import _as_unit_matrix, _disagreeing
+from ._agreement import (
+    _alpha_inputs,
+    _ratings,
+    alpha,
+    effective_clusters,
+    few_disagreements,
+    few_units,
+    pairable_groups,
+)
+from ._alpha import _disagreeing
 from ._errors import (
     EvalicaWarning,
     InsufficientDataError,
@@ -26,6 +34,7 @@ from ._errors import (
 from ._inputs import T, Winner, _clusters, _prepare, few_clusters, self_comparisons
 from ._leaderboard import checked_ratios, constant_scores, estimated, few_items
 from ._rankings import bradley_terry_counts, eigen_counts, newman_counts
+from ._solver import SOLVER
 from ._uncertainty import one_sided_pairs
 
 if TYPE_CHECKING:
@@ -33,6 +42,8 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
     import pandas as pd
+
+    from ._agreement import DistanceFunc, DistanceName
 
 RANKINGS = ("average_win_rate", "bradley_terry", "counting", "eigen", "elo", "newman", "pagerank")
 """The methods that rank elements from comparisons."""
@@ -175,7 +186,12 @@ def scores(scores: pd.DataFrame, *, human: pd.DataFrame | None = None) -> tuple[
     )
 
 
-def ratings(data: pd.DataFrame | npt.ArrayLike, *, clusters: Collection[Hashable] | None = None) -> tuple[Finding, ...]:
+def ratings(
+    data: pd.DataFrame | npt.ArrayLike,
+    distance: DistanceFunc[float] | DistanceName = "nominal",
+    *,
+    clusters: Collection[Hashable] | None = None,
+) -> tuple[Finding, ...]:
     """
     Find why ratings may not support an interval of Krippendorff's alpha.
 
@@ -185,6 +201,7 @@ def ratings(data: pd.DataFrame | npt.ArrayLike, *, clusters: Collection[Hashable
 
     Args:
         data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function, as in `alpha`.
         clusters: The cluster of every unit, such as the question that several units share.
 
     Returns:
@@ -196,7 +213,7 @@ def ratings(data: pd.DataFrame | npt.ArrayLike, *, clusters: Collection[Hashable
     clustered = clusters is not None
 
     try:
-        alpha(frame)
+        alpha(frame, distance)
     except (InsufficientRatingsError, NoVariationError) as error:
         return (Finding(error, ("alpha", *INTERVALS)),)
 
@@ -204,9 +221,11 @@ def ratings(data: pd.DataFrame | npt.ArrayLike, *, clusters: Collection[Hashable
         msg = "an interval needs at least two units with two or more ratings, or two clusters of them"
         return (Finding(InsufficientDataError(msg), INTERVALS),)
 
-    codes, _ = _factorize_matrix(_as_unit_matrix(frame))
+    inputs = _alpha_inputs(frame, distance)
+    codes, *_ = inputs
+    effective = effective_clusters(inputs, groups, SOLVER)
     never = None if _disagreeing(codes).any() else ZeroWidthWarning("the raters never disagree")
     return (
-        *_found(few_units(groups, clustered=clustered), INTERVALS),
+        *_found(few_units(groups, effective, clustered=clustered), INTERVALS),
         *_found(few_disagreements(codes, groups, clustered=clustered) or never, INTERVALS),
     )

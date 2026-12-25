@@ -196,7 +196,7 @@ only 3 effective clusters for ['a', 'b']; with fewer than 30, the intervals can 
 
 The warning counts the clusters from the shares of the votes that each model won, before any fit, so it is the same for every method; the tests count the clusters behind every difference themselves. In our simulation of 250 leaderboards, the two agreed on whether a model has fewer than 30 clusters in 99% of the cases, and in 91% for `counting`, whose scores are sums. Without clusters, every vote is its own cluster, so `covariance` and `bootstrap` also warn about a model with fewer than 30 votes, and `leaderboard` warns below 300 items: normal intervals are unreliable with fewer than a few hundred ([Bowyer et al., 2025](https://arxiv.org/abs/2503.01747)). The [SWE-bench](case-studies/swe-bench.ipynb) issues come from 12 repositories, too few to cluster on, and treating them as independent understates the uncertainty, so the case study shows both intervals and says so.
 
-The units of [Krippendorff's alpha](alpha.md#related-units) can be related too, such as answers to the same question. `alpha_confidence_interval` and `alpha_bootstrap` take `clusters=`, and warn below 30 units or clusters.
+The units of [Krippendorff's alpha](alpha.md#related-units) can be related too, such as answers to the same question. `alpha_confidence_interval` and `alpha_bootstrap` take `clusters=`, and warn below 30 units or [effective clusters](alpha.md#uneven-clusters).
 
 ## Few Draws
 

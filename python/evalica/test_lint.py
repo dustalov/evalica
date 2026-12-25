@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 
     import numpy.typing as npt
 
+    from evalica import DistanceName
     from evalica.lint import Finding
 
 MAX_ELEMENTS = 5
@@ -151,17 +152,19 @@ def test_scores_find_what_a_leaderboard_reports(table: pd.DataFrame) -> None:
 
 
 @pytest.mark.parametrize("function", lint.INTERVALS)
+@pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval"])
 @given(rating_tables())
 @example((np.array([[0.0, 1.0], [1.0, 0.0]]), None))
 @settings(deadline=None)
 def test_ratings_find_what_the_intervals_report(
+    distance: DistanceName,
     function: str,
     data: tuple[npt.NDArray[np.float64], list[int] | None],
 ) -> None:
     table, clusters = data
-    findings = lint.ratings(table, clusters=clusters)
+    findings = lint.ratings(table, distance, clusters=clusters)
     options = {"n_resamples": 50, "random_state": 0} if function == "alpha_bootstrap" else {}
-    reported = _reported(partial(getattr(evalica, function), table, clusters=clusters, **options))
+    reported = _reported(partial(getattr(evalica, function), table, distance, clusters=clusters, **options))
     promised = _promised(findings, function)
 
     if promised[:1] and promised[0][0] == "InsufficientDataError":

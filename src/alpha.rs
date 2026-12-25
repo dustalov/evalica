@@ -20,7 +20,9 @@
 //! [hughes]: https://arxiv.org/abs/2210.13265
 
 use crate::checks::{check_confidence_level, is_non_negative};
+use crate::covariance::Variance;
 use crate::error::Error;
+use crate::leaderboard::ROUNDING;
 use crate::method::Interval;
 use crate::utils::student_quantile;
 
@@ -328,6 +330,8 @@ pub struct AlphaConfidenceInterval {
     pub high: f64,
     /// The number of clusters that have units with two or more ratings.
     pub n_clusters: usize,
+    /// The number of equal clusters worth as much as these; see [`effective_clusters`].
+    pub effective_clusters: usize,
 }
 
 /// The coincidences of every unit and what the distance needs to compare them.
@@ -477,6 +481,28 @@ impl Units {
                     .map(|&(a, b, value)| value * (relative[[a, b]] / ratio + weights[a]))
                     .sum()
             })
+            .collect()
+    }
+
+    /// The influence of every unit with two or more ratings, together with its cluster.
+    /// It is zero when the raters never disagree, as every unit then changes alpha equally.
+    fn clustered_influence(
+        &self,
+        clusters: &[usize],
+        observed: f64,
+        expected: f64,
+    ) -> Vec<(usize, f64)> {
+        let influence = if observed > 0.0 {
+            self.influence(observed, expected)
+        } else {
+            vec![0.0; self.ratings.len()]
+        };
+
+        self.ratings
+            .iter()
+            .zip(clusters.iter().copied().zip(influence))
+            .filter(|(unit, _)| !unit.coincidences.is_empty())
+            .map(|(_, entry)| entry)
             .collect()
     }
 
@@ -644,11 +670,104 @@ pub fn alpha_bootstrap_from_factorized<S: Data<Elem = f64>>(
     })
 }
 
+/// The number of equal clusters worth as much as those of the units, at most their number, for the influence
+/// of every unit on alpha together with its cluster.
+fn effective_number(influence: &[(usize, f64)]) -> usize {
+    let n = influence.len() as f64;
+    let mean = influence.iter().map(|(_, change)| change).sum::<f64>() / n;
+    let centred = |threshold: f64, scale: f64, mean: f64, change: f64| {
+        let residual = change / scale - mean;
+        if residual.abs() <= threshold {
+            0.0
+        } else {
+            residual
+        }
+    };
+    let mut residuals: Vec<(usize, f64)> = influence
+        .iter()
+        .map(|&(cluster, change)| (cluster, centred(EQUAL_INFLUENCE, 1.0, mean, change)))
+        .collect();
+    let largest = residuals.iter().fold(0.0_f64, |largest, (_, residual)| {
+        largest.max(residual.abs())
+    });
+
+    if largest > 0.0 {
+        let mean = residuals
+            .iter()
+            .map(|(_, residual)| residual / largest)
+            .sum::<f64>()
+            / n;
+        for (_, residual) in &mut residuals {
+            *residual = centred(ROUNDING, largest, mean, *residual);
+        }
+    }
+
+    let spread: f64 = residuals.iter().map(|(_, residual)| residual.powi(2)).sum();
+    let mut clusters: BTreeMap<usize, (f64, f64)> = BTreeMap::new();
+
+    for (cluster, residual) in residuals {
+        let (size, change) = clusters.entry(cluster).or_default();
+        *size += 1.0;
+        *change += residual;
+    }
+
+    let mut variance = Variance::default();
+
+    for (size, change) in clusters.values() {
+        // Residuals that do not vary say nothing about the correlation, so it is taken as perfect.
+        let observed = if spread > 0.0 {
+            n / spread * change.powi(2)
+        } else {
+            size.powi(2)
+        };
+        variance.add(*size, size.powi(2), observed);
+    }
+
+    variance.effective_number().min(clusters.len())
+}
+
+/// The number of equal clusters worth as much for alpha as the given ones, at least 2 and at most their number.
+///
+/// Large clusters decide the standard error alone, whatever the number of small ones, so the interval takes its
+/// degrees of freedom from this number of Carter, Schnepel, and Steigerwald (2017),
+/// <https://doi.org/10.1162/REST_a_00639>. Without clusters, it is the number of units with two or more ratings.
+///
+/// # Arguments
+///
+/// * `matrix_indices` - Coded matrix with -1 for missing values
+/// * `unique_values` - Unique values corresponding to the codes
+/// * `distance` - Distance metric to use
+/// * `clusters` - The cluster of every unit; without clusters, give every unit its own
+///
+/// # Errors
+///
+/// Returns an error when the clusters do not match the units or the input is invalid as in [`alpha_from_factorized`].
+pub fn effective_clusters(
+    matrix_indices: &ArrayView2<i64>,
+    unique_values: &[f64],
+    distance: Distance,
+    clusters: &[usize],
+) -> Result<usize, Error> {
+    check_codes(matrix_indices, unique_values.len())?;
+
+    if clusters.len() != matrix_indices.nrows() {
+        return Err(Error::LengthMismatch);
+    }
+
+    let units = Units::new(matrix_indices, unique_values, distance)?;
+    let (_, observed, expected) = units.alpha()?;
+
+    Ok(effective_number(
+        &units.clustered_influence(clusters, observed, expected),
+    ))
+}
+
 /// Computes the closed-form confidence interval of Krippendorff's alpha.
 ///
 /// The standard error is the linearisation of Gwet (2015), with Krippendorff's expected disagreement throughout,
 /// the movement of the ordinal ranks, and the changes summed within the clusters. The interval is symmetric for
-/// Fisher's z and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.
+/// Fisher's z and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units,
+/// for the number of [`effective_clusters`].
 /// It has no width when the raters never disagree or every unit changes alpha equally; see [`has_no_width`].
 ///
 /// # Arguments
@@ -680,14 +799,14 @@ pub fn alpha_confidence_interval_from_factorized(
 
     let units = Units::new(matrix_indices, unique_values, distance)?;
     let (alpha, observed, expected) = units.alpha()?;
-    let mut influence: BTreeMap<usize, f64> = units
-        .ratings
-        .iter()
-        .zip(clusters)
-        .filter(|(unit, _)| !unit.coincidences.is_empty())
-        .map(|(_, &cluster)| (cluster, 0.0))
-        .collect();
-    let n_clusters = influence.len();
+    let influence = units.clustered_influence(clusters, observed, expected);
+    let mut changes: BTreeMap<usize, f64> = BTreeMap::new();
+
+    for &(cluster, change) in &influence {
+        *changes.entry(cluster).or_default() += change;
+    }
+
+    let n_clusters = changes.len();
 
     if n_clusters < 2 {
         return Err(Error::InsufficientData(
@@ -703,6 +822,7 @@ pub fn alpha_confidence_interval_from_factorized(
         ));
     }
 
+    let effective_clusters = effective_number(&influence);
     let without_width = AlphaConfidenceInterval {
         alpha,
         observed,
@@ -711,6 +831,7 @@ pub fn alpha_confidence_interval_from_factorized(
         low: alpha,
         high: alpha,
         n_clusters,
+        effective_clusters,
     };
 
     if ratio <= 0.0 {
@@ -718,14 +839,8 @@ pub fn alpha_confidence_interval_from_factorized(
     }
 
     // Cameron and Miller (2015), Section II: sum within the clusters, with the correction C / (C - 1).
-    for (change, cluster) in units.influence(observed, expected).iter().zip(clusters) {
-        if let Some(total) = influence.get_mut(cluster) {
-            *total += change;
-        }
-    }
-
-    let mean = influence.values().sum::<f64>() / n_clusters as f64;
-    let squares: f64 = influence.values().map(|total| (total - mean).powi(2)).sum();
+    let mean = changes.values().sum::<f64>() / n_clusters as f64;
+    let squares: f64 = changes.values().map(|total| (total - mean).powi(2)).sum();
     let spread = (n_clusters as f64 / (n_clusters - 1) as f64 * squares).sqrt();
 
     if spread <= EQUAL_INFLUENCE {
@@ -733,9 +848,11 @@ pub fn alpha_confidence_interval_from_factorized(
     }
 
     // Fisher (1921): the interval of z = atanh(alpha), whose standard error is stderr / (1 - alpha^2).
-    // Hughes (2022): Student's t with one degree of freedom less than there are units.
+    // Hughes (2022): Student's t with one degree of freedom less than there are units; MacKinnon and Webb (2017),
+    // <https://doi.org/10.1002/jae.2508>, Sections 3 and 4: or than there are effective clusters.
     let z = 0.5 * ((2.0 - ratio) / ratio).ln();
-    let margin = student_quantile(n_clusters - 1, confidence_level) * spread / (2.0 - ratio);
+    let margin =
+        student_quantile(effective_clusters - 1, confidence_level) * spread / (2.0 - ratio);
 
     Ok(AlphaConfidenceInterval {
         alpha,
@@ -745,6 +862,7 @@ pub fn alpha_confidence_interval_from_factorized(
         low: (z - margin).tanh(),
         high: (z + margin).tanh(),
         n_clusters,
+        effective_clusters,
     })
 }
 

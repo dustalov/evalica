@@ -11,6 +11,7 @@ __all__ = [
     "alpha",
     "alpha_bootstrap",
     "alpha_confidence_interval",
+    "alpha_effective_clusters",
     "average_win_rate",
     "bootstrap",
     "bradley_terry",
@@ -59,9 +60,20 @@ def alpha_confidence_interval(
     distance: str | Incomplete,
     clusters: Incomplete,
     confidence_level: SupportsFloat | SupportsIndex,
-) -> tuple[float, float, float, float, float, float]:
+) -> tuple[float, float, float, float, float, float, int]:
     """
-    Returns alpha, its observed and expected disagreement, its standard error, and its lower and upper bound.
+    Returns alpha, its observed and expected disagreement, its standard error, its lower and upper bound,
+    and the effective number of clusters.
+    """
+
+def alpha_effective_clusters(
+    codes: Incomplete,
+    unique_values: Incomplete,
+    distance: str | Incomplete,
+    clusters: Incomplete,
+) -> int:
+    """
+    Returns the effective number of clusters of the units.
     """
 
 def average_win_rate(matrix: Incomplete) -> Incomplete:

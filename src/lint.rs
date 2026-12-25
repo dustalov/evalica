@@ -28,7 +28,9 @@ use std::fmt;
 
 use ndarray::ArrayView2;
 
-use crate::alpha::{Distance, alpha_from_factorized, n_disagreeing, pairable_units};
+use crate::alpha::{
+    Distance, alpha_from_factorized, effective_clusters, n_disagreeing, pairable_units,
+};
 use crate::checks::{few_disagreements, few_units, one_sided, self_comparisons};
 use crate::covariance::few_clusters;
 use crate::error::Error;
@@ -246,14 +248,17 @@ fn undefined_scores(comparisons: &Comparisons) -> Result<Vec<Finding>, Error> {
 ///
 /// * `matrix_indices` - Coded matrix with -1 for missing values, one row per unit
 /// * `unique_values` - Unique values corresponding to the codes
+/// * `distance` - Distance metric that alpha will use
 /// * `clusters` - The cluster of every unit; without clusters, every unit is its own
 ///
 /// # Errors
 ///
-/// Returns an error if a code is out of range or the clusters do not match the units.
+/// Returns an error if a code is out of range, the ratings do not fit the distance, or the clusters do not match
+/// the units.
 pub fn ratings(
     matrix_indices: &ArrayView2<i64>,
     unique_values: &[f64],
+    distance: &Distance,
     clusters: Option<&[usize]>,
 ) -> Result<Vec<Finding>, Error> {
     let n_units = matrix_indices.nrows();
@@ -263,7 +268,7 @@ pub fn ratings(
         return Err(Error::LengthMismatch);
     }
 
-    match alpha_from_factorized(matrix_indices, unique_values, Distance::Nominal) {
+    match alpha_from_factorized(matrix_indices, unique_values, distance.clone()) {
         Ok(_) => {}
         Err(error @ (Error::InsufficientRatings | Error::NoVariation)) => {
             return Ok(vec![Finding::new(
@@ -286,6 +291,7 @@ pub fn ratings(
         return Ok(vec![Finding::new(error, INTERVALS)]);
     }
 
+    let effective = effective_clusters(matrix_indices, unique_values, distance.clone(), &groups)?;
     let clustered = clusters.is_some();
     let never = (n_disagreeing(matrix_indices, &groups) == 0).then(|| Warning::ZeroWidth {
         reason: "the raters never disagree",
@@ -293,7 +299,7 @@ pub fn ratings(
     });
 
     Ok([
-        few_units(units.len(), clustered),
+        few_units(units.len(), effective, clustered),
         few_disagreements(matrix_indices, &groups, clustered),
         never,
     ]
@@ -410,7 +416,8 @@ mod tests {
                 .into_iter()
                 .map(|_| rng.random_range(0..3))
                 .collect();
-            let findings = ratings(&codes.view(), &values, Some(&clusters)).unwrap();
+            let findings =
+                ratings(&codes.view(), &values, &Distance::Nominal, Some(&clusters)).unwrap();
             let expected = errors(&findings, "alpha_confidence_interval");
             let result = alpha_confidence_interval_from_factorized(
                 &codes.view(),
@@ -458,7 +465,7 @@ mod tests {
         );
 
         let agreed = array![[0, 0], [1, 1], [1, 1]];
-        let names: BTreeSet<&str> = ratings(&agreed.view(), &[1.0, 2.0], None)
+        let names: BTreeSet<&str> = ratings(&agreed.view(), &[1.0, 2.0], &Distance::Nominal, None)
             .unwrap()
             .iter()
             .map(|finding| finding.problem.name())
@@ -484,11 +491,11 @@ mod tests {
 
         let codes = array![[0, 1], [1, 1]];
         assert_eq!(
-            ratings(&codes.view(), &[1.0], None),
+            ratings(&codes.view(), &[1.0], &Distance::Nominal, None),
             Err(Error::IndexOutOfRange)
         );
         assert_eq!(
-            ratings(&codes.view(), &[1.0, 2.0], Some(&[0])),
+            ratings(&codes.view(), &[1.0, 2.0], &Distance::Nominal, Some(&[0])),
             Err(Error::LengthMismatch)
         );
     }
