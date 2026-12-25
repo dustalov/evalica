@@ -400,9 +400,9 @@ def leaderboard(
     The covariance of the means is clustered (CR1), and each item is its own cluster unless the
     cluster column says otherwise. Every model is corrected by C/(C-1) with its own number of
     clusters C, as Stata's `mean, vce(cluster)` and Inspect do for one model. The covariance of
-    two models is corrected by the geometric mean of their two corrections. Without clusters, the product of
-    the two standard deviations does the same in the t-test of Derrick et al. (2017) for samples
-    that share only some of their items. The degrees of freedom of the t-tests
+    two models is corrected by the geometric mean of their two corrections. Without clusters, this is close to
+    the t-test of Derrick et al. (2017) for samples that share only some of their items, and equal
+    to it when they share all or none. The degrees of freedom of the t-tests
     in `rank_intervals` come from the effective numbers of clusters, (sum of v)² / (sum of v²) for clusters that
     add the variances v to the score (Carter et al., 2017), where the items of a cluster share one correlation,
     estimated from the scores (Imbens and Kolesár, 2016). When each item is its own cluster, a mean has as many

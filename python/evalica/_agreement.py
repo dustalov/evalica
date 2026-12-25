@@ -39,8 +39,8 @@ T_distance_contra = TypeVar("T_distance_contra", bound=float, contravariant=True
 """The ratings that a distance function takes."""
 
 FEW_DISAGREEMENTS = 10
-"""Disagreeing units below which the interval of alpha is unreliable; textbooks ask for ten cases before they take
-a proportion as normal (Brown et al., 2001, doi:10.1214/ss/1009213286)."""
+"""Disagreeing units below which the interval of alpha is unreliable; textbooks ask for five or ten cases
+before they take a proportion as normal, which is no guarantee (Brown et al., 2001, doi:10.1214/ss/1009213286)."""
 
 DistanceName = Literal["interval", "nominal", "ordinal", "ratio"]
 """The built-in distances of alpha."""
