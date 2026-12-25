@@ -32,7 +32,7 @@ from ._errors import (
     ZeroWidthWarning,
 )
 from ._inputs import T, Winner, _clusters, _prepare, few_clusters, self_comparisons
-from ._leaderboard import checked_ratios, constant_scores, estimated, few_items
+from ._leaderboard import checked_scores, constant_scores, few_items
 from ._rankings import bradley_terry_counts, eigen_counts, newman_counts
 from ._solver import SOLVER
 from ._uncertainty import one_sided_pairs
@@ -174,16 +174,11 @@ def scores(scores: pd.DataFrame, *, human: pd.DataFrame | None = None) -> tuple[
     affects = ("leaderboard",)
 
     try:
-        ratios, clusters, per_model, effective, missing = checked_ratios(scores, human)
+        checked = checked_scores(scores, human)
     except InsufficientDataError as error:
         return (Finding(error, affects),)
 
-    clustered = "cluster" in scores.columns
-    estimates = estimated(ratios, clusters, per_model, extra=0)
-    return (
-        *_found(few_items(per_model, effective, missing.index, clustered=clustered, human=human is not None), affects),
-        *_found(constant_scores(*estimates, missing.index), affects),
-    )
+    return *_found(few_items(checked), affects), *_found(constant_scores(checked), affects)
 
 
 def ratings(

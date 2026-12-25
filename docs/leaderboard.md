@@ -2,6 +2,101 @@
 
 `leaderboard` ranks models by their scores on every item; the [guide](guide.md) shows it step by step. `covariance` and `bootstrap` measure how uncertain the scores of a [pairwise method](methods.md) are. [Reading a Leaderboard](uncertainty.md) explains the result and what it assumes.
 
+## Scores per Item
+
+Three models answered twelve questions, and `leaderboard` ranks them by the share of correct answers:
+
+::::{tab-set}
+:sync-group: language
+
+:::{tab-item} Python
+:sync: python
+
+```pycon
+>>> import warnings
+>>> import pandas as pd
+>>> from evalica import leaderboard
+>>> warnings.simplefilter("ignore")  # twelve questions are few
+>>> answers = {
+...     "large": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1],
+...     "medium": [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1],
+...     "small": [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0],
+... }
+>>> table = pd.DataFrame(answers).rename_axis("item").reset_index()
+>>> scores = table.melt("item", var_name="model", value_name="score")
+>>> board = leaderboard(scores)
+>>> board.to_frame()[["score", "low", "high", "rank_low", "rank_high"]].round(2)
+        score   low  high  rank_low  rank_high
+large    0.92  0.73  1.10         1          2
+medium   0.75  0.46  1.04         1          2
+small    0.17 -0.08  0.41         3          3
+
+```
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```rust
+use evalica::{ItemScores, ndarray::array, scores::leaderboard};
+
+fn main() -> Result<(), evalica::Error> {
+    let models = ["large", "medium", "small"];
+    // one row per model, one column per question; NaN is a missing answer
+    let answers = array![
+        [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0],
+        [1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    ];
+
+    // confidence_level, simultaneous
+    let board = leaderboard(&ItemScores::new(&answers), 0.95, true)?;
+
+    for (i, model) in models.iter().enumerate() {
+        let (score, low, high) = (board.scores[i], board.low[i], board.high[i]);
+        let (best, worst) = (1 + board.ranks.n_better[i], models.len() - board.ranks.n_worse[i]);
+        println!("{model} {score:.2}, 95% CI [{low:.2}, {high:.2}], rank {best} to {worst}");
+    }
+    // large 0.92, 95% CI [0.73, 1.10], rank 1 to 2
+    // medium 0.75, 95% CI [0.46, 1.04], rank 1 to 2
+    // small 0.17, 95% CI [-0.08, 0.41], rank 3 to 3
+
+    Ok(())
+}
+```
+:::
+
+:::{tab-item} JavaScript
+:sync: javascript
+
+```javascript
+const { leaderboard } = require("evalica");
+
+const models = ["large", "medium", "small"];
+// one row per model, one column per question; null is a missing answer
+const answers = [
+    [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1],
+    [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 0, 1],
+    [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0],
+];
+
+const board = leaderboard(answers.flat(), models.length, 12);
+
+models.forEach((model, i) => {
+    const [score, low, high] = [board.scores[i], board.low[i], board.high[i]].map((value) => value.toFixed(2));
+    console.log(`${model} ${score}, 95% CI [${low}, ${high}], rank ${board.rankLow[i]} to ${board.rankHigh[i]}`);
+});
+// large 0.92, 95% CI [0.73, 1.10], rank 1 to 2
+// medium 0.75, 95% CI [0.46, 1.04], rank 1 to 2
+// small 0.17, 95% CI [-0.08, 0.41], rank 3 to 3
+```
+:::
+::::
+
+`large` and `medium` share the first place, whatever their scores: twelve questions cannot tell them apart. An interval can pass 0 or 1, as it is normal; the [ranks](uncertainty.md), not the intervals, compare the models.
+
+Python takes a table with one row per model and item, and averages the repeated runs in its `sample` column. Rust and JavaScript take one row per model and one column per item, so average the runs first. The options are the same: `human` scores that correct an [LLM judge](judges.md), the denominators of a ratio such as the word error rate, and the [clusters](uncertainty.md#dependent-items) of the items.
+
 ## Rank Intervals
 
 `rank_intervals` turns the result of `covariance` or `bootstrap`, or any scores and their uncertainty, into a leaderboard:

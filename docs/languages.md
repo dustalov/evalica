@@ -13,11 +13,11 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Krippendorff's alpha, its confidence interval and its bootstrap | ✓ | ✓ | ✓ |
 | Alpha with a distance function of your own | ✓ | ✓ | |
 | Named errors, checked before the computation | ✓ | ✓ | ✓ |
-| [Checks of the data](lint.md) before a method runs | ✓ | ✓³ | ✓³ |
+| [Checks of the data](lint.md) before a method runs | ✓ | ✓ | ✓ |
 | Any labels as elements | ✓ | `indexing` | `indexing` |
 | Rank intervals from bootstrap draws | ✓ | ✓ | ✓ |
 | Rank intervals from a covariance or standard errors | ✓ | ✓¹ | ✓¹ |
-| Leaderboards of per-item scores | ✓ | | |
+| [Leaderboards of per-item scores](leaderboard.md#scores-per-item), also corrected by human scores | ✓ | ✓ | ✓ |
 | Covariance of any method except Elo | ✓ | ✓ | ✓ |
 | Bootstrap of pairwise rankings | ✓ | ✓ | ✓² |
 | Tables to pairs | ✓ | | |
@@ -28,9 +28,7 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 
 ² Percentile and basic intervals; BCa needs SciPy and is only in Python.
 
-³ Comparisons and ratings; the checks of per-item scores are only in Python, as their leaderboards are.
-
-The features only in Python are thin statistical layers over the Rust core, built on NumPy, SciPy and pandas. The Rust crate and the WebAssembly module have the methods themselves.
+The features only in Python prepare the data, or are thin layers over the methods, built on NumPy, SciPy and pandas.
 
 ## Rust
 
@@ -68,7 +66,7 @@ fn main() -> Result<(), evalica::Error> {
 
 `method::bootstrap` refits a method on resamples, and `covariance::covariance` gives the scores of any method except Elo with their covariance; for Bradley–Terry and Newman, their logarithms. `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::Error>`. The full API, with more examples, is on [docs.rs](https://docs.rs/evalica).
 
-`alpha::alpha_confidence_interval_from_factorized` gives Krippendorff's alpha with its interval; [Alpha](alpha.md#confidence-interval) shows it in every language.
+`scores::leaderboard` ranks models by their [scores on every item](leaderboard.md#scores-per-item), and `alpha::alpha_confidence_interval_from_factorized` gives [Krippendorff's alpha with its interval](alpha.md#confidence-interval).
 
 ## JavaScript
 
@@ -76,7 +74,7 @@ fn main() -> Result<(), evalica::Error> {
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance`, `nextPairs`, `indexing`, `lint.comparisons` and `lint.ratings`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance`, `leaderboard`, `nextPairs`, `indexing`, `lint.comparisons`, `lint.scores` and `lint.ratings`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
 
 ```javascript
 const { Winner, bradleyTerry } = require("evalica");
@@ -147,7 +145,7 @@ result.elements.forEach((element, i) =>
 // sushi 1.284 0.682 2.027
 ```
 
-The results of `bootstrap` and `covariance` rank themselves: `result.rankIntervals()` is `rank_intervals(result)` in Python. Its options are `confidenceLevel` and `simultaneous`. For your own scores, `rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python; for Bradley–Terry and Newman, pass the [logarithms](methods.md#getting-intervals-for-any-method) of both. Its option `nClusters` is the number of [clusters](uncertainty.md#dependent-items) behind the draws, one for all the elements, one per element, or `n * n` with one per difference, row by row and symmetric, as in `effectiveClusters`. It returns `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
+The results of `bootstrap` and `covariance` rank themselves: `result.rankIntervals()` is `rank_intervals(result)` in Python. Its options are `confidenceLevel` and `simultaneous`. For your own scores, `rankIntervals(scores, draws)` takes the scores and the bootstrap draws row by row, one row of all the elements per resample, with `NaN` for a missing draw, as `rank_intervals(scores, draws=draws)` in Python; for Bradley–Terry and Newman, pass the [logarithms](methods.md#getting-intervals-for-any-method) of both. Its option `nClusters` is the number of [clusters](uncertainty.md#dependent-items) behind the draws, one for all the elements, one per element, or `n * n` with one per difference, row by row and symmetric, as in `effectiveClusters`. It returns the `scores`, `rankLow`, `rankHigh`, `low`, `high`, `missing` and `better` in the order of the elements; `better[i * n + j]` is `1` when element `i` is clearly better than element `j`.
 
 ```javascript
 const { rankIntervals } = require("evalica");
@@ -179,6 +177,10 @@ fit.elements.forEach((element, i) =>
 ```
 
 Eight votes are too few to separate three items, so every rank spans 1 to 3, as in Python.
+
+### Leaderboards
+
+`leaderboard(scores, models, items)` ranks models by their [scores on every item](leaderboard.md#scores-per-item), as `leaderboard` in Python. It takes the scores model by model, with `null` or `NaN` for a missing one; its options are `denominators`, `human`, `clusters`, `confidenceLevel` and `simultaneous`. It returns what `rankIntervals` does.
 
 ### Agreement
 

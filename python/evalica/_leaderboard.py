@@ -91,7 +91,7 @@ class Leaderboard:
 
     def __repr__(self) -> str:
         """Return the table as text."""
-        return repr(self.to_frame())
+        return self.to_frame().to_string(max_rows=pd.get_option("display.max_rows"))
 
     def to_frame(self) -> pd.DataFrame:
         """
@@ -308,9 +308,36 @@ def rank_intervals(
                 simultaneous=simultaneous,
             )
 
+    return _board(
+        point,
+        low,
+        high,
+        (better, n_better, n_worse),
+        pd.Series(missing, index=scores.index),
+        confidence_level,
+        simultaneous=simultaneous,
+        basis=basis,
+        solver=solver,
+    )
+
+
+def _board(
+    point: npt.NDArray[np.float64],
+    low: npt.NDArray[np.float64],
+    high: npt.NDArray[np.float64],
+    ranks: tuple[npt.NDArray[np.bool_], npt.NDArray[np.int64], npt.NDArray[np.int64]],
+    missing: pd.Series[float],
+    confidence_level: float,
+    *,
+    simultaneous: bool,
+    basis: Basis,
+    solver: SolverName,
+) -> Leaderboard:
+    """Return the leaderboard, best first, from what `_clearly_better` returns."""
+    better, n_better, n_worse = ranks
     rank_low = 1 + n_better
     order = np.argsort(-point, kind="stable")
-    index = scores.index[order]
+    index = missing.index[order]
 
     def series(values: npt.ArrayLike, name: str) -> pd.Series:
         return pd.Series(np.asarray(values)[order], index=index, name=name)
@@ -533,23 +560,46 @@ def leaderboard(
         The leaderboard; missing is the share of the items without a score for each model.
 
     """
-    ratios, clusters, per_model, effective, missing = checked_ratios(scores, human)
-    models = missing.index
-    warn(few_items(per_model, effective, models, clustered="cluster" in scores.columns, human=human is not None))
+    _check_confidence_level(confidence_level)
+    _check_solver(solver)
+
+    checked = checked_scores(scores, human)
+    models = checked.missing.index
+    warn(few_items(checked))
+    warn(constant_scores(checked))
+
+    if solver == "pyo3":
+        point, ranks, low, high = _brzo.leaderboard(
+            checked.numerator,
+            checked.denominator,
+            checked.human,
+            checked.clusters.astype(np.uintp),
+            confidence_level,
+            simultaneous,
+        )
+        return _board(
+            point,
+            low,
+            high,
+            ranks,
+            checked.missing,
+            confidence_level,
+            simultaneous=simultaneous,
+            basis="covariance",
+            solver=solver,
+        )
 
     def board_of(point: npt.NDArray[np.float64], covariance: npt.NDArray[np.float64]) -> Leaderboard:
         return rank_intervals(
             pd.Series(point, index=models, name="score"),
             cov=pd.DataFrame(covariance, index=models, columns=models),
-            n_clusters=effective,
+            n_clusters=checked.effective,
             confidence_level=confidence_level,
             simultaneous=simultaneous,
             solver=solver,
         )
 
-    point, covariance = estimated(ratios, clusters, per_model, extra=0)
-    warn(constant_scores(point, covariance, models))
-    board, tested = board_of(point, covariance), board_of(*estimated(ratios, clusters, per_model, extra=1))
+    board, tested = board_of(*_estimated(checked, extra=0)), board_of(*_estimated(checked, extra=1))
     order = board.scores.index
 
     return dataclasses.replace(
@@ -558,14 +608,40 @@ def leaderboard(
         rank_high=tested.rank_high[order],
         tied_with_leader=tested.tied_with_leader[order],
         better=tested.better.loc[order, order],
-        missing=missing[order],
+        missing=checked.missing[order],
     )
 
 
-def checked_ratios(
-    scores: pd.DataFrame,
-    human: pd.DataFrame | None,
-) -> tuple[list[_Ratio], npt.NDArray[np.intp], npt.NDArray[np.intp], npt.NDArray[np.intp], pd.Series[float]]:
+@dataclass(frozen=True)
+class CheckedScores:
+    """
+    The checked scores with all that a leaderboard needs of them.
+
+    Attributes:
+        numerator: The models x items scores, or numerators, with NaN for a missing score.
+        denominator: The models x items denominators, or nothing for plain scores.
+        human: The models x items human scores, or nothing.
+        ratios: The ratios whose sum is the score.
+        clusters: The code of the cluster of every item.
+        clustered: Whether the clusters were given, or every item is its own.
+        per_model: The number of clusters of every model.
+        effective: The effective number of clusters of every model.
+        missing: The share of the items without a score of every model, by its label.
+
+    """
+
+    numerator: npt.NDArray[np.float64]
+    denominator: npt.NDArray[np.float64] | None
+    human: npt.NDArray[np.float64] | None
+    ratios: list[_Ratio]
+    clusters: npt.NDArray[np.intp]
+    clustered: bool
+    per_model: npt.NDArray[np.intp]
+    effective: npt.NDArray[np.intp]
+    missing: pd.Series[float]
+
+
+def checked_scores(scores: pd.DataFrame, human: pd.DataFrame | None) -> CheckedScores:
     """
     Check the scores and return what a leaderboard needs of them.
 
@@ -574,21 +650,23 @@ def checked_ratios(
         human: The long table of human scores on a subset of the items, or nothing.
 
     Returns:
-        A tuple of (ratios whose sum is the score, cluster code of every item, clusters of every model,
-        effective clusters of every model, share of the items without a score of every model).
+        The checked scores.
 
     """
-    numerator, denominator, clusters = _score_table(scores)
-    models = numerator.index
+    table, sizes, clusters = _score_table(scores)
+    models = table.index
+    numerator, denominator = table.to_numpy(), sizes.to_numpy()
+    aligned = None
 
     if human is None:
-        ratios = [_ratio(numerator.to_numpy(), denominator.to_numpy(), models)]
+        ratios = [_ratio(numerator, denominator, models)]
     elif "score" not in scores.columns:
         msg = "judge-corrected scores need the score column, not numerator and denominator"
         raise ValueError(msg)
     else:
         _check_human(scores, human)
-        ratios = _corrected(numerator, _score_table(human)[0])
+        aligned = _aligned_human(table, _score_table(human)[0])
+        ratios = _corrected(numerator, aligned, models)
 
     # Angelopoulos et al. (2023), arXiv:2311.01453, Section 2.2: a judge of weight 0 gives the classical estimate
     # from the human scores, so their clusters, not those of the judge, correct the variance.
@@ -600,18 +678,24 @@ def checked_ratios(
         msg = f"every model needs {kind} in at least two clusters: {single.tolist()}"
         raise InsufficientDataError(msg)
 
-    counts = numerator.notna().sum(axis=1).to_numpy()
-    missing = float_series(1 - counts / scores["item"].nunique(), models, "missing")
-    return ratios, clusters, per_model, effective, missing
+    counts = table.notna().sum(axis=1).to_numpy()
+    return CheckedScores(
+        numerator=numerator,
+        denominator=None if "score" in scores.columns else denominator,
+        human=aligned,
+        ratios=ratios,
+        clusters=clusters,
+        clustered="cluster" in scores.columns,
+        per_model=per_model,
+        effective=effective,
+        missing=float_series(1 - counts / scores["item"].nunique(), models, "missing"),
+    )
 
 
-def constant_scores(
-    point: npt.NDArray[np.float64],
-    covariance: npt.NDArray[np.float64],
-    models: pd.Index,
-) -> ZeroWidthWarning | None:
+def constant_scores(checked: CheckedScores) -> ZeroWidthWarning | None:
     """Return a warning when the scores of some models do not vary, so that their intervals have no width."""
-    constant = models[np.sqrt(np.diag(covariance)) <= ROUNDING * np.abs(point)]
+    point, covariance = _estimated(checked, extra=0)
+    constant = checked.missing.index[np.sqrt(np.diag(covariance)) <= ROUNDING * np.abs(point)]
     return ZeroWidthWarning("the scores do not vary", constant.tolist()) if len(constant) > 0 else None
 
 
@@ -691,13 +775,14 @@ def _ratio(
     return _Ratio(numerator, denominator, (smallest[low], sizes[low]), (largest[high], sizes[high]))
 
 
-def estimated(
-    ratios: list[_Ratio],
-    clusters: npt.NDArray[np.intp],
-    per_model: npt.NDArray[np.intp],
-    *,
-    extra: int,
-) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+def _residuals(values: npt.NDArray[np.float64], fitted: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
+    """Return the values less the fitted ones, or 0 when only a rounding error, which is not data, is left."""
+    residuals = values - fitted
+    rounding = np.abs(residuals) <= ROUNDING * np.maximum(np.abs(values), np.abs(fitted))
+    return np.where(rounding, 0.0, residuals)
+
+
+def _estimated(checked: CheckedScores, *, extra: int) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """
     Return the sums of the ratios of every model with their clustered covariance.
 
@@ -705,11 +790,11 @@ def estimated(
     with as many items as its average cluster. Agresti and Caffo (2000) add one success and one failure to each
     of two proportions; for other scores, this is our extension, which the documentation tests by simulation.
     """
-    n_models = len(per_model)
+    n_models, clusters = len(checked.per_model), checked.clusters
     point, variance = np.zeros(n_models), np.zeros(n_models)
     sums = np.zeros((n_models, int(np.max(clusters)) + 1))
 
-    for ratio in ratios:
+    for ratio in checked.ratios:
         n_items = np.count_nonzero(ratio.denominator, axis=1)
         copies = extra * n_items / np.maximum(ratio.count_clusters(clusters)[0], 1)
         (low, low_size), (high, high_size) = ratio.lowest, ratio.highest
@@ -717,36 +802,40 @@ def estimated(
         totals = np.where(n_items > 0, ratio.denominator.sum(axis=1) + copies * (low_size + high_size), 1.0)
         part = (ratio.numerator.sum(axis=1) + copies * (low + high)) / totals
         # Cochran (1977), Chapter 6: the linearised variance of a ratio comes from the residuals y - R x.
-        influence = (ratio.numerator - part[:, np.newaxis] * ratio.denominator) / totals[:, np.newaxis]
+        influence = _residuals(ratio.numerator, part[:, np.newaxis] * ratio.denominator) / totals[:, np.newaxis]
         np.add.at(sums.T, clusters, influence.T)
-        variance += (copies / totals) ** 2 * ((low - part * low_size) ** 2 + (high - part * high_size) ** 2)
+        added = _residuals(low, part * low_size) ** 2 + _residuals(high, part * high_size) ** 2
+        variance += (copies / totals) ** 2 * added
         point += part
 
     # Cameron and Miller (2015), Section II: the influences are summed within clusters, corrected by C / (C - 1).
-    counts = per_model + 2 * extra
+    counts = checked.per_model + 2 * extra
     correction = np.sqrt(counts / (counts - 1))
     covariance = correction[:, np.newaxis] * (sums @ sums.T + np.diag(variance)) * correction
 
     return point, covariance
 
 
-def _corrected(judge: pd.DataFrame, human: pd.DataFrame) -> list[_Ratio]:
-    """Return the two means of PPI++ for every model: of the human scores less the judge's, and of the judge scores."""
+def _aligned_human(judge: pd.DataFrame, human: pd.DataFrame) -> npt.NDArray[np.float64]:
+    """Return the human scores on the models and the items of the judge, with NaN for a missing score."""
     unknown = human.index.difference(judge.index).tolist() + human.columns.difference(judge.columns).tolist()
 
     if unknown:
         msg = f"every human score needs a judge score on the same model and item: {unknown}"
         raise ValueError(msg)
 
-    f = judge.to_numpy(dtype=np.float64)
-    y = human.reindex(index=judge.index, columns=judge.columns).to_numpy(dtype=np.float64)
+    return human.reindex(index=judge.index, columns=judge.columns).to_numpy(dtype=np.float64)
+
+
+def _corrected(f: npt.NDArray[np.float64], y: npt.NDArray[np.float64], models: pd.Index) -> list[_Ratio]:
+    """Return the two means of PPI++ for every model: of the human scores less the judge's, and of the judge scores."""
     labelled = ~np.isnan(y)
 
     if (labelled & np.isnan(f)).any():
         msg = "every human score needs a judge score on the same model and item"
         raise ValueError(msg)
 
-    few = judge.index[labelled.sum(axis=1) < 2]  # noqa: PLR2004
+    few = models[labelled.sum(axis=1) < 2]  # noqa: PLR2004
 
     if len(few) > 0:
         msg = f"every model needs human scores on at least two items: {few.tolist()}"
@@ -761,7 +850,7 @@ def _corrected(judge: pd.DataFrame, human: pd.DataFrame) -> list[_Ratio]:
     return [
         # The judge disagrees with the humans the most in the two extreme items.
         _Ratio(
-            np.where(labelled, np.nan_to_num(y) - judged, 0.0),
+            np.where(labelled, _residuals(np.nan_to_num(y), judged), 0.0),
             labelled.astype(np.float64),
             (lowest - weight * highest, ones),
             (highest - weight * lowest, ones),
@@ -781,9 +870,10 @@ def _judge_weight(
     f_unlabelled: npt.NDArray[np.float64],
 ) -> float:
     """Return the PPI++ weight of the judge in [0, 1] that minimises the variance; 0 ignores the judge."""
-    variance = float(np.concatenate([f_labelled, f_unlabelled]).var(ddof=1))
+    judged = np.concatenate([f_labelled, f_unlabelled])
+    variance = float(judged.var(ddof=1))
 
-    if len(f_unlabelled) == 0 or variance == 0:
+    if len(f_unlabelled) == 0 or math.sqrt(variance) <= ROUNDING * np.max(np.abs(judged)):
         return 0.0
 
     # Angelopoulos et al. (2023), arXiv:2311.01453, Example 6.1, clipped to [0, 1] as in Section 6.2.
@@ -1143,24 +1233,18 @@ def _check_table(scores: pd.DataFrame) -> list[str]:
     return ["numerator", "denominator"] if ratio else ["score"]
 
 
-def few_items(
-    per_model: npt.NDArray[np.intp],
-    effective: npt.NDArray[np.intp],
-    models: pd.Index,
-    *,
-    clustered: bool,
-    human: bool,
-) -> SmallSampleWarning | None:
+def few_items(checked: CheckedScores) -> SmallSampleWarning | None:
     """Return a warning when some models have too few items, or effective clusters of them."""
-    unit, threshold = ("clusters", FEW_CLUSTERS) if clustered else ("items", FEW_ITEMS)
+    effective = checked.effective
+    unit, threshold = ("clusters", FEW_CLUSTERS) if checked.clustered else ("items", FEW_ITEMS)
     few = effective < threshold
 
     if not few.any():
         return None
 
-    uneven = "effective " if (effective < per_model)[few].any() else ""
-    counted = f"{uneven}{unit}{' with human scores' if human else ''}"
-    return SmallSampleWarning(int(np.min(effective[few])), threshold, counted, models[few].tolist())
+    uneven = "effective " if (effective < checked.per_model)[few].any() else ""
+    counted = f"{uneven}{unit}{'' if checked.human is None else ' with human scores'}"
+    return SmallSampleWarning(int(np.min(effective[few])), threshold, counted, checked.missing.index[few].tolist())
 
 
 def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confidence_level: float) -> None:

@@ -740,7 +740,7 @@ pub fn check_bootstrap(
 ) -> Result<(), Error> {
     if n_groups < 2 {
         return Err(Error::InsufficientData(
-            "bootstrap needs at least two comparisons, or two clusters",
+            "bootstrap needs at least two comparisons, or two clusters".into(),
         ));
     }
 

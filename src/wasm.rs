@@ -4,7 +4,8 @@
 use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::checks::{
-    check_confidence_level, few_disagreements, few_draws, few_units, one_sided, self_comparisons,
+    check_confidence_level, constant_scores, few_disagreements, few_draws, few_items, few_units,
+    one_sided, self_comparisons,
 };
 use crate::covariance::{covariance, effective_clusters, few_clusters};
 use crate::error::Error;
@@ -15,6 +16,7 @@ use crate::method::{
     PageRank, SCALE, SMOOTHING, TOLERANCE, V_INIT, WIN_WEIGHT, bootstrap, check_bootstrap,
     interval, resamples,
 };
+use crate::scores::{ItemScores, leaderboard};
 use crate::warning::Warning;
 use js_sys::{Array, BigInt, Float64Array, Map, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
@@ -139,6 +141,19 @@ export interface LintRatingsOptions extends AlphaOptions {
     clusters?: ArrayLike<number>;
 }
 
+/** The options of `lint.scores`. */
+export interface LintScoresOptions {
+    /** The denominators of a ratio of sums, model by model; the scores are then the numerators. */
+    denominators?: ArrayLike<number | null>;
+    /** The human scores of a random subset of the items, model by model, with `null` or `NaN` for the rest. */
+    human?: ArrayLike<number | null>;
+    /** The group of each item, such as its passage; by default, each item is its own. */
+    clusters?: ArrayLike<number>;
+}
+
+/** The options of `leaderboard`. */
+export interface LeaderboardOptions extends LintScoresOptions, ResultRankIntervalsOptions {}
+
 /** What is wrong with the data. */
 export interface Problem {
     /** The name of the Python class, such as `SeparationError`; the warnings end with `Warning`. */
@@ -173,7 +188,7 @@ export interface BootstrapOptions extends CovarianceOptions {
     randomState?: number | bigint;
 }
 
-/** The options of the rank intervals of the results of `covariance` and `bootstrap`. */
+/** The options of the rank intervals of results, such as those of `covariance` and `bootstrap`. */
 export interface ResultRankIntervalsOptions {
     /** The confidence level; 0.95 by default. */
     confidenceLevel?: number;
@@ -363,6 +378,8 @@ pub struct AlphaBootstrap {
 #[wasm_bindgen(getter_with_clone)]
 #[derive(Debug, PartialEq)]
 pub struct RankIntervals {
+    /// The scores.
+    pub scores: Vec<f64>,
     /// The best rank that each element can have; 1 is the best.
     #[wasm_bindgen(js_name = "rankLow")]
     pub rank_low: Vec<usize>,
@@ -373,17 +390,24 @@ pub struct RankIntervals {
     pub low: Vec<f64>,
     /// The upper bounds of the per-element intervals.
     pub high: Vec<f64>,
-    /// The share of the draws without a score for each element.
+    /// The share of the draws, or of the items, without a score for each element.
     pub missing: Vec<f64>,
     /// Whether element `i` is clearly better than element `j`, at `i * n + j`.
     pub better: Vec<u8>,
 }
 
 impl RankIntervals {
-    fn from_ranks(ranks: &Ranks, low: Vec<f64>, high: Vec<f64>, missing: Vec<f64>) -> Self {
+    fn from_ranks(
+        scores: Vec<f64>,
+        ranks: &Ranks,
+        low: Vec<f64>,
+        high: Vec<f64>,
+        missing: Vec<f64>,
+    ) -> Self {
         let n = ranks.better.nrows();
 
         Self {
+            scores,
             rank_low: ranks.n_better.iter().map(|better| 1 + better).collect(),
             rank_high: ranks.n_worse.iter().map(|worse| n - worse).collect(),
             low,
@@ -1315,6 +1339,7 @@ fn ranks_from_draws(
     }
 
     Ok(RankIntervals::from_ranks(
+        scores.to_vec(),
         &result.ranks,
         result.low.to_vec(),
         result.high.to_vec(),
@@ -1364,10 +1389,134 @@ fn ranks_from_covariance(
     )?;
 
     Ok(RankIntervals::from_ranks(
+        scores.to_vec(),
         &result.ranks,
         result.low.to_vec(),
         result.high.to_vec(),
         vec![0.0; n],
+    ))
+}
+
+/// The scores of the models on the items with the options that describe them.
+struct ItemInput {
+    scores: Array2<f64>,
+    denominators: Option<Array2<f64>>,
+    human: Option<Array2<f64>>,
+    clusters: Option<Vec<usize>>,
+}
+
+impl ItemInput {
+    fn read(
+        scores: &JsValue,
+        n_models: usize,
+        n_items: usize,
+        options: &mut Options,
+    ) -> Result<Self, Error> {
+        let matrix = |name: &str, value: &JsValue| -> Result<Array2<f64>, Error> {
+            Ok(Array2::from_shape_vec(
+                (n_models, n_items),
+                present_numbers(name, value)?,
+            )?)
+        };
+        let mut option = |name: &str| {
+            options
+                .take(name, "an array of numbers", |value| {
+                    value.is_object().then(|| value.clone())
+                })?
+                .map(|value| matrix(name, &value))
+                .transpose()
+        };
+
+        Ok(Self {
+            denominators: option("denominators")?,
+            human: option("human")?,
+            clusters: options.indices("clusters")?,
+            scores: matrix("scores", scores)?,
+        })
+    }
+
+    fn scores(&self) -> ItemScores<'_> {
+        ItemScores {
+            scores: self.scores.view(),
+            denominators: self.denominators.as_ref().map(|values| values.view()),
+            human: self.human.as_ref().map(|values| values.view()),
+            clusters: self.clusters.as_deref().map(ArrayView1::from),
+        }
+    }
+}
+
+/// The numbers of an array, with `NaN` for `null` and `undefined`, which `Float64Array` would turn into 0 and `NaN`.
+fn present_numbers(name: &str, values: &JsValue) -> Result<Vec<f64>, Error> {
+    if let Some(values) = values.dyn_ref::<Float64Array>() {
+        return Ok(values.to_vec());
+    }
+
+    if !values.is_object() {
+        return Err(Error::Value(format!("{name} must be an array of numbers")));
+    }
+
+    Array::from(values)
+        .iter()
+        .map(|value| {
+            if value.is_null() || value.is_undefined() {
+                return Ok(f64::NAN);
+            }
+
+            value
+                .as_f64()
+                .or_else(|| value.as_bool().map(|value| f64::from(u8::from(value))))
+                .ok_or_else(|| {
+                    Error::Value(format!(
+                        "{name} must hold numbers, not {value:?}; map grades to numbers, such as 1 for correct \
+                         and 0 for wrong"
+                    ))
+                })
+        })
+        .collect()
+}
+
+/// Ranks the models by their mean score on the items, with rank intervals, as `evalica.leaderboard` in Python.
+///
+/// The scores go model by model, with `null` or `NaN` for a missing one; average the repeated runs first.
+/// With `denominators`, the score of a model is the sum of its scores over that of its denominators. The `human` scores
+/// of a random subset of the items correct the scores of a judge. The result is in the order of the models.
+///
+/// # Errors
+///
+/// Throws an `Error` named after the Python exception when the input or an option is invalid, or a model has fewer
+/// than two items or clusters.
+#[wasm_bindgen(js_name = "leaderboard")]
+pub fn leaderboard_wasm(
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number | null>")] scores: &JsValue,
+    #[wasm_bindgen(js_name = "models")] n_models: usize,
+    #[wasm_bindgen(js_name = "items")] n_items: usize,
+    #[wasm_bindgen(unchecked_optional_param_type = "LeaderboardOptions")] options: &JsValue,
+) -> Result<RankIntervals, Error> {
+    let mut options = Options::new(options)?;
+    let input = ItemInput::read(scores, n_models, n_items, &mut options)?;
+    let options = RankOptions::finish(options, None)?;
+    let result = leaderboard(
+        &input.scores(),
+        options.confidence_level,
+        options.simultaneous,
+    )?;
+
+    warn_about([
+        few_items(
+            &result.n_clusters,
+            &result.effective_clusters,
+            input.clusters.is_some(),
+            input.human.is_some(),
+        ),
+        constant_scores(&result.stderr.view()),
+    ]);
+
+    Ok(RankIntervals::from_ranks(
+        result.scores.to_vec(),
+        &result.ranks,
+        result.low.to_vec(),
+        result.high.to_vec(),
+        result.missing.to_vec(),
     ))
 }
 
@@ -1709,6 +1858,27 @@ pub fn lint_comparisons_wasm(
     lint::comparisons(&comparisons, clusters.as_deref()).map(findings_of)
 }
 
+/// Finds why scores on the items of a benchmark may not support a leaderboard, as `evalica.lint.scores` in Python.
+///
+/// No findings do not mean that the data are good: no check can see that the items are related without `clusters`.
+///
+/// # Errors
+///
+/// Throws an `Error` named after the Python exception when the input is malformed.
+#[wasm_bindgen(js_namespace = lint, js_name = "scores", unchecked_return_type = "Finding[]")]
+pub fn lint_scores_wasm(
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number | null>")] scores: &JsValue,
+    #[wasm_bindgen(js_name = "models")] n_models: usize,
+    #[wasm_bindgen(js_name = "items")] n_items: usize,
+    #[wasm_bindgen(unchecked_optional_param_type = "LintScoresOptions")] options: &JsValue,
+) -> Result<Array, Error> {
+    let mut options = Options::new(options)?;
+    let input = ItemInput::read(scores, n_models, n_items, &mut options)?;
+    options.finish()?;
+
+    lint::scores(&input.scores()).map(findings_of)
+}
+
 /// Finds why ratings may not support an interval of Krippendorff's alpha, as `evalica.lint.ratings` in Python.
 ///
 /// No findings do not mean that the data are good: no check can see that units are related without `clusters`.
@@ -1762,6 +1932,10 @@ mod tests {
 
     fn value(message: &str) -> Error {
         Error::Value(message.to_owned())
+    }
+
+    fn get(object: &JsValue, name: &str) -> JsValue {
+        js_sys::Reflect::get(object, &name.into()).unwrap()
     }
 
     #[wasm_bindgen_test]
@@ -2374,7 +2548,7 @@ mod tests {
         let smoothed = MethodJs::bradley_terry(&options! { smoothing: 1.0 }).unwrap();
         assert_eq!(
             covariance_of(&smoothed, options! { clusters: vec![7.0, 7.0] }),
-            Error::InsufficientData("the comparisons must come from at least two clusters")
+            Error::InsufficientData("the comparisons must come from at least two clusters".into())
         );
         assert_eq!(
             covariance_of(&smoothed, options! { clusters: vec![7.0] }),
@@ -2414,7 +2588,9 @@ mod tests {
         };
         assert_eq!(
             bootstrap_error(options! { clusters: vec![0.0, 0.0] }),
-            Error::InsufficientData("bootstrap needs at least two comparisons, or two clusters")
+            Error::InsufficientData(
+                "bootstrap needs at least two comparisons, or two clusters".into()
+            )
         );
         assert_eq!(
             bootstrap_error(options! { clusters: vec![0.0] }),
@@ -2510,7 +2686,7 @@ mod tests {
         assert_eq!(
             interval(options! { clusters: vec![0.0, 0.0] }),
             Error::InsufficientData(
-                "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them"
+                "alpha_confidence_interval needs at least two units with two or more ratings, or two clusters of them".into()
             )
         );
         assert_eq!(
@@ -2522,7 +2698,7 @@ mod tests {
         assert_eq!(
             unit.unwrap_err(),
             Error::InsufficientData(
-                "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
+                "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them".into()
             )
         );
 
@@ -2612,8 +2788,6 @@ mod tests {
 
     #[wasm_bindgen_test]
     fn test_lint() {
-        let get =
-            |object: &JsValue, name: &str| js_sys::Reflect::get(object, &name.into()).unwrap();
         let list = |object: &JsValue, name: &str| {
             Array::from(&get(object, name))
                 .join(" ")
@@ -2675,5 +2849,91 @@ mod tests {
             lint_ratings_wasm(&CODES, &VALUES, 11, 4, &options! { cluster: 1 }).unwrap_err(),
             value("unknown option \"cluster\"")
         );
+    }
+
+    fn table(scores: &[Option<f64>]) -> JsValue {
+        scores
+            .iter()
+            .map(|score| score.map_or(JsValue::NULL, JsValue::from))
+            .collect::<Array>()
+            .into()
+    }
+
+    fn typed(scores: &[f64]) -> JsValue {
+        Float64Array::from(scores).into()
+    }
+
+    #[wasm_bindgen_test]
+    fn test_leaderboard() {
+        let missing = [Some(1.0), Some(0.0), Some(1.0), Some(0.0), None, Some(0.0)];
+        let result = leaderboard_wasm(&table(&missing), 2, 3, &NONE).unwrap();
+        assert_eq!(result.scores, [2.0 / 3.0, 0.0]);
+        assert_eq!(result.missing, [0.0, 1.0 - 2.0 / 3.0]);
+        assert_eq!(
+            (result.rank_low, result.rank_high),
+            (vec![1, 1], vec![2, 2])
+        );
+
+        let missing = [1.0, 0.0, 1.0, 0.0, f64::NAN, 0.0];
+        let same = leaderboard_wasm(&typed(&missing), 2, 3, &NONE).unwrap();
+        assert_eq!((same.low, same.high), (result.low, result.high));
+
+        let full: Vec<f64> = (0..80)
+            .map(|i| f64::from(u8::from(i < 40 || i % 8 == 0)))
+            .collect();
+        let clusters: Vec<f64> = (0..40).map(|item| f64::from(item / 4)).collect();
+        let options =
+            options! { clusters: typed(&clusters), confidenceLevel: 0.9, simultaneous: false };
+        let result = leaderboard_wasm(&typed(&full), 2, 40, &options).unwrap();
+        assert_eq!(
+            (result.rank_low, result.rank_high),
+            (vec![1, 2], vec![1, 2])
+        );
+        assert_eq!(result.better, [0, 1, 0, 0]);
+
+        let halves = typed(&[0.5; 80]);
+        let ratio = leaderboard_wasm(&typed(&full), 2, 40, &options! { denominators: halves });
+        assert_eq!(ratio.unwrap().scores, [2.0, 0.25]);
+
+        let human: Vec<Option<f64>> = (0..80).map(|i| (i % 40 < 20).then_some(full[i])).collect();
+        let corrected = leaderboard_wasm(&typed(&full), 2, 40, &options! { human: table(&human) });
+        assert_eq!(corrected.unwrap().scores[0], 1.0);
+
+        let error = |scores: &JsValue, models: usize, options: &JsValue| {
+            leaderboard_wasm(scores, models, 3, options).unwrap_err()
+        };
+        assert_eq!(
+            error(&table(&[Some(1.0); 6]), 3, &NONE),
+            Error::LengthMismatch
+        );
+        assert_eq!(
+            error(&JsValue::from(1), 2, &NONE),
+            value("scores must be an array of numbers")
+        );
+        assert_eq!(
+            error(&Array::of1(&"A".into()).into(), 1, &NONE),
+            value(
+                "scores must hold numbers, not JsValue(\"A\"); map grades to numbers, such as 1 for correct and 0 for wrong"
+            )
+        );
+        assert_eq!(
+            error(&typed(&[1.0; 3]), 1, &options! { human: 1 }),
+            value("human must be an array of numbers")
+        );
+        assert_eq!(
+            error(&typed(&[1.0; 3]), 1, &options! { cluster: 1 }),
+            value("unknown option \"cluster\"")
+        );
+        assert_eq!(
+            error(&typed(&[f64::NAN; 3]), 1, &NONE),
+            Error::InsufficientData("scores need at least two items, or two clusters".into())
+        );
+
+        let findings = lint_scores_wasm(&typed(&full), 2, 40, &NONE).unwrap();
+        let names: Vec<_> = findings
+            .iter()
+            .map(|finding| get(&get(&finding, "problem"), "name").as_string().unwrap())
+            .collect();
+        assert_eq!(names, ["SmallSampleWarning", "ZeroWidthWarning"]);
     }
 }

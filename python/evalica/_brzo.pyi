@@ -21,6 +21,7 @@ __all__ = [
     "eigen",
     "elo",
     "indices",
+    "leaderboard",
     "matrices",
     "newman",
     "next_pairs",
@@ -185,6 +186,18 @@ def elo(
 def indices(indices: Any, total: SupportsIndex) -> Incomplete:
     """
     Converts the indices to an array and checks that they are below `total`.
+    """
+
+def leaderboard(
+    scores: Incomplete,
+    denominators: Incomplete | None,
+    human: Incomplete | None,
+    clusters: Incomplete,
+    confidence_level: SupportsFloat | SupportsIndex,
+    simultaneous: bool,
+) -> tuple[Incomplete, tuple[Incomplete, Incomplete, Incomplete], Incomplete, Incomplete]:
+    """
+    Returns the scores of the models on the items, their ranks as `rank_covariance` does, and the lower and upper bounds.
     """
 
 def matrices(

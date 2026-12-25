@@ -23,6 +23,7 @@ use crate::method::{
     BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, INITIAL, K, LIMIT, Method, Newman,
     PageRank, SCALE, SMOOTHING, TOLERANCE, V_INIT, bootstrap,
 };
+use crate::scores::{ItemScores, leaderboard};
 use crate::utils::{
     compared, matrices, pairwise_scores, separation, tie_parameter_exists, weakly_linked,
 };
@@ -440,6 +441,39 @@ fn rank_covariance_pyo3<'py>(
     ))
 }
 
+/// Returns the scores of the models on the items, their ranks as `rank_covariance` does, and the lower and upper bounds.
+#[pyfunction(name = "leaderboard")]
+#[pyo3(signature = (scores, denominators, human, clusters, confidence_level, simultaneous))]
+fn leaderboard_pyo3<'py>(
+    py: Python<'py>,
+    scores: PyArrayLike2<'py, f64>,
+    denominators: Option<PyArrayLike2<'py, f64>>,
+    human: Option<PyArrayLike2<'py, f64>>,
+    clusters: PyArrayLike1<'py, usize>,
+    confidence_level: f64,
+    simultaneous: bool,
+) -> PyResult<(
+    Bound<'py, PyArray1<f64>>,
+    RanksPy<'py>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+)> {
+    let scores = ItemScores {
+        scores: scores.as_array(),
+        denominators: denominators.as_ref().map(|values| values.as_array()),
+        human: human.as_ref().map(|values| values.as_array()),
+        clusters: Some(clusters.as_array()),
+    };
+    let result = leaderboard(&scores, confidence_level, simultaneous)?;
+
+    Ok((
+        result.scores.into_pyarray(py),
+        ranks_py(py, result.ranks),
+        result.low.into_pyarray(py),
+        result.high.into_pyarray(py),
+    ))
+}
+
 /// Returns the ranks as `rank_covariance` does, the lower and upper bounds, and the share of missing draws.
 #[pyfunction(name = "rank_draws")]
 #[pyo3(signature = (scores, draws, n_clusters, confidence_level, simultaneous))]
@@ -645,9 +679,10 @@ mod brzo {
     use super::{
         alpha_bootstrap_pyo3, alpha_confidence_interval_pyo3, alpha_effective_clusters_pyo3,
         alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3, bradley_terry_pyo3, compared_pyo3,
-        counting_pyo3, covariance_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, matrices_pyo3,
-        newman_pyo3, next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3, rank_covariance_pyo3,
-        rank_draws_pyo3, separation_pyo3, tie_parameter_exists_pyo3, weakly_linked_pyo3,
+        counting_pyo3, covariance_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, leaderboard_pyo3,
+        matrices_pyo3, newman_pyo3, next_pairs_pyo3, pagerank_pyo3, pairwise_scores_pyo3,
+        rank_covariance_pyo3, rank_draws_pyo3, separation_pyo3, tie_parameter_exists_pyo3,
+        weakly_linked_pyo3,
     };
 
     /// The version of the Rust core.
