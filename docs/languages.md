@@ -20,15 +20,15 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | [Leaderboards of per-item scores](leaderboard.md#scores-per-item), also corrected by human scores | ✓ | ✓ | ✓ |
 | Covariance of any method except Elo | ✓ | ✓ | ✓ |
 | Bootstrap of pairwise rankings | ✓ | ✓ | ✓² |
+| [Judge check](judges.md) | ✓ | ✓ | ✓ |
 | Tables to pairs | ✓ | | |
-| Judge check | ✓ | | |
 | Command line and web app | ✓ | | |
 
 ¹ Standard errors are a diagonal covariance.
 
 ² Percentile and basic intervals; BCa needs SciPy and is only in Python.
 
-The features only in Python prepare the data, or are thin layers over the methods, built on NumPy, SciPy and pandas.
+The features only in Python prepare the data or are shells around the methods.
 
 ## Rust
 
@@ -66,7 +66,7 @@ fn main() -> Result<(), evalica::Error> {
 
 `method::bootstrap` refits a method on resamples, and `covariance::covariance` gives the scores of any method except Elo with their covariance; for Bradley–Terry and Newman, their logarithms. `leaderboard::rank_covariance` and `leaderboard::rank_draws` turn a covariance or bootstrap draws into rank intervals. Every function returns `Result<_, evalica::Error>`. The full API, with more examples, is on [docs.rs](https://docs.rs/evalica).
 
-`scores::leaderboard` ranks models by their [scores on every item](leaderboard.md#scores-per-item), and `alpha::alpha_confidence_interval_from_factorized` gives [Krippendorff's alpha with its interval](alpha.md#confidence-interval).
+`scores::leaderboard` ranks models by their [scores on every item](leaderboard.md#scores-per-item), and `alpha::alpha_confidence_interval_from_factorized` gives [Krippendorff's alpha with its interval](alpha.md#confidence-interval). `judge::judge_check` tests whether an LLM judge can [replace the annotators](judges.md#testing-a-judge).
 
 ## JavaScript
 
@@ -74,7 +74,7 @@ fn main() -> Result<(), evalica::Error> {
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance`, `leaderboard`, `nextPairs`, `indexing`, `lint.comparisons`, `lint.scores` and `lint.ratings`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance`, `leaderboard`, `judgeCheck`, `nextPairs`, `indexing`, `lint.comparisons`, `lint.scores` and `lint.ratings`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
 
 ```javascript
 const { Winner, bradleyTerry } = require("evalica");
@@ -185,6 +185,8 @@ Eight votes are too few to separate three items, so every rank spans 1 to 3, as 
 ### Agreement
 
 `alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing; its options are `distance`, `clusters` and `confidenceLevel`. `alphaBootstrap` takes the same ratings and gives the interval by resampling; its options are `distance`, `clusters`, `nResamples`, `confidenceLevel` and `randomState`.
+
+`judgeCheck(judge, humans, annotators)` tests whether an LLM judge can [replace the annotators](judges.md#testing-a-judge), as `judge_check` in Python. It takes the human labels annotator by annotator, with `null` or `NaN` for a missing one; its options are `scoring`, `epsilon`, `q` and `minItems`.
 
 ### Next Pairs
 

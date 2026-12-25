@@ -9,6 +9,7 @@ use crate::checks::{
 };
 use crate::covariance::{covariance, effective_clusters, few_clusters};
 use crate::error::Error;
+use crate::judge::{JudgeOptions, judge_check};
 use crate::leaderboard::{Ranks, next_pairs, rank_covariance, rank_draws};
 use crate::lint;
 use crate::method::{
@@ -153,6 +154,18 @@ export interface LintScoresOptions {
 
 /** The options of `leaderboard`. */
 export interface LeaderboardOptions extends LintScoresOptions, ResultRankIntervalsOptions {}
+
+/** The options of `judgeCheck`. */
+export interface JudgeCheckOptions {
+    /** How a label is compared with the other humans: the share of equal labels, or the negative root mean squared difference. */
+    scoring?: "accuracy" | "neg_rmse";
+    /** The allowed advantage of the humans, at least 0 and below 1; 0.2 by default. */
+    epsilon?: number;
+    /** The false discovery rate, between 0 and 1; 0.05 by default. */
+    q?: number;
+    /** The annotators with fewer items are skipped; 30 by default. */
+    minItems?: number;
+}
 
 /** What is wrong with the data. */
 export interface Problem {
@@ -1553,6 +1566,83 @@ pub fn leaderboard_wasm(
         result.high.to_vec(),
         result.missing.to_vec(),
     ))
+}
+
+/// The result of the alternative annotator test, with one value per tested annotator.
+#[wasm_bindgen(getter_with_clone)]
+#[derive(Debug, PartialEq)]
+pub struct JudgeCheck {
+    /// Whether the judge can replace the humans: the winning rate is at least 0.5.
+    pub passed: bool,
+    /// The share of the tested annotators that the judge can replace.
+    #[wasm_bindgen(js_name = "winningRate")]
+    pub winning_rate: f64,
+    /// How often the judge agrees with the other humans at least as well as an annotator, averaged.
+    pub advantage: f64,
+    /// The indices of the tested annotators.
+    pub annotators: Vec<usize>,
+    /// The numbers of items that they were tested on.
+    pub items: Vec<usize>,
+    /// How often the judge matches the other humans at least as well as the annotator does.
+    #[wasm_bindgen(js_name = "judgeAdvantage")]
+    pub judge_advantage: Vec<f64>,
+    /// How often the annotator matches the other humans at least as well as the judge does.
+    #[wasm_bindgen(js_name = "humanAdvantage")]
+    pub human_advantage: Vec<f64>,
+    /// The p-values before the correction for the number of the annotators.
+    #[wasm_bindgen(js_name = "pValue")]
+    pub p_value: Vec<f64>,
+    /// 1 for every annotator that the judge can replace, and 0 for the others.
+    pub replaced: Vec<u8>,
+    /// The indices of the annotators with fewer than `minItems` items, who are not tested.
+    pub skipped: Vec<usize>,
+}
+
+/// Checks whether the judge can replace the human annotators, as `evalica.judge_check` in Python.
+///
+/// The `judge` has one label per item, and the `humans` go annotator by annotator, with `null` or `NaN` for a missing
+/// label. The labels are numbers; `indexing` makes them of names, such as `indexing(labels, []).xs`.
+///
+/// # Errors
+///
+/// Throws an `Error` named after the Python exception when an option is invalid, the lengths do not match,
+/// or no annotator has enough items.
+#[wasm_bindgen(js_name = "judgeCheck")]
+pub fn judge_check_wasm(
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number | null>")] judge: &Numbers,
+    #[wasm_bindgen(unchecked_param_type = "ArrayLike<number | null>")] humans: &Numbers,
+    #[wasm_bindgen(js_name = "annotators")] n_annotators: usize,
+    #[wasm_bindgen(unchecked_optional_param_type = "JudgeCheckOptions")] options: &JsValue,
+) -> Result<JudgeCheck, Error> {
+    let mut options = Options::new(options)?;
+    let default = JudgeOptions::default();
+    let test = JudgeOptions {
+        scoring: options
+            .text("scoring")?
+            .map_or(Ok(default.scoring), |name| name.parse())?,
+        epsilon: options.number("epsilon")?.unwrap_or(default.epsilon),
+        q: options.number("q")?.unwrap_or(default.q),
+        min_items: options.count("minItems")?.unwrap_or(default.min_items),
+    };
+    options.finish()?;
+
+    let judge = judge.read("judge")?;
+    let humans = Array2::from_shape_vec((n_annotators, judge.len()), humans.read("humans")?)?;
+    let result = judge_check(&ArrayView1::from(&judge), &humans.view(), &test)?;
+    let tests = &result.annotators;
+
+    Ok(JudgeCheck {
+        passed: result.passed,
+        winning_rate: result.winning_rate,
+        advantage: result.advantage,
+        annotators: tests.iter().map(|test| test.annotator).collect(),
+        items: tests.iter().map(|test| test.items).collect(),
+        judge_advantage: tests.iter().map(|test| test.judge_advantage).collect(),
+        human_advantage: tests.iter().map(|test| test.human_advantage).collect(),
+        p_value: tests.iter().map(|test| test.p_value).collect(),
+        replaced: tests.iter().map(|test| test.replaced.into()).collect(),
+        skipped: result.skipped,
+    })
 }
 
 /// The pairs to compare next, as element indices.
@@ -3089,6 +3179,69 @@ mod tests {
                 .unwrap_err(),
             value("unknown option \"cluster\"")
         );
+    }
+
+    #[wasm_bindgen_test]
+    fn test_judge_check() {
+        // evalica.judge_check(judge, humans, scoring="neg_rmse", min_items=5) in Python
+        let judge = js(&[0.0, 0.0, 1.0, 0.0, 0.0]);
+        let mut humans = [Some(0.0); 20];
+        humans[0] = Some(1.0);
+        humans[15..19].fill(None);
+        let humans = list(&humans);
+        let options = options! { scoring: "neg_rmse", minItems: 5 };
+        let result = judge_check_wasm(&judge, &humans, 4, &options).unwrap();
+
+        assert!(!result.passed);
+        assert_eq!(result.winning_rate, 0.0);
+        assert_abs_diff_eq!(result.advantage, 0.8, epsilon = 1e-12);
+        assert_eq!(result.annotators, [0, 1, 2]);
+        assert_eq!(result.items, [5, 5, 5]);
+        assert_eq!(result.judge_advantage, [0.8, 0.8, 0.8]);
+        assert_eq!(result.human_advantage, [0.8, 1.0, 1.0]);
+        assert_abs_diff_eq!(result.p_value[0], 0.276_129_807_046_923_6, epsilon = 1e-12);
+        assert_eq!(result.replaced, [0, 0, 0]);
+        assert_eq!(result.skipped, [3]);
+
+        let same = js(&[1.0; 90]);
+        assert!(
+            judge_check_wasm(&js(&[1.0; 30]), &same, 3, &NONE)
+                .unwrap()
+                .passed
+        );
+    }
+
+    #[wasm_bindgen_test]
+    fn test_judge_checks() {
+        let error = |judge: &[f64], annotators, options| {
+            judge_check_wasm(&js(judge), &js(&[1.0; 4]), annotators, &options).unwrap_err()
+        };
+
+        for (options, message) in [
+            (
+                options! { scoring: "f1" },
+                "scoring must be 'accuracy' or 'neg_rmse'",
+            ),
+            (
+                options! { epsilon: 1.0 },
+                "epsilon must be at least 0 and below 1",
+            ),
+            (options! { q: 0.0 }, "q must be between 0 and 1"),
+            (
+                options! { minItems: 1 },
+                "min_items must be an integer of at least 2",
+            ),
+            (options! { min: 1 }, "unknown option \"min\""),
+        ] {
+            assert_eq!(error(&[1.0; 2], 2, options), value(message));
+        }
+
+        assert_eq!(
+            error(&[1.0, f64::INFINITY], 2, options! { scoring: "neg_rmse" }),
+            value("neg_rmse needs labels between -1e150 and 1e150")
+        );
+        assert_eq!(error(&[1.0; 3], 2, NONE), Error::LengthMismatch);
+        assert_eq!(error(&[1.0; 2], 2, NONE).name(), "InsufficientDataError");
     }
 
     #[wasm_bindgen_test]

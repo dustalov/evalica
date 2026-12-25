@@ -6,6 +6,107 @@ Three questions come up when people or models label data:
 - Can an LLM judge replace the annotators? Use `judge_check`. It needs items labelled by at least two humans.
 - The judge labelled everything, but humans labelled only a random subset. What are the scores? Pass both to `leaderboard(judge_scores, human=human_scores)`. This works with one human label per item.
 
+## Testing a Judge
+
+Three people and a judge marked 36 answers as right, `1`, or wrong, `0`. The judge differs from the people about as often as they do from each other:
+
+::::{tab-set}
+:sync-group: language
+
+:::{tab-item} Python
+:sync: python
+
+```pycon
+>>> import pandas as pd
+>>> from evalica import judge_check
+>>> humans = pd.DataFrame(
+...     [
+...         [1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1] * 3,
+...         [1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1] * 3,
+...         [1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1] * 3,
+...     ],
+...     index=["ann", "bob", "cat"],
+... )
+>>> judge = pd.Series([1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1] * 3)
+>>> result = judge_check(judge, humans)
+>>> result.passed
+True
+>>> result.annotators.round(3)
+           items  judge_advantage  human_advantage  p_value  replaced
+annotator                                                            
+ann           36            0.917            1.000    0.022      True
+bob           36            0.917            0.917    0.006      True
+cat           36            0.917            0.917    0.006      True
+
+```
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```rust
+use evalica::{JudgeOptions, judge::judge_check, ndarray::{Array1, Array2}};
+
+fn main() -> Result<(), evalica::Error> {
+    let annotators = ["ann", "bob", "cat"];
+    // one row per annotator, one column per answer; NaN is a missing label
+    let humans = [
+        [1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
+        [1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
+    ];
+    let humans = Array2::from_shape_vec((3, 36), humans.concat())?;
+    let judge = Array1::from([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0].repeat(3));
+
+    let result = judge_check(&judge.view(), &humans.view(), &JudgeOptions::default())?;
+
+    println!("{}", result.passed);
+    for test in &result.annotators {
+        println!("{} {:.3} {}", annotators[test.annotator], test.p_value, test.replaced);
+    }
+    // true
+    // ann 0.022 true
+    // bob 0.006 true
+    // cat 0.006 true
+
+    Ok(())
+}
+```
+:::
+
+:::{tab-item} JavaScript
+:sync: javascript
+
+```javascript
+const { judgeCheck } = require("evalica");
+
+const annotators = ["ann", "bob", "cat"];
+const repeat = (labels) => [...labels, ...labels, ...labels];
+// one row per annotator, one column per answer; null is a missing label
+const humans = [
+    repeat([1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1]),
+    repeat([1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1]),
+    repeat([1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1]),
+];
+const judge = repeat([1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1]);
+
+const result = judgeCheck(judge, humans.flat(), annotators.length);
+
+console.log(result.passed);
+result.annotators.forEach((annotator, i) =>
+    console.log(annotators[annotator], result.pValue[i].toFixed(3), result.replaced[i] === 1));
+// true
+// ann 0.022 true
+// bob 0.006 true
+// cat 0.006 true
+```
+:::
+::::
+
+Each person is left out in turn. The judge matches the other two at least as well as this person does on 92% of the answers, so it can replace all three, and it passes when it can replace at least half of them.
+
+Python compares any labels; in Rust and JavaScript, number them first, for example with [`indexing`](languages.md). For grades, such as 1 to 5, `scoring="neg_rmse"` counts how far a label is from the others, not only whether it is equal.
+
 ## What It Assumes
 
 `judge_check` is the alternative annotator test of [Calderon et al. (2025)](https://aclanthology.org/2025.acl-long.782/). It leaves out one annotator at a time and asks whether the judge matches the remaining humans at least as often as this annotator does.

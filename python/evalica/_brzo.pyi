@@ -21,6 +21,7 @@ __all__ = [
     "eigen",
     "elo",
     "indices",
+    "judge_check",
     "leaderboard",
     "matrices",
     "newman",
@@ -186,6 +187,19 @@ def elo(
 def indices(indices: Any, total: SupportsIndex) -> Incomplete:
     """
     Converts the indices to an array and checks that they are below `total`.
+    """
+
+def judge_check(
+    judge: Incomplete,
+    humans: Incomplete,
+    scoring: str,
+    epsilon: SupportsFloat | SupportsIndex,
+    q: SupportsFloat | SupportsIndex,
+    min_items: SupportsIndex,
+) -> tuple[tuple[Incomplete, Incomplete, Incomplete, Incomplete], Incomplete, Incomplete]:
+    """
+    Returns the items, the advantages of the judge and the human and the p-value of every tested annotator,
+    whether the judge replaces them, and the positions of the skipped annotators.
     """
 
 def leaderboard(

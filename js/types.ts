@@ -8,6 +8,7 @@ import {
     bootstrap,
     bradleyTerry,
     covariance,
+    judgeCheck,
     leaderboard,
     lint,
     rankIntervals,
@@ -29,6 +30,8 @@ const draws = bootstrap(Method.elo({ k: 32 }), xs, ys, winners, 3, { randomState
 export const better = rankIntervals(draws.scores, draws.distribution).better;
 
 export const board: RankIntervals = leaderboard([1, 0, null, 1], 2, 2, { human: [1, 0, null, null], simultaneous: false });
+
+export const passed: boolean = judgeCheck([1, 0], [1, 0, 1, null], 2, { scoring: "neg_rmse", minItems: 2 }).passed;
 
 export const findings: Finding[] = [...lint.comparisons(xs, ys, winners, 3), ...lint.scores([1, 0, null, 1], 2, 2)];
 export const agreement: number = alpha([0, 0, 1, 1], [1, 2], 2, 2, { distance: "ordinal" }).alpha;

@@ -1036,6 +1036,7 @@ def test_options_are_keyword_only() -> None:
 
 X2 = (["a", "b"], ["b", "a"], [Winner.X, Winner.Y])
 BOARD = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0])
+JUDGED = (pd.Series([1, 2]), pd.DataFrame([[1, 2], [1, 2]]))
 
 ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     "negative weight": (
@@ -1360,6 +1361,36 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         partial(evalica.matrices, (2**64,), [0], [Winner.X], index=pd.Index(["a"])),
         IndexError,
         "index out of range",
+    ),
+    "judge scoring": (
+        partial(evalica.judge_check, *JUDGED, scoring=cast("Any", "f1")),
+        ValueError,
+        "scoring must be 'accuracy' or 'neg_rmse'",
+    ),
+    "judge epsilon": (
+        partial(evalica.judge_check, *JUDGED, epsilon=1.0),
+        ValueError,
+        "epsilon must be at least 0 and below 1",
+    ),
+    "judge discovery rate": (
+        partial(evalica.judge_check, *JUDGED, q=0.0),
+        ValueError,
+        "q must be between 0 and 1",
+    ),
+    "judge items": (
+        partial(evalica.judge_check, *JUDGED, min_items=1),
+        ValueError,
+        "min_items must be an integer of at least 2",
+    ),
+    "too few items to judge": (
+        partial(evalica.judge_check, *JUDGED),
+        evalica.InsufficientDataError,
+        "no annotator has 30 items with a judge label and another human label; lower min_items",
+    ),
+    "infinite label": (
+        partial(evalica.judge_check, pd.Series([1, np.inf]), JUDGED[1], scoring="neg_rmse"),
+        ValueError,
+        "neg_rmse needs labels between -1e150 and 1e150",
     ),
 }
 
