@@ -19,7 +19,6 @@ from ._errors import FewDrawsWarning, InsufficientDataError, SmallSampleWarning,
 from ._inputs import (
     FEW_CLUSTERS,
     _check_confidence_level,
-    check_positive,
     warn,
 )
 from ._rankings import BradleyTerryResult, NewmanResult
@@ -27,8 +26,6 @@ from ._solver import SOLVER, _brzo, _check_solver
 from ._uncertainty import BootstrapResult, CovarianceResult, float_series
 
 if TYPE_CHECKING:
-    from collections.abc import Collection, Hashable
-
     from ._solver import SolverName
 
 Basis = Literal["covariance", "draws", "summaries"]
@@ -357,140 +354,6 @@ def _board(
         basis=basis,
         solver=solver,
     )
-
-
-def next_pairs(
-    board: Leaderboard,
-    *,
-    top: int,
-    index: pd.Index | Collection[Hashable] | None = None,
-    size: int = 1,
-    random_state: int | np.random.Generator | None = None,
-    solver: SolverName = SOLVER,
-) -> pd.DataFrame:
-    """
-    Choose the pairs to compare next, so that the comparisons settle which elements are the top best.
-
-    An element is undecided when its rank interval crosses the border between rank top and top + 1.
-    The elements of index missing from the board count against the ranks of the others: with a
-    of them, an element can rank as low as rank_high + a, and a missing element anywhere from 1
-    to the size of index. Each pair is two different undecided elements drawn uniformly. Racing
-    stops comparing a pair once both of its elements are known to be in or out of the top
-    (Busa-Fekete et al., 2013); this rule stops once either is. A single undecided element meets
-    a uniformly random other element. With no undecided elements, the top is found and no pairs
-    come back. Which element is x is random.
-
-    The rank intervals hold for one look at the comparisons, and every round of this rule is another look
-    (Armitage et al., 1969). To keep the error over at most K rounds, by the inequality of Bonferroni, rank
-    with `confidence_level=1 - 0.05 / K`. This is approximate, as the earlier results also decide which pairs come
-    next, which can bias the scores (Nie et al., 2018). Confirm a decision that matters on new comparisons:
-
-        >>> board = rank_intervals(covariance(bradley_terry, xs, ys, winners), confidence_level=1 - 0.05 / 20)
-        >>> next_pairs(board, top=5, index=models, size=10)
-
-    Quote:
-        Busa-Fekete, R., Szörényi, B., Cheng, W., Weng, P., Hüllermeier, E.: Top-k Selection based on
-        Adaptive Sampling of Noisy Preferences. Proceedings of ICML, 1094--1102 (2013).
-        https://proceedings.mlr.press/v28/busa-fekete13.html
-
-        Armitage, P., McPherson, C.K., Rowe, B.C.: Repeated Significance Tests on Accumulating Data.
-        Journal of the Royal Statistical Society. Series A 132(2), 235--244 (1969).
-        https://doi.org/10.2307/2343787
-
-        Nie, X., Tian, X., Taylor, J., Zou, J.: Why Adaptively Collected Data Have Negative Bias and How to Correct
-        for It (2018). https://arxiv.org/abs/1708.01977
-
-    Args:
-        board: The leaderboard with the rank intervals, such as from `rank_intervals`.
-        top: The number of the best elements to find.
-        index: All the elements that may be compared, including those missing from the board;
-            by default, the elements of the board.
-        size: The number of pairs to choose.
-        random_state: The random state.
-        solver: The solver.
-
-    Returns:
-        The table of size pairs with the columns x and y, or of none when the top is found.
-
-    """
-    labels = board.rank_low.index
-    if index is None:
-        index = labels
-    elif not isinstance(index, pd.Index):
-        index = pd.Index(list(index))
-    _check_index(index, labels)
-    check_positive("top", top)
-    check_positive("size", size)
-
-    _check_solver(solver)
-
-    rank_low = board.rank_low.to_numpy()
-    rank_high = board.rank_high.reindex(labels).to_numpy()
-
-    if not ((rank_low >= 1) & (rank_low <= rank_high) & (rank_high <= len(labels))).all():
-        msg = f"rank_low and rank_high must satisfy 1 <= rank_low <= rank_high <= {len(labels)}"
-        raise ValueError(msg)
-
-    present = index.get_indexer(labels).astype(np.uintp)
-    uniforms = np.random.default_rng(random_state).random((size, 2))
-    arguments = (len(index), present, rank_low.astype(np.uintp), rank_high.astype(np.uintp), top, uniforms)
-
-    if solver == "pyo3":
-        xs, ys = _brzo.next_pairs(*arguments)
-    else:
-        xs, ys = _choose_pairs(*arguments)
-
-    return pd.DataFrame({"x": index.take(xs), "y": index.take(ys)})
-
-
-def _check_index(index: pd.Index, labels: pd.Index) -> None:
-    if not index.is_unique:
-        msg = "index must have unique labels"
-        raise ValueError(msg)
-
-    if len(index) < 2:  # noqa: PLR2004
-        msg = "index must have at least two elements"
-        raise ValueError(msg)
-
-    lost = labels.difference(index, sort=False)
-
-    if len(lost) > 0:
-        msg = f"index has no {lost.tolist()}"
-        raise ValueError(msg)
-
-
-def _choose_pairs(
-    total: int,
-    present: npt.NDArray[np.uintp],
-    rank_low: npt.NDArray[np.uintp],
-    rank_high: npt.NDArray[np.uintp],
-    top: int,
-    uniforms: npt.NDArray[np.float64],
-) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp]]:
-    """Draw a pair per row of uniforms: the first picks x, the second y."""
-    low = np.ones(total, dtype=np.uintp)
-    high = np.full(total, total, dtype=np.uintp)
-    low[present] = rank_low
-    high[present] = rank_high + (total - len(present))
-    undecided = np.flatnonzero((low <= top) & (top < high))
-    xs, ys = [], []
-
-    if len(undecided) > 1:
-        for first, second in uniforms:
-            i = int(first * len(undecided))
-            j = int(second * (len(undecided) - 1))
-            j += j >= i
-            xs.append(undecided[i])
-            ys.append(undecided[j])
-    elif len(undecided) == 1:
-        for first, second in uniforms:
-            x = int(undecided[0])
-            y = int(second * (total - 1))
-            y += y >= x
-            xs.append(x if first < 0.5 else y)  # noqa: PLR2004
-            ys.append(y if first < 0.5 else x)  # noqa: PLR2004
-
-    return np.asarray(xs, dtype=np.uintp), np.asarray(ys, dtype=np.uintp)
 
 
 def leaderboard(

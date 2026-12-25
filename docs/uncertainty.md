@@ -13,7 +13,7 @@ No interval is right for every kind of data. These are the assumptions, when the
 | There are enough of them, and no few decide everything | hundreds of items, or 30 clusters or votes per model, or more | collect more | counts the [effective clusters](#dependent-items), widens the intervals, and warns when they are few |
 | A result is missing for a reason unrelated to the score | a random part of the runs was lost | count the [failures](#missing-results) as zero | reports the share as `missing` |
 | The order of the models does not depend on who votes, what is asked, or which models meet | the votes come from the users and prompts you care about, and every pair meets about as often | rank each group on its own | the intervals are for [this mix of votes](foundations.md#bradleyterry-and-newman), not for another |
-| The pairs were not chosen by hand to flatter a model | the pairs are random, or come from `next_pairs` | use Bradley–Terry, which allows for the strength of the opponents | cannot see it |
+| The pairs were not chosen by hand to flatter a model | the pairs are random, or follow a plan made before the first vote | use Bradley–Terry, which allows for the strength of the opponents | cannot see it |
 | The score you quote was not picked for being the highest | you named the model before looking | the winner's score is [too high on average](foundations.md#score-intervals-and-the-winner-s-curse); score it on new items | the rank intervals allow for it, `low` and `high` do not |
 | You look once | the leaderboard is computed when the data are complete | divide the error [between the looks](#looking-more-than-once) | cannot see it |
 | The human scores of a judged benchmark are right, and for a random subset of the items | the items were drawn before anyone saw them | label a new random subset; nothing fixes a wrong choice afterwards | warns when [they are few](#judges), cannot see how they were chosen |
@@ -259,7 +259,7 @@ The intervals hold for one look at the data. When you compute the leaderboard ag
 
 ```
 
-Decide in advance how many times you will look, and divide the error between the looks: with K of them, pass `confidence_level=1 - 0.05 / K`. Whatever the number of models, the probability of a false claim at any look is then at most 5%, by the inequality of Bonferroni, as long as the intervals of every look are right on their own. Otherwise, look once, at the end. With `next_pairs`, every round is a look, and the earlier votes also decide which pairs come next, for which this argument is [not enough](foundations.md#collecting-until-it-is-clear).
+Decide in advance how many times you will look, and divide the error between the looks: with K of them, pass `confidence_level=1 - 0.05 / K`. Whatever the number of models, the probability of a false claim at any look is then at most 5%, by the inequality of Bonferroni, as long as the intervals of every look are right on their own. Otherwise, look once, at the end. If the earlier votes also decide which pairs come next, this argument is [not enough](foundations.md#collecting-until-it-is-clear).
 
 ## Few Comparisons
 

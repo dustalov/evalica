@@ -126,7 +126,6 @@ Every function and option is shown on public data. The case studies use data fro
 | Do my annotators agree beyond chance? | `alpha`, `alpha_confidence_interval`, `alpha_bootstrap`, the four distances | [Same Words](case-studies/same-words.ipynb) (2026), [Puzzling-Bench](case-studies/puzzling-bench.ipynb) (2026), [MT-Bench](case-studies/mt-bench.ipynb) (2023), [Measuring Agreement](agreement.md) | crowd workers and experts; three LLM judges and four people on the same answers; Krippendorff's own example gives all four distances |
 | Can an LLM judge replace the annotators? | `judge_check` with `epsilon` | [Same Words](case-studies/same-words.ipynb) (2026), [Puzzling-Bench](case-studies/puzzling-bench.ipynb) (2026), [MT-Bench](case-studies/mt-bench.ipynb) (2023) | crowd workers, `epsilon=0.1`, and experts, `epsilon=0.2`; three judges tested on one human audit |
 | How do I correct a judge with a few human labels? | `leaderboard(..., human=...)` | [Same Words](case-studies/same-words.ipynb) (2026), [MT-Bench](case-studies/mt-bench.ipynb) (2023) | one quantity with a biased judge; six models judged by GPT-4 and by people, where GPT-4 favours itself |
-| Which pairs should be compared next? | `next_pairs` with `top` and `index` | [Next Pairs](case-studies/next-pairs.ipynb) (2025) | LMArena's votes replayed pair by pair, where the 5th and the 6th model are close |
 | How do I control for style? | `indexing`, `rank_intervals` with `cov` | [Style Control](case-studies/style-control.ipynb) (2025) | LMArena's votes with the length and markdown of every answer |
 | Why are the methods right, and when are they not? | | [Statistical Foundations](foundations.md) | every method with its sources, its assumptions and its limits |
 | What can no interval fix? | | [AlpacaEval 2.0](case-studies/alpaca-eval.ipynb) (2024) | the judge prefers longer answers and can be gamed |
@@ -172,7 +171,6 @@ case-studies/same-words
 case-studies/mt-bench
 case-studies/alpaca-eval
 case-studies/style-control
-case-studies/next-pairs
 case-studies/enough-data
 case-studies/open-llm-leaderboard
 ```

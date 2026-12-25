@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import dataclasses
 import itertools
 import re
 import warnings
 from decimal import Decimal
 from functools import partial
-from typing import TYPE_CHECKING, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, TypeAlias
 
 import hypothesis.strategies as st
 import numpy as np
@@ -1188,98 +1187,3 @@ def test_rank_intervals_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(evalica.SolverError):
         evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0], solver="pyo3")
-
-
-class PairProblem(NamedTuple):
-    board: evalica.Leaderboard
-    elements: pd.Index
-
-
-@st.composite
-def pair_problems(draw: st.DrawFn) -> PairProblem:
-    n = draw(st.integers(2, 7))
-    absent = draw(st.integers(0, 2))
-    labels = [f"m{i}" for i in range(n)]
-    scores = draw(arrays(np.float64, n, elements=st.floats(-5, 5)))
-    stderr = draw(arrays(np.float64, n, elements=st.floats(0.01, 2)))
-    board = evalica.rank_intervals(pd.Series(scores, index=labels), stderr=stderr)
-    index = pd.Index([f"m{i}" for i in draw(st.permutations(range(n + absent)))])
-    return PairProblem(board, index)
-
-
-def _undecided(board: evalica.Leaderboard, index: pd.Index, top: int) -> set[str]:
-    missing = len(index) - len(board.scores)
-    low = board.rank_low.reindex(index, fill_value=1)
-    high = (board.rank_high + missing).reindex(index, fill_value=len(index))
-    return set(index[(low <= top) & (top < high)])
-
-
-@pytest.mark.parametrize("solver", ["naive", "pyo3"])
-@given(data=pair_problems(), size=st.integers(1, 10), top=st.integers(1, 9), seed=st.integers(0, 2**32 - 1))
-def test_next_pairs_contract(data: PairProblem, size: int, top: int, seed: int, solver: SolverName) -> None:
-    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
-        pytest.skip("Rust extension is not available")
-
-    pairs = evalica.next_pairs(data.board, top=top, index=data.elements, size=size, random_state=seed, solver=solver)
-    undecided = _undecided(data.board, data.elements, top)
-
-    assert list(pairs.columns) == ["x", "y"]
-    assert len(pairs) == (size if undecided else 0)
-    assert (pairs.x != pairs.y).all()
-    assert set(pairs.x) | set(pairs.y) <= set(data.elements)
-
-    for x, y in pairs.itertuples(index=False):
-        assert {x, y} <= undecided if len(undecided) > 1 else bool({x, y} & undecided)
-
-    pd.testing.assert_frame_equal(
-        pairs,
-        evalica.next_pairs(data.board, top=top, index=data.elements, size=size, random_state=seed, solver=solver),
-    )
-
-
-@pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
-@given(data=pair_problems(), size=st.integers(1, 10), top=st.integers(1, 9), seed=st.integers(0, 2**32 - 1))
-def test_solvers_agree_on_pairs(data: PairProblem, size: int, top: int, seed: int) -> None:
-    naive, pyo3 = (
-        evalica.next_pairs(data.board, top=top, index=data.elements, size=size, random_state=seed, solver=solver)
-        for solver in ("naive", "pyo3")
-    )
-
-    pd.testing.assert_frame_equal(pyo3, naive)
-
-
-def test_next_pairs_stay_on_the_border() -> None:
-    board = evalica.rank_intervals(pd.Series([3.0, 2.9, 1.0, 0.0], index=["a", "b", "c", "d"]), stderr=[0.1] * 4)
-    pairs = evalica.next_pairs(board, top=1, size=20, random_state=0)
-
-    assert set(pairs.x) | set(pairs.y) == {"a", "b"}
-    assert evalica.next_pairs(board, top=2, size=20, random_state=0).empty
-
-
-def test_next_pairs_bring_new_elements() -> None:
-    board = evalica.rank_intervals(pd.Series([3.0, 0.0], index=["a", "b"]), stderr=[0.1, 0.1])
-    pairs = evalica.next_pairs(board, top=1, index=pd.Index(["a", "b", "c"]), size=20, random_state=0)
-
-    assert set(pairs.x) | set(pairs.y) == {"a", "c"}
-    assert evalica.next_pairs(board, top=3, index=["a", "b", "c"], size=20, random_state=0).empty
-
-
-@pytest.mark.parametrize("solver", ["naive", "pyo3"])
-def test_next_pairs_meet_a_lone_element(solver: SolverName) -> None:
-    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
-        pytest.skip("Rust extension is not available")
-
-    board = evalica.rank_intervals(pd.Series([3.0, 0.0], index=["a", "b"]), stderr=[0.1, 0.1])
-    lone = dataclasses.replace(board, rank_high=pd.Series([2, 2], index=["a", "b"]))
-    pairs = evalica.next_pairs(lone, top=1, size=20, random_state=0, solver=solver)
-
-    assert len(pairs) == 20
-    assert set(pairs.x) == set(pairs.y) == {"a", "b"}
-
-
-def test_next_pairs_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    board = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0])
-    monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
-
-    with pytest.raises(evalica.SolverError):
-        evalica.next_pairs(board, top=1, solver="pyo3")

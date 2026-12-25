@@ -43,7 +43,7 @@ from ._errors import (
 )
 from ._inputs import WINNERS, Winner, indexing
 from ._judge import JudgeCheck, judge_check
-from ._leaderboard import Leaderboard, leaderboard, next_pairs, rank_intervals
+from ._leaderboard import Leaderboard, leaderboard, rank_intervals
 from ._rankings import (
     AverageWinRateResult,
     BradleyTerryResult,
@@ -162,7 +162,6 @@ __all__ = [
     "lint",
     "matrices",
     "newman",
-    "next_pairs",
     "pagerank",
     "pairwise_frame",
     "pairwise_scores",
