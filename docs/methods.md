@@ -1,15 +1,15 @@
 # Choosing a Pairwise Method
 
-All the pairwise methods take the same input: who was compared with whom, and who won. They differ in what they assume and in what they can tell you about uncertainty. The reference lists every option of [`bradley_terry` and `newman`](bradley-terry.md), [`elo`](elo.md), [`counting` and `average_win_rate`](counting.md), [`eigen` and `pagerank`](linalg.md), and [`covariance` and `bootstrap`](covariance.md).
+All the pairwise methods take the same input: who was compared with whom, and who won. They differ in what they assume and in what they can tell you about uncertainty. [Statistical Foundations](foundations.md) says why each is right, and when it is not. The reference lists every option of [`bradley_terry` and `newman`](bradley-terry.md), [`elo`](elo.md), [`counting` and `average_win_rate`](counting.md), [`eigen` and `pagerank`](linalg.md), and [`covariance` and `bootstrap`](covariance.md).
 
 | Method | What it assumes | Order of votes matters | Intervals | Use it for |
 |---|---|:---:|---|---|
 | `bradley_terry` | P(i beats j) = s{sub}`i` / (s{sub}`i` + s{sub}`j`) | no | closed form, or bootstrap | the default |
 | `newman` | Bradley–Terry with a tie parameter | no | closed form, or bootstrap | data with many ties |
 | `elo` | ratings drift as games are played | yes | bootstrap | streams of games, where recency matters |
-| `counting` | nothing: the number of wins | no | closed form, or bootstrap | a baseline |
-| `average_win_rate` | nothing: the mean win rate over the opponents met | no | closed form, or bootstrap with many votes per pair | a baseline |
-| `eigen`, `pagerank` | beating strong opponents counts more | no | closed form, or bootstrap | graphs of comparisons, such as tournaments |
+| `counting` | every model was shown equally often | no | closed form, or bootstrap | a baseline |
+| `average_win_rate` | every model met the same opponents | no | closed form, or bootstrap with many votes per pair | a baseline |
+| `eigen`, `pagerank` | beating strong opponents counts more, and every model has about as many votes | no | closed form, or bootstrap | graphs of comparisons, such as tournaments |
 
 ## Start with Bradley–Terry
 
@@ -40,11 +40,47 @@ Both methods place two groups of models relative to each other only by the votes
 
 Elo updates the ratings after every game, so the last games weigh more than the first. That is the point for chess players, whose skill changes. A model does not change between votes, and then Elo's dependence on the order is noise: shuffling the same votes changes the ranks ([Boubdir et al., 2023](https://aclanthology.org/2023.gem-1.28/)). In the [WebDev Arena case study](case-studies/webdev-arena.ipynb), Elo puts the 5th model by Bradley–Terry first, and five shuffles of the same votes move the ranks below it. Use Elo for a stream of games, and set its `k` for how fast the ratings should move.
 
+### A New Model
+
+A new model starts with the average rating and needs time to climb. Its interval does not know this: it tells how much the rating varies, not how far it still has to go. `pagerank` has the same problem for another reason, as its scores grow with the number of votes. Here, four models have 4,000 votes, and a fifth, which is the best, joins with 20 or 1,000. How often is it called clearly worse than some other model?
+
+```pycon
+>>> import warnings
+>>> import numpy as np
+>>> from scipy.special import expit
+>>> from evalica import Winner, bootstrap, bradley_terry, covariance, elo, pagerank, rank_intervals
+>>> rng = np.random.default_rng(0)
+>>> strengths = np.array([0, 1, 2, 3, 3.5])
+>>> def wrongly_worse(new_votes):
+...     claims = {"elo": 0, "pagerank": 0, "bradley_terry": 0}
+...     for _ in range(20):
+...         xs = np.append(rng.integers(0, 4, 4000), np.full(new_votes, 4))
+...         ys = np.append((xs[:4000] + rng.integers(1, 4, 4000)) % 4, rng.integers(0, 4, new_votes))
+...         votes = rng.permutation(len(xs))  # the new model plays among the others
+...         xs, ys = xs[votes], ys[votes]
+...         winners = np.where(rng.random(len(xs)) < expit(strengths[xs] - strengths[ys]), Winner.X, Winner.Y)
+...         results = {
+...             "elo": bootstrap(elo, xs, ys, winners, n_resamples=200, random_state=0),
+...             "pagerank": covariance(pagerank, xs, ys, winners),
+...             "bradley_terry": covariance(bradley_terry, xs, ys, winners, smoothing=0.01),
+...         }
+...         for name, result in results.items():
+...             claims[name] += int(rank_intervals(result).rank_low[4] > 1)
+...     return {name: count / 20 for name, count in claims.items()}
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore")
+...     {new_votes: wrongly_worse(new_votes) for new_votes in [20, 1000]}
+{20: {'elo': 1.0, 'pagerank': 1.0, 'bradley_terry': 0.0}, 1000: {'elo': 0.0, 'pagerank': 1.0, 'bradley_terry': 0.0}}
+
+```
+
+With `k=4`, the default, Elo needs hundreds of votes to find the place of a model; a larger `k` is faster and noisier. Bradley–Terry has no such delay: its interval for the new model is wide and contains the truth.
+
 ## Baselines and Graphs
 
 `counting` and `average_win_rate` are easy to explain, but a model that met only weak opponents looks strong. They are a sanity check: if they disagree a lot with Bradley–Terry, look at who was paired with whom.
 
-`eigen` ([Bonacich, 1987](https://doi.org/10.1086/228631)) and `pagerank` ([Brin and Page, 1998](https://doi.org/10.1016/S0169-7552(98)00110-X)) score a model by the scores of the models it beat. They give no probability of winning. Their scores also grow with the number of votes: in an arena with equally good models, a new one with few votes comes last, and its rank interval says so with confidence. The intervals measure the noise in the votes, not this. Use them when every model has about the same number of votes; otherwise, use Bradley–Terry.
+`eigen` ([Bonacich, 1987](https://doi.org/10.1086/228631)) and `pagerank` ([Brin and Page, 1998](https://doi.org/10.1016/S0169-7552(98)00110-X)) score a model by the scores of the models it beat. They give no probability of winning. Their scores also grow with the number of votes: a new model with few votes comes last, however good it is, and its rank interval [says so with confidence](#a-new-model). The intervals measure the noise in the votes, not this. Use them when every model has about the same number of votes; otherwise, use Bradley–Terry.
 
 ## Getting Intervals for Any Method
 
@@ -79,7 +115,7 @@ c         3          3
 
 ```
 
-For Bradley–Terry and Newman, the closed form is the sandwich covariance of a maximum-likelihood estimate. It uses what the votes did rather than what the model expects of them, so it stays right when the model is wrong, for example when which model wins depends on the prompt ([White, 1982](https://doi.org/10.2307/1912526)). For Bradley–Terry, it takes a few lines:
+For Bradley–Terry and Newman, the closed form is the sandwich covariance of a maximum-likelihood estimate. It uses what the votes did rather than what the model expects of them. So when the model is wrong, for example when three models beat each other in a circle, the standard errors are still right for the scores that the method finds ([White, 1982](https://doi.org/10.2307/1912526)). But these scores then depend on [which pairs met how often](foundations.md#bradleyterry-and-newman), and votes on the same prompt need [clusters](uncertainty.md#dependent-items). For Bradley–Terry, it takes a few lines:
 
 ```pycon
 >>> import numpy as np

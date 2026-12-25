@@ -319,7 +319,7 @@ def alpha_confidence_interval(
     Compute a confidence interval for Krippendorff's alpha in closed form.
 
     The standard error is the linearisation of Gwet (2015), Equation (7), for any distance. It differs from his
-    in three ways: the expected disagreement is Krippendorff's throughout, where he mixes it with a version for
+    in three ways: the observed agreement is Krippendorff's throughout, where he mixes it with a version for
     many units; the ordinal distance adds how every unit moves the ranks; and with clusters, the changes
     are summed within them. The interval is symmetric for Fisher's z = atanh(alpha) and not for alpha, so it stays
     between -1 and 1, and uses Student's t distribution, as Hughes (2022) recommends for alpha with few units.

@@ -291,7 +291,7 @@ ZeroWidthWarning: the interval has no width, which does not mean that alpha is c
 
 ```
 
-The same happens when every unit changes alpha equally, for example when all the units have the same ratings, and `leaderboard` warns in the same way about a model whose scores do not vary. Report alpha with the number of units then, or rate more units. Only alpha at −1 or below has no interval at all; it takes a custom distance, and `alpha_confidence_interval` raises a `ValueError`.
+The same happens when every unit changes alpha equally, for example when all the units have the same ratings, and `leaderboard` warns in the same way when none of the scores vary. Report alpha with the number of units then, or rate more units. Only alpha at −1 or below has no interval at all; it takes a custom distance, and `alpha_confidence_interval` raises a `ValueError`.
 
 ## Why the Bootstrap Resamples Whole Units
 

@@ -1,6 +1,6 @@
 # Reading a Leaderboard
 
-A leaderboard is a set of estimates. This page explains what Evalica's intervals mean, what they assume, and where they break. The [how-to guide](guide.md) shows the code.
+A leaderboard is a set of estimates. This page explains what Evalica's intervals mean, what they assume, and where they break. The [how-to guide](guide.md) shows the code, and [Statistical Foundations](foundations.md) says why the methods are right.
 
 ## What the Intervals Assume
 
@@ -12,18 +12,19 @@ No interval is right for every kind of data. These are the assumptions, when the
 | The items, or the votes, are independent | every question was written on its own; every user voted once | pass what they share as [clusters](#dependent-items) | cannot see it; without clusters, it takes them as independent |
 | There are enough of them, and no few decide everything | hundreds of items, or 30 clusters or votes per model, or more | collect more | counts the [effective clusters](#dependent-items), widens the intervals, and warns when they are few |
 | A result is missing for a reason unrelated to the score | a random part of the runs was lost | count the [failures](#missing-results) as zero | reports the share as `missing` |
-| The order of the models does not depend on who votes or what is asked | the votes come from the users and prompts you care about | rank each group on its own | the standard errors stay right, the scores are averages over the votes |
+| The order of the models does not depend on who votes, what is asked, or which models meet | the votes come from the users and prompts you care about, and every pair meets about as often | rank each group on its own | the intervals are for [this mix of votes](foundations.md#bradleyterry-and-newman), not for another |
 | The pairs were not chosen by hand to flatter a model | the pairs are random, or come from `next_pairs` | use Bradley–Terry, which allows for the strength of the opponents | cannot see it |
+| The score you quote was not picked for being the highest | you named the model before looking | the winner's score is [too high on average](foundations.md#score-intervals-and-the-winner-s-curse); score it on new items | the rank intervals allow for it, `low` and `high` do not |
 | You look once | the leaderboard is computed when the data are complete | divide the error [between the looks](#looking-more-than-once) | cannot see it |
 | The human scores of a judged benchmark are right, and for a random subset of the items | the items were drawn before anyone saw them | label a new random subset; nothing fixes a wrong choice afterwards | warns when [they are few](#judges), cannot see how they were chosen |
 
-[Annotators and Judges](judges.md#what-it-assumes) and [Measuring Agreement](agreement.md#confidence-interval) list what their methods assume on top. The tests of Evalica simulate related items, missing results and the choice of the human subset both ways: with the assumption, the 95% intervals contain the truth in 95% of the studies or more, up to the noise of the simulation; without it, they do not.
+[Annotators and Judges](judges.md#what-it-assumes) and [Measuring Agreement](agreement.md#confidence-interval) list what their methods assume on top. The tests of Evalica simulate related items, missing results and the choice of the human subset both ways: with the assumption, the 95% intervals contain the truth in about 95% of these studies or more; without it, they do not. This shows that the methods work on the data we simulated, not on all data.
 
 ## Score Intervals and Rank Intervals
 
-`low` and `high` bound a model's score. `rank_low` and `rank_high` bound its place in the leaderboard. Two models can have overlapping score intervals and still be clearly apart, because their scores are correlated when they share items; the rank intervals look at the differences directly ([Mogstad et al., 2024](https://doi.org/10.1093/restud/rdad006)). On [SWE-bench](case-studies/swe-bench.ipynb), the per-item results settle 23 pairs of models where the standard errors alone settle 12. `rank_low` is one plus the number of models clearly better than it, and `rank_high` is the number of models minus those clearly worse.
+`low` and `high` bound the score of one model at a time. `rank_low` and `rank_high` bound its place in the leaderboard. Two models can have overlapping score intervals and still be clearly apart, because their scores are correlated when they share items; the rank intervals look at the differences directly ([Mogstad et al., 2024](https://doi.org/10.1093/restud/rdad006)). On [SWE-bench](case-studies/swe-bench.ipynb), the per-item results settle 23 pairs of models where the standard errors alone settle 12. `rank_low` is one plus the number of models clearly better than it, and `rank_high` is the number of models minus those clearly worse.
 
-`tied_with_leader` marks the models whose rank interval includes 1. Report them as a group, not as first, second and third.
+`tied_with_leader` marks the models whose rank interval includes 1. Report them as a group, not as first, second and third. That two models are tied means that the data cannot tell them apart, not that they are equally good.
 
 ## When One Model Is Clearly Better
 
@@ -129,7 +130,7 @@ By default, the rank intervals hold for all the models at once: with 95% confide
 
 The intervals assume that the items, or the votes, are independent. They are not when several questions share a passage or a repository, or when one user casts many votes. Pass the shared unit as a cluster: a `cluster` column to `leaderboard`, `clusters=` to `covariance` and `bootstrap`. The intervals then account for the dependence.
 
-Clustered intervals need many clusters. With few, their standard errors are themselves uncertain, so the tests and the score intervals use Student's t with one degree of freedom less than the clusters, as [Cameron and Miller (2015)](https://doi.org/10.3368/jhr.50.2.317), Section VI, advise at a minimum. Two models with different numbers of clusters get the smaller one, which is never above the degrees of freedom of Welch's test ([Derrick et al., 2016](https://doi.org/10.20982/tqmp.12.1.p030)).
+Clustered intervals need many clusters. With few, their standard errors are themselves uncertain, so the tests and the score intervals use Student's t with one degree of freedom less than the clusters, as [Cameron and Miller (2015)](https://doi.org/10.3368/jhr.50.2.317), Section VI, advise at a minimum. Two models with different numbers of clusters get the smaller one. For models scored on separate items, this is never above the degrees of freedom of Welch's test ([Derrick et al., 2016](https://doi.org/10.20982/tqmp.12.1.p030)); for shared items, it is our choice, and it held in our simulations.
 
 A few large clusters decide the standard error alone, whatever the number of small ones. So the tests use the effective number of clusters of [Carter et al. (2017)](https://doi.org/10.1162/REST_a_00639): clusters that add the variances v to the difference of two scores are worth (Σv)² / Σv² equal ones. How much a cluster adds depends on how similar its items are, so we estimate one correlation within all the clusters from the data, as [Imbens and Kolesár (2016)](https://doi.org/10.1162/REST_a_00552) do in Section 4 for their degrees of freedom. [MacKinnon and Webb (2017)](https://doi.org/10.1002/jae.2508) test this use of the number, Student's t with one degree of freedom less and an estimated correlation (Sections 3 and 4): it is more often right than counting all the clusters, or than taking the items of a cluster as copies. For the mean of a score:
 
@@ -258,7 +259,7 @@ The intervals hold for one look at the data. When you compute the leaderboard ag
 
 ```
 
-Decide in advance how many times you will look, and divide the error between the looks: with K of them, pass `confidence_level=1 - 0.05 / K`. Whatever the number of models, the probability of a false claim at any look is then at most 5%, by the inequality of Bonferroni. Otherwise, look once, at the end. The same goes for collecting votes with `next_pairs`, which needs the leaderboard after every round.
+Decide in advance how many times you will look, and divide the error between the looks: with K of them, pass `confidence_level=1 - 0.05 / K`. Whatever the number of models, the probability of a false claim at any look is then at most 5%, by the inequality of Bonferroni, as long as the intervals of every look are right on their own. Otherwise, look once, at the end. With `next_pairs`, every round is a look, and the earlier votes also decide which pairs come next, for which this argument is [not enough](foundations.md#collecting-until-it-is-clear).
 
 ## Few Comparisons
 
@@ -338,3 +339,4 @@ Before trusting a judge at all, check that the humans agree with each other (`al
 - Whether the rank intervals are simultaneous.
 - The clusters, or why there are none.
 - The number of items or comparisons per model, and how missing results were counted.
+- That the winner's score is too high on average, or its score on new items.

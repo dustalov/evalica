@@ -125,6 +125,9 @@ def bootstrap(
     A warning names the elements whose comparisons come from fewer than 30 effective clusters, or are fewer
     than 30 without clusters, as their intervals can be too narrow.
 
+    For elo, the intervals tell how much the ratings vary with these comparisons in this order. They do not tell
+    how far a new element still is from the rating where it will settle.
+
     Args:
         method: The ranking method to use.
         xs: The left-hand side elements.
@@ -313,7 +316,8 @@ def covariance(
     Elo depends on the order of the comparisons and has no closed form here: use `bootstrap`.
 
     When all weights are multiplied by the same number, the covariance does not change, so weights say how much
-    each comparison counts relative to the others. The counting scores are sums of the weights, so their
+    each comparison counts relative to the others, not how many comparisons there were: turn counts into rows.
+    The counting scores are sums of the weights, so their
     standard errors are multiplied by the same number.
 
     The covariance holds for many comparisons. A warning names the elements whose comparisons come from fewer than

@@ -60,10 +60,11 @@ class Leaderboard:
     Attributes:
         scores: The point estimates.
         low: Lower bounds of the per-element intervals, for reading the scores, not for comparing elements.
+            They hold for an element chosen before looking; the score of the winner is too high on average.
         high: Upper bounds of the per-element intervals.
         rank_low: The best rank that each element can have; 1 is the best.
         rank_high: The worst rank that each element can have.
-        tied_with_leader: Whether no element is clearly better than this one.
+        tied_with_leader: Whether no element is clearly better than this one; it does not mean that they are equal.
         missing: The share of the data without a score for each element.
         better: Whether one element is clearly better than another: `better.loc[a, b]` is True when a is.
             Without `simultaneous`, a pair counts only when the tests of both elements agree.
@@ -381,7 +382,8 @@ def next_pairs(
 
     The rank intervals hold for one look at the comparisons, and every round of this rule is another look
     (Armitage et al., 1969). To keep the error over at most K rounds, by the inequality of Bonferroni, rank
-    with `confidence_level=1 - 0.05 / K`:
+    with `confidence_level=1 - 0.05 / K`. This is approximate, as the earlier results also decide which pairs come
+    next, which can bias the scores (Nie et al., 2018). Confirm a decision that matters on new comparisons:
 
         >>> board = rank_intervals(covariance(bradley_terry, xs, ys, winners), confidence_level=1 - 0.05 / 20)
         >>> next_pairs(board, top=5, index=models, size=10)
@@ -394,6 +396,9 @@ def next_pairs(
         Armitage, P., McPherson, C.K., Rowe, B.C.: Repeated Significance Tests on Accumulating Data.
         Journal of the Royal Statistical Society. Series A 132(2), 235--244 (1969).
         https://doi.org/10.2307/2343787
+
+        Nie, X., Tian, X., Taylor, J., Zou, J.: Why Adaptively Collected Data Have Negative Bias and How to Correct
+        for It (2018). https://arxiv.org/abs/1708.01977
 
     Args:
         board: The leaderboard with the rank intervals, such as from `rank_intervals`.

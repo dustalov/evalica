@@ -147,3 +147,29 @@ The columns can be benchmarks or items. Levtsov & Ustalov ([2025](https://aclant
 - many ties need more comparisons to converge, but the ranking holds up to about half of the comparisons being ties;
 - the scores of all the models must share a domain: a model that outputs only 0 and 1 beats the models that output probabilities;
 - pairwise comparisons suit measures that are hard to define, such as for text generation, while global scores suit well-defined measures.
+
+For intervals, use `leaderboard` on the scores of the items. The comparisons on one item are related: a model that solves a hard item beats all those that do not, at once. If you still want Bradley–Terry, pass the item of every comparison as its cluster. Here are five equal models with 100 items; how often is some model called clearly better than another?
+
+```pycon
+>>> import warnings
+>>> from evalica import covariance, leaderboard
+>>> rng = np.random.default_rng(0)
+>>> claims = {"comparisons": 0, "clustered by item": 0, "leaderboard": 0}
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore")
+...     for _ in range(100):
+...         answers = pd.DataFrame((rng.random((5, 100)) < rng.random(100)).astype(float), index=list("abcde"))
+...         votes = table_pairs(answers)
+...         items = np.repeat(answers.columns, 10)  # ten pairs of models on every item
+...         scores = answers.T.rename_axis("item").reset_index().melt("item", var_name="model", value_name="score")
+...         boards = {
+...             "comparisons": rank_intervals(covariance(bradley_terry, **votes)),
+...             "clustered by item": rank_intervals(covariance(bradley_terry, **votes, clusters=items)),
+...             "leaderboard": leaderboard(scores),
+...         }
+...         for name, board in boards.items():
+...             claims[name] += int(board.better.any(axis=None))
+>>> {name: count / 100 for name, count in claims.items()}
+{'comparisons': 0.33, 'clustered by item': 0.05, 'leaderboard': 0.06}
+
+```
