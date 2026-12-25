@@ -8,9 +8,9 @@ Evalica is used for high-stakes decision making, so correctness comes first: we 
 
 2. **Know what it is not.** Evalica computes rankings, agreement and their uncertainty. It does not plot, store results, call models or run evaluations; those belong to other tools, which Evalica works alongside. The command-line tool, the web app and the examples are thin shells around the library and may read files and draw.
 
-3. **Every decision has a source.** Each formula, edge case and fallback is backed by a paper or by what established packages do. If the sources disagree, the docs explain the choice.
+3. **Follow, don't invent.** Evalica is not the place for new statistics. Every estimator, test, interval, correction, edge case and fallback follows a paper or an established package exactly, and only for the case that the source covers. We do not extend a method to other data, join methods that no source joins, or tune a constant until a simulation looks right. A simulation checks the code and shows the limits of a method; it is not a source. An idea of our own needs a published paper before it comes here. If the sources disagree, the docs explain the choice.
 
-4. **Simple over clever.** Means, counting, maximum likelihood, the bootstrap, closed forms first. Nothing Bayesian until it can be offered just as simply.
+4. **Reasonable over perfect.** Prefer the standard procedure that a competent reader already knows, with its limits stated: means, counting, maximum likelihood, the bootstrap, closed forms. Every method fails somewhere, and one correction calls for the next. So where a method fails, first say so in the docs, then warn, then refuse to answer, and correct only if the correction is published for that very case, is common practice, and is worth the clear answers and the code that it costs. The threshold of a warning may be a rule of thumb, if the docs call it one; a result may not rest on one. Nothing Bayesian until it can be offered just as simply.
 
 5. **One function answers one question.** The first line of its documentation says what it computes. An option may refine the question, but not change it.
 
