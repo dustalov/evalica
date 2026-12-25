@@ -178,9 +178,11 @@ fit.elements.forEach((element, i) =>
 
 Eight votes are too few to separate three items, so every rank spans 1 to 3, as in Python.
 
-### Agreement
+### Leaderboards
 
 `leaderboard(scores, models, items)` ranks models by their [scores on every item](leaderboard.md#scores-per-item), as `leaderboard` in Python. It takes the scores model by model, with `null` or `NaN` for a missing one; its options are `denominators`, `human`, `clusters`, `confidenceLevel` and `simultaneous`. It returns what `rankIntervals` does.
+
+### Agreement
 
 `alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing; its options are `distance`, `clusters` and `confidenceLevel`. `alphaBootstrap` takes the same ratings and gives the interval by resampling; its options are `distance`, `clusters`, `nResamples`, `confidenceLevel` and `randomState`.
 

@@ -24,11 +24,12 @@ Three models answered twelve questions, and `leaderboard` ranks them by the shar
 ... }
 >>> table = pd.DataFrame(answers).rename_axis("item").reset_index()
 >>> scores = table.melt("item", var_name="model", value_name="score")
->>> for row in leaderboard(scores).to_frame().itertuples():
-...     print(f"{row.Index} {row.score:.2f}, 95% CI [{row.low:.2f}, {row.high:.2f}], rank {row.rank_low} to {row.rank_high}")
-large 0.92, 95% CI [0.73, 1.10], rank 1 to 2
-medium 0.75, 95% CI [0.46, 1.04], rank 1 to 2
-small 0.17, 95% CI [-0.08, 0.41], rank 3 to 3
+>>> board = leaderboard(scores)
+>>> board.to_frame()[["score", "low", "high", "rank_low", "rank_high"]].round(2)
+        score   low  high  rank_low  rank_high
+large    0.92  0.73  1.10         1          2
+medium   0.75  0.46  1.04         1          2
+small    0.17 -0.08  0.41         3          3
 
 ```
 :::
