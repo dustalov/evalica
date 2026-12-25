@@ -15,6 +15,7 @@ Read [DESIGN.md](DESIGN.md) first: it sets the rules. This file lists only what 
 - A new warning needs a variant and `name()` in `src/warning.rs` with the message of Python, a class in `python/evalica/_errors.py`, exported by `__init__.py` (and `__all__`), a case in `PROBLEMS` of `test_contracts.py`, and an entry in `docs/errors.md`. Give it with `warn()` of `_inputs.py`, which points at the caller's line.
 - A check behind a warning is a pure function that returns the warning or None. The methods warn with it and `lint` collects it, so a new check goes into `lint.py` and `src/lint.rs` too; `test_lint.py` compares both with what the methods do. What only a fit shows stays out of `lint`.
 - A new option on a method must reach `src/wasm.rs` with the same default, both where the options are read and in the TypeScript interfaces above them.
+- An array parameter in `src/wasm.rs` is a `&Numbers`, read with the name that its errors show. A `&[f64]` or a `Float64Array` would turn `null` into 0 without an error.
 
 ## Numerics
 
