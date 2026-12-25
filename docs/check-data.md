@@ -101,7 +101,7 @@ Malformed input, such as columns of different lengths, raises an error, as every
 | `InsufficientRatingsError`, `NoVariationError` | No unit has two ratings, or all the ratings are the same. | More raters, or units on which they can differ |
 | `SelfComparisonWarning` | An element was compared with itself. | Nothing, if you expected them: they are left out |
 | `SmallSampleWarning` | An interval rests on too few items, units, or [clusters](uncertainty.md#dependent-items). | More of them, not more votes per cluster |
-| `FewDisagreementsWarning` | The raters disagree in too few units to tell how often they do. | More units |
+| `FewDisagreementsWarning` | The raters disagree in too few units to tell how often they do, or a judge and an annotator on too few items. | More units or items |
 | `ZeroWidthWarning` | The scores or ratings do not vary, so an interval would have no width. | More items; the interval does not mean certainty |
 | `OneSidedPairsWarning` | One element won every comparison of a pair, so its win rate seems to have no variance. | `bradley_terry`, or more comparisons of these pairs |
 

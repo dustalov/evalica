@@ -10,7 +10,7 @@ The reference lists every option of [`judge_check`](judge-check.md), [`alpha`](a
 
 ## Testing a Judge
 
-Three people and a judge marked 36 answers as right, `1`, or wrong, `0`. The judge differs from the people about as often as they do from each other:
+Three people and a judge marked 120 answers as right, `1`, or wrong, `0`. The judge differs from the people about as often as they do from each other:
 
 ::::{tab-set}
 :sync-group: language
@@ -23,22 +23,22 @@ Three people and a judge marked 36 answers as right, `1`, or wrong, `0`. The jud
 >>> from evalica import judge_check
 >>> humans = pd.DataFrame(
 ...     [
-...         [1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1] * 3,
-...         [1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1] * 3,
-...         [1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1] * 3,
+...         [1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1] * 10,
+...         [1, 1, 0, 1, 0, 1, 1, 1, 0, 1, 0, 1] * 10,
+...         [1, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1] * 10,
 ...     ],
 ...     index=["ann", "bob", "cat"],
 ... )
->>> judge = pd.Series([1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1] * 3)
->>> result = judge_check(judge, humans)
+>>> judge = pd.Series([1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1] * 10)
+>>> result = judge_check(judge, humans, epsilon=0.1)
 >>> result.passed
 True
 >>> result.annotators.round(3)
            items  judge_advantage  human_advantage  p_value  replaced
 annotator                                                            
-ann           36            0.917            1.000    0.022      True
-bob           36            0.917            0.917    0.006      True
-cat           36            0.917            0.917    0.006      True
+ann          120            0.917            1.000    0.256     False
+bob          120            0.917            0.917    0.004      True
+cat          120            0.917            0.917    0.004      True
 
 ```
 :::
@@ -53,23 +53,24 @@ fn main() -> Result<(), evalica::Error> {
     let annotators = ["ann", "bob", "cat"];
     // one row per annotator, one column per answer; NaN is a missing label
     let humans = [
-        [1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
-        [1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
-        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(3),
+        [1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(10),
+        [1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(10),
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0].repeat(10),
     ];
-    let humans = Array2::from_shape_vec((3, 36), humans.concat())?;
-    let judge = Array1::from([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0].repeat(3));
+    let humans = Array2::from_shape_vec((3, 120), humans.concat())?;
+    let judge = Array1::from([1.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0].repeat(10));
 
-    let result = judge_check(&judge.view(), &humans.view(), &JudgeOptions::default())?;
+    let options = JudgeOptions { epsilon: 0.1, ..Default::default() };
+    let result = judge_check(&judge.view(), &humans.view(), &options)?;
 
     println!("{}", result.passed);
     for test in &result.annotators {
         println!("{} {:.3} {}", annotators[test.annotator], test.p_value, test.replaced);
     }
     // true
-    // ann 0.022 true
-    // bob 0.006 true
-    // cat 0.006 true
+    // ann 0.256 false
+    // bob 0.004 true
+    // cat 0.004 true
 
     Ok(())
 }
@@ -83,7 +84,7 @@ fn main() -> Result<(), evalica::Error> {
 const { judgeCheck } = require("evalica");
 
 const annotators = ["ann", "bob", "cat"];
-const repeat = (labels) => [...labels, ...labels, ...labels];
+const repeat = (labels) => Array(10).fill(labels).flat();
 // one row per annotator, one column per answer; null is a missing label
 const humans = [
     repeat([1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1]),
@@ -92,20 +93,20 @@ const humans = [
 ];
 const judge = repeat([1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 1, 1]);
 
-const result = judgeCheck(judge, humans.flat(), annotators.length);
+const result = judgeCheck(judge, humans.flat(), annotators.length, { epsilon: 0.1 });
 
 console.log(result.passed);
 result.annotators.forEach((annotator, i) =>
     console.log(annotators[annotator], result.pValue[i].toFixed(3), result.replaced[i] === 1));
 // true
-// ann 0.022 true
-// bob 0.006 true
-// cat 0.006 true
+// ann 0.256 false
+// bob 0.004 true
+// cat 0.004 true
 ```
 :::
 ::::
 
-Each person is left out in turn. The judge matches the other two at least as well as this person does on 92% of the answers, so it can replace all three, and it passes when it can replace at least half of them.
+Each person is left out in turn. The judge matches the other two at least as well as this person does on 92% of the answers. Bob and Cat match the others no more often than the judge does, so it can replace them. Ann matches the others at least as well as the judge on every answer. The judge is then 8% behind, too close to the allowed 10% to be sure, so it cannot replace Ann. The judge passes, as it can replace at least half of them.
 
 Python compares any labels; in Rust and JavaScript, number them first, for example with [`indexing`](languages.md). For grades, such as 1 to 5, `scoring="neg_rmse"` counts how far a label is from the others, not only whether it is equal. The test still counts on how many items the judge is at least as close, so `epsilon` is a share of items there, too.
 
@@ -136,43 +137,29 @@ The question is asked once per annotator, so the p-values are corrected for the 
 
 So the expected share of wrong replacements among all is at most `q`. This is not the probability of passing by mistake, which can be larger with many annotators: [Can a Judge Replace a Person?](foundations.md#can-a-judge-replace-a-person) gives its limit.
 
-## One More Win for Each Side
+## When the Two Rarely Differ
 
-The test is a paired t-test, and Evalica departs from the paper in one place. When the annotator rarely wins, the difference between the two hardly varies, or not at all, and the plain t-test takes that for certainty. So we add one item that the judge wins and one that the annotator wins, as [Bonett and Price (2012)](https://doi.org/10.3102/1076998611411915) do for the difference of two paired proportions. Take 30 items where the annotator wins 10% and the judge none, so the judge is worse by exactly `epsilon=0.1` and must not pass more than 5% of the time:
+The test is the paired t-test of the paper, unchanged. It looks at the items where only one of the two, the judge or the annotator, does better. When there are few of them, the t-test is too certain, and when there are none, it is completely certain. Take a judge that never does better, and an annotator who does on a share of `epsilon` of the items. This judge is just bad enough that it must not pass, and the binomial distribution gives the exact probability that the test at 5% accepts it all the same. This is its largest value for any number of items from 30 to 1,000:
 
 ```pycon
 >>> from scipy.special import stdtr
->>> rng = np.random.default_rng(0)
->>> differences = (rng.random((20000, 30)) < 0.1).astype(float)  # 1 where the annotator wins
->>> def passes(differences):
-...     n = differences.shape[1]
-...     with np.errstate(divide="ignore", invalid="ignore"):
-...         t = (differences.mean(axis=1) - 0.1) / (differences.std(axis=1, ddof=1) / np.sqrt(n))
-...     return round(float(np.mean(stdtr(29, t) <= 0.05)), 3)
->>> extra = np.tile([1.0, -1.0], (20000, 1))
->>> passes(differences), passes(np.hstack([differences, extra]))
-(0.18, 0.041)
-
-```
-
-This makes the test better, not exact. For a judge that never wins an item, the binomial distribution gives the exact probability of passing by mistake. This is its largest value for any number of items from 30 to 1,000, by `epsilon`:
-
-```pycon
 >>> from scipy.stats import binom
->>> def error(n, epsilon, extra):
-...     wins, size = np.arange(n + 1), n + 2 * extra  # the number of items that the annotator wins
-...     mean = wins / size
-...     variance = ((wins + 2 * extra) / size - mean**2) / (size - 1)
-...     with np.errstate(divide="ignore", invalid="ignore"):
-...         p_values = stdtr(n - 1, (mean - epsilon) / np.sqrt(variance))
-...     return binom.pmf(wins, n, epsilon)[p_values <= 0.05].sum()
+>>> def error(n, epsilon, fewest):
+...     wins = np.arange(1, n + 1)  # the number of items where only the annotator does better
+...     mean = wins / n
+...     with np.errstate(divide="ignore"):
+...         p_values = stdtr(n - 1, (mean - epsilon) / np.sqrt(mean * (1 - mean) / (n - 1)))
+...     accepted = binom.pmf(wins, n, epsilon)[(p_values <= 0.05) & (wins >= fewest)].sum()
+...     return accepted + (binom.pmf(0, n, epsilon) if fewest == 0 else 0)
 >>> for epsilon in [0.05, 0.1, 0.2]:
-...     plain, ours = (max(error(n, epsilon, extra) for n in range(30, 1001)) for extra in [0, 1])
-...     print(f"epsilon {epsilon}: {plain:.2f} for the plain t-test, {ours:.2f} with the two items")
-epsilon 0.05: 0.24 for the plain t-test, 0.10 with the two items
-epsilon 0.1: 0.18 for the plain t-test, 0.10 with the two items
-epsilon 0.2: 0.12 for the plain t-test, 0.09 with the two items
+...     every, enough = (max(error(n, epsilon, fewest) for n in range(30, 1001)) for fewest in [0, 10])
+...     print(f"epsilon {epsilon}: {every:.2f}, and {enough:.2f} with ten such items or more")
+epsilon 0.05: 0.24, and 0.09 with ten such items or more
+epsilon 0.1: 0.18, and 0.09 with ten such items or more
+epsilon 0.2: 0.12, and 0.08 with ten such items or more
 
 ```
 
-So if the judge wins no items, or almost none, take a p-value just below the limit as unclear.
+So Evalica warns with a `FewDisagreementsWarning` when the judge replaces an annotator, but the two differ on fewer than ten items. Ten is a rule of thumb. Collect more items, or do not rely on this replacement. Even without the warning, take a p-value just below the limit as unclear.
+
+The paper also advises another test, such as Wilcoxon's, for fewer than 30 items. Evalica does not have it, so keep `min_items` at 30 or more.

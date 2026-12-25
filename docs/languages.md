@@ -74,7 +74,7 @@ fn main() -> Result<(), evalica::Error> {
 $ npm install evalica
 ```
 
-The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance`, `leaderboard`, `judgeCheck`, `nextPairs`, `indexing`, `lint.comparisons`, `lint.scores` and `lint.ratings`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
+The package is the Rust core compiled to WebAssembly, with one build for Node.js and one for browsers and bundlers. The functions are named as in Python, in camel case: `counting`, `averageWinRate`, `bradleyTerry`, `newman`, `eigen`, `pagerank`, `elo`, `alpha`, `alphaConfidenceInterval`, `alphaBootstrap`, `bootstrap`, `covariance`, `rankIntervals`, `rankIntervalsFromCovariance`, `leaderboard`, `judgeCheck`, `indexing`, `lint.comparisons`, `lint.scores` and `lint.ratings`. They take the elements as indices from 0, the winners as `Winner.X`, `Winner.Y` or `Winner.Draw` (`1`, `2` and `0`), and the options of Python as an object in camel case, such as `{ winWeight: 1, smoothing: 1 }`. An unknown option is an error. The package has TypeScript types, and the full API is on [jsDocs.io](https://www.jsdocs.io/package/evalica).
 
 ```javascript
 const { Winner, bradleyTerry } = require("evalica");
@@ -187,10 +187,6 @@ Eight votes are too few to separate three items, so every rank spans 1 to 3, as 
 `alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing; its options are `distance`, `clusters` and `confidenceLevel`. `alphaBootstrap` takes the same ratings and gives the interval by resampling; its options are `distance`, `clusters`, `nResamples`, `confidenceLevel` and `randomState`.
 
 `judgeCheck(judge, humans, annotators)` tests whether an LLM judge can [replace the annotators](judges.md#testing-a-judge), as `judge_check` in Python. It takes the human labels annotator by annotator, with `null` or `NaN` for a missing one; its options are `scoring`, `epsilon`, `q` and `minItems`.
-
-### Next Pairs
-
-`nextPairs(elements, rankLow, rankHigh, total, top)` chooses the pairs to compare next from the rank intervals of the `elements` out of `total`, as `next_pairs` in Python; its options are `size` and `randomState`. It returns the indices `xs` and `ys`, which are empty when the top is found.
 
 ### Results, Errors and Warnings
 

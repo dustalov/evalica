@@ -151,7 +151,7 @@ It is no free lunch. For many independent items, the interval is never wider tha
 
 ### Can a Judge Replace a Person?
 
-`judge_check` is the test of [Calderon et al. (2025)](https://aclanthology.org/2025.acl-long.782/), with [one more item for each side](judges.md#one-more-win-for-each-side). It asks about one annotator at a time and corrects with [Benjamini and Yekutieli (2001)](https://doi.org/10.1214/aos/1013699998), which keeps the expected share of wrong replacements at `q` or less, whatever the dependence between the tests. This is as good as the t-tests under it, and they are [not exact](judges.md#one-more-win-for-each-side). Annotators with fewer than `min_items` items are not tested and do not count.
+`judge_check` is the test of [Calderon et al. (2025)](https://aclanthology.org/2025.acl-long.782/). It asks about one annotator at a time and corrects with [Benjamini and Yekutieli (2001)](https://doi.org/10.1214/aos/1013699998), which keeps the expected share of wrong replacements at `q` or less, whatever the dependence between the tests. This is as good as the t-tests under it, and they are [too certain](judges.md#when-the-two-rarely-differ) when the judge and the annotator rarely differ, for which there is a warning. Annotators with fewer than `min_items` items are not tested and do not count.
 
 `passed` is a rule on top, at least half of the annotators, and `q` is not exactly its error rate. If the judge can replace nobody, it passes with probability `q` at most. If it can replace some annotators, but fewer than half, the probability can be larger. Say that t of m annotators can be replaced, and that passing takes r, the smallest number that is half of them. When the judge passes, it replaces r annotators or more, and at most t of them rightly, so at least (r − t) / r of its replacements are wrong. The expected share of wrong ones is at most q · (m − t) / m, so by Markov's inequality the judge passes with a probability of at most q · (m − t) / m · r / (r − t). In the worst case, one replacement short of half:
 
@@ -178,42 +178,11 @@ The interval is for *these* raters on other units, not for other raters. It is c
 
 ### Collecting until It Is Clear
 
-`next_pairs` proposes the pairs whose order is still open, and this changes the statistics twice. First, every round is another look at the data. Second, the votes are no longer independent of the past, as what was collected depends on who was ahead. Averages of such data can be biased ([Nie et al., 2018](https://arxiv.org/abs/1708.01977)), and the usual intervals may not hold even for large samples ([Zhang et al., 2020](https://arxiv.org/abs/2002.03217); [Hadad et al., 2021](https://doi.org/10.1073/pnas.2014602118)).
+The intervals are for votes collected by a plan that does not depend on their results. Two habits break this.
 
-Fix the largest number of rounds K in advance and pass `confidence_level=1 - 0.05 / K`. This [allows for the looks](uncertainty.md#looking-more-than-once). For the dependence on the past, it is a rule of thumb without a proof, so we try it. Four models are equally good, and one is worse. There are 200 votes to start and ten looks, with 100 votes on the proposed pairs after each, and the worse model soon drops out of them. How often does some look call a model clearly better than one of the best?
+The first is to look again and again and stop once some model is clearly better. Every look is another chance of a false claim. Fix the number of looks in advance and [divide the error between them](uncertainty.md#looking-more-than-once).
 
-```pycon
->>> import warnings
->>> import numpy as np
->>> from scipy.special import expit
->>> from evalica import next_pairs
->>> rng = np.random.default_rng(0)
->>> strengths = np.array([0, 0, 0, 0, -1])
->>> def vote(xs, ys):
-...     return np.where(rng.random(len(xs)) < expit(strengths[xs] - strengths[ys]), Winner.X, Winner.Y)
->>> def false_claims(confidence_level):
-...     claims = 0
-...     for _ in range(200):
-...         xs = rng.integers(0, 5, 200)
-...         ys = (xs + rng.integers(1, 5, 200)) % 5
-...         winners = vote(xs, ys)
-...         for _ in range(10):
-...             board = rank_intervals(covariance(bradley_terry, xs, ys, winners), confidence_level=confidence_level)
-...             if board.better[[0, 1, 2, 3]].any(axis=None):
-...                 claims += 1
-...                 break
-...             pairs = next_pairs(board, top=1, size=100, random_state=rng)
-...             xs, ys = np.append(xs, pairs.x), np.append(ys, pairs.y)
-...             winners = np.append(winners, vote(pairs.x, pairs.y))
-...     return claims / 200
->>> with warnings.catch_warnings():
-...     warnings.simplefilter("ignore")
-...     {"95%": false_claims(0.95), "95%, divided by ten looks": false_claims(1 - 0.05 / 10)}
-{'95%': 0.095, '95%, divided by ten looks': 0.01}
-
-```
-
-The rule works here, and in six more simulations with 5 or 10 models and 1,000 rounds each, where the share was below 1%. In all of them, the model of Bradley–Terry holds. That is evidence, not a proof. Sequential methods with a proof exist ([Howard et al., 2021](https://doi.org/10.1214/20-AOS1991)); Evalica does not have them. For a decision that matters, collect with `next_pairs`, then confirm the winner on new votes, collected without looking.
+The second is to let the results so far decide which models meet next, as a bandit or a match-making system does. What was collected then depends on who was ahead. Averages of such data can be biased ([Nie et al., 2018](https://arxiv.org/abs/1708.01977)), and the usual intervals may not hold even for large samples ([Zhang et al., 2020](https://arxiv.org/abs/2002.03217); [Hadad et al., 2021](https://doi.org/10.1073/pnas.2014602118)). Dividing the error does not correct this, and no bootstrap does. Methods for such data exist ([Howard et al., 2021](https://doi.org/10.1214/20-AOS1991)); Evalica does not have them. Use such votes to find the candidates, then compare these on new votes, for a number of votes fixed in advance.
 
 ## What We Add
 
@@ -226,7 +195,6 @@ Where the literature stops, we had to choose. None of these choices has a theore
 | Two models with different numbers of clusters: the smaller number for t, the geometric mean of the two corrections C / (C − 1) | Welch's test, for separate samples; the geometric mean keeps the covariance valid | models with 30 and with 1,000 items: [Few Items](uncertainty.md#few-items-and-perfect-scores); missing results, in the tests |
 | C / (C − 1) from the human scores in the judge correction | the classical estimate, which it must equal for a useless judge ([Judges](uncertainty.md#judges)) | 15 human scores per model, in the tests |
 | No strengths for groups linked by less than 0.001% of their votes | the condition of Ford (1957), which asks for one | below it, the iterations [stop too early](methods.md#start-with-bradleyterry) |
-| One more item for each side in `judge_check` | [Bonett and Price (2012)](https://doi.org/10.3102/1076998611411915), from an interval to a test | exact error rates: [One More Win for Each Side](judges.md#one-more-win-for-each-side) |
 | No more degrees of freedom than draws less one | the R package [survey](https://cran.r-project.org/package=survey) | few draws: [Few Draws](uncertainty.md#few-draws) |
 | Fisher's z for alpha with any number of raters | [Hughes (2022)](https://arxiv.org/abs/2210.13265), whose scale is Fisher's z for two raters | coverage for three raters: [Where the Formula Comes From](agreement.md#where-the-formula-comes-from) |
 | The changes to Gwet's formula for alpha | [Gwet (2015)](https://www.researchgate.net/publication/267823285) | equal to the numeric derivative: [Where the Formula Comes From](agreement.md#where-the-formula-comes-from) |

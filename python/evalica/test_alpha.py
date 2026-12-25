@@ -1094,10 +1094,10 @@ def test_alpha_warns_of_few_disagreements(
         return [str(item.message) for item in caught if issubclass(item.category, evalica.FewDisagreementsWarning)]
 
     assert messages(9) == [
-        "the raters disagree in only 9 units; with fewer than 10, the interval can be too narrow",
+        "the raters disagree in only 9 units; with fewer than 10, the result can look more certain than it is",
     ]
     assert not messages(10)
     assert not messages(20, np.arange(100) // 2)
     assert messages(18, np.arange(100) // 2) == [
-        "the raters disagree in only 9 clusters; with fewer than 10, the interval can be too narrow",
+        "the raters disagree in only 9 clusters; with fewer than 10, the result can look more certain than it is",
     ]

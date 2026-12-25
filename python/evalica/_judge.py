@@ -10,7 +10,9 @@ import numpy.typing as npt
 import pandas as pd
 from scipy.special import stdtr
 
-from ._errors import InsufficientDataError
+from ._agreement import FEW_DISAGREEMENTS
+from ._errors import FewDisagreementsWarning, InsufficientDataError
+from ._inputs import warn
 from ._solver import SOLVER, _brzo, _check_solver
 
 if TYPE_CHECKING:
@@ -67,10 +69,9 @@ def judge_check(
     This is the alternative annotator test of Calderon et al. (ACL 2025). Each annotator is left out in turn.
     On every item, the judge and the left-out annotator are scored by how well they match the remaining humans.
     The judge replaces that annotator when it matches at least as often, up to `epsilon`, by a one-sided t-test.
-    Unlike the paper, the t-test counts one more item that the judge wins and one that the annotator wins,
-    as Bonett and Price (2012) do for paired proportions. When the annotator rarely wins, the difference hardly
-    varies, or not at all, and the plain t-test takes that as certainty: with 30 items, it can accept a judge
-    that is worse by just `epsilon=0.1` in 18% of the cases at the 5% level, and the corrected one in 4%.
+    When the two rarely differ, the difference hardly varies, or not at all, and the t-test takes that as certainty:
+    with 30 items, it can accept a judge that is worse by just `epsilon=0.1` in 18% of the cases at the 5% level.
+    So a warning says when the judge replaces an annotator, but one of the two does better on fewer than 10 items.
     The p-values are corrected by Benjamini-Yekutieli at the rate `q`, the largest expected share of the wrong
     replacements among all. The judge passes when it replaces at least half of the annotators. When it can truly
     replace some, but fewer than half, the probability of passing can be above `q`.
@@ -82,10 +83,6 @@ def judge_check(
         Calderon, N., Reichart, R., Dror, R.: The Alternative Annotator Test for LLM-as-a-Judge: How to Statistically
         Justify Replacing Human Annotators with LLMs. In: Proceedings of the 63rd Annual Meeting of the Association
         for Computational Linguistics, pp. 16051--16081 (2025). <https://doi.org/10.18653/v1/2025.acl-long.782>
-
-        Bonett, D.G., Price, R.M.: Adjusted Wald Confidence Interval for a Difference of Binomial Proportions Based on
-        Paired Data. Journal of Educational and Behavioral Statistics 37(4), 479--488 (2012).
-        <https://doi.org/10.3102/1076998611411915>
 
     Args:
         judge: The judge labels by item.
@@ -138,6 +135,7 @@ def judge_check(
         },
         index=labels.index.delete(skipped).rename("annotator"),
     )
+    warn(few_disagreements(table))
     winning_rate = float(table["replaced"].mean())
 
     return JudgeCheck(
@@ -150,6 +148,14 @@ def judge_check(
         q=q,
         solver=solver,
     )
+
+
+def few_disagreements(annotators: pd.DataFrame) -> FewDisagreementsWarning | None:
+    """Return a warning when the judge replaces an annotator, but too few items tell the two apart."""
+    replaced = annotators[annotators["replaced"]]
+    disagreements = replaced["items"] * (2 - replaced["judge_advantage"] - replaced["human_advantage"])
+    count = int(disagreements.min().round()) if len(replaced) else FEW_DISAGREEMENTS
+    return FewDisagreementsWarning(count, FEW_DISAGREEMENTS, "items") if count < FEW_DISAGREEMENTS else None
 
 
 def _check_arguments(
@@ -253,13 +259,17 @@ def _score(label: npt.NDArray[np.float64], others: npt.NDArray[np.float64], scor
 
 
 def _p_value(differences: npt.NDArray[np.float64], epsilon: float) -> float:
-    """One-sided t-test that the mean difference is below epsilon, after one more win for each side."""
-    # Bonett and Price (2012), doi:10.3102/1076998611411915: add one item to each kind of disagreement of two paired
-    # proportions, as Agresti and Caffo (2000) do for independent ones.
-    adjusted = np.append(differences, [1.0, -1.0])
-    statistic = (adjusted.mean() - epsilon) / (adjusted.std(ddof=1) / np.sqrt(len(adjusted)))
+    """One-sided paired t-test that the mean difference is below epsilon."""
+    # Calderon et al. (2025), Section 3: a paired t-test, whose statistic is infinite when the differences do not vary.
+    n = len(differences)
+    total = differences.sum()
+    mean = total / n
+    variance = ((differences**2).sum() - total * mean) / (n - 1)
 
-    return float(stdtr(len(differences) - 1, statistic))
+    if variance <= 0:
+        return float(mean >= epsilon)
+
+    return float(stdtr(n - 1, (mean - epsilon) / np.sqrt(variance / n)))
 
 
 def _benjamini_yekutieli(p_values: npt.NDArray[np.float64]) -> npt.NDArray[np.float64]:
