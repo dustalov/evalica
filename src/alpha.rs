@@ -29,14 +29,47 @@ use ndarray::{Array1, Array2, ArrayBase, ArrayView1, ArrayView2, CowArray, Data,
 use std::collections::{BTreeMap, BTreeSet};
 use std::str::FromStr;
 
-/// Function type for custom distance metrics.
-/// Takes a slice of unique values and returns a distance matrix.
-pub type DistanceFunc = fn(&[f64]) -> Array2<f64>;
+/// The distance between two different ratings: finite, non-negative, and used as it is, not squared.
+pub type DistanceFunc = fn(f64, f64) -> f64;
 const MIN_RATERS: usize = 2;
 /// A standard error this small, relative to 1 - alpha, is a rounding error.
 const EQUAL_INFLUENCE: f64 = 1e-12;
 
 /// Distance metric type for Krippendorff's alpha.
+///
+/// When the ratings are sets of labels, the distance can be MASI
+/// ([Passonneau, 2006](https://aclanthology.org/L06-1392/)):
+///
+/// ```
+/// use evalica::{alpha::{Distance, alpha_from_factorized}, ndarray::{Array2, array}};
+/// use std::collections::BTreeSet;
+///
+/// fn masi(left: &BTreeSet<&str>, right: &BTreeSet<&str>) -> f64 {
+///     let shared = left.intersection(right).count() as f64 / left.union(right).count() as f64;
+///
+///     if left == right {
+///         0.0
+///     } else if left.is_subset(right) || right.is_subset(left) {
+///         1.0 - 2.0 / 3.0 * shared
+///     } else {
+///         1.0 - 1.0 / 3.0 * shared
+///     }
+/// }
+///
+/// // one row per unit, one column per rater: the index of the rating in `labels`, or -1 if missing
+/// let codes = array![[0, 1], [1, 1], [2, 2], [3, 3], [0, 0], [2, 4]];
+/// let labels = ["rude", "rude spam", "spam", "off-topic", "off-topic spam"]
+///     .map(|label| label.split(' ').collect::<BTreeSet<_>>());
+/// let values = [0.0, 1.0, 2.0, 3.0, 4.0]; // only their number matters here
+///
+/// let distances = Array2::from_shape_fn((5, 5), |(i, j)| masi(&labels[i], &labels[j]));
+///
+/// let (nominal, ..) = alpha_from_factorized(&codes.view(), &values, Distance::Nominal)?;
+/// let (custom, ..) = alpha_from_factorized(&codes.view(), &values, Distance::CustomMatrix(distances))?;
+///
+/// assert_eq!(format!("{nominal:.3} {custom:.3}"), "0.607 0.694");
+/// # Ok::<(), evalica::Error>(())
+/// ```
 #[derive(Clone, Debug)]
 pub enum Distance {
     /// The ratings are equal or not.
@@ -47,9 +80,11 @@ pub enum Distance {
     Interval,
     /// The squared difference of the ratings relative to their sum.
     Ratio,
-    /// The function that gives the matrix of distances between the unique values.
+    /// A function of two ratings. The distance from a rating to itself is 0, and if the function is not symmetric,
+    /// alpha uses the mean of both directions.
     CustomFunc(DistanceFunc),
-    /// The distances between the unique values, by their indices.
+    /// The distances between the unique values, by their indices, as [`Distance::CustomFunc`] would give them;
+    /// for ratings that are not numbers, and for a closure that captures variables.
     CustomMatrix(Array2<f64>),
 }
 
@@ -250,12 +285,18 @@ fn check_values(distance: &Distance, unique_values: &[f64], size: usize) -> Resu
     Ok(())
 }
 
-/// Checks that the custom distances are between the unique values, finite, non-negative,
-/// and do not overflow when summed, as in [`check_values`].
-fn check_distances(delta: Array2<f64>, n_unique: usize, size: usize) -> Result<Array2<f64>, Error> {
+/// Sets the distance of every value to itself to 0, and checks that the custom distances are between the unique values,
+/// finite, non-negative, and do not overflow when summed, as in [`check_values`].
+fn check_distances(
+    mut delta: Array2<f64>,
+    n_unique: usize,
+    size: usize,
+) -> Result<Array2<f64>, Error> {
     if delta.dim() != (n_unique, n_unique) {
         return Err(Error::LengthMismatch);
     }
+
+    delta.diag_mut().fill(0.0);
 
     if !delta.iter().all(|&distance| is_non_negative(distance)) {
         return Err(Error::Value(
@@ -360,7 +401,10 @@ impl Units {
             Distance::Interval => Some(interval_distance(unique_values)),
             Distance::Ratio => Some(ratio_distance(unique_values)),
             Distance::CustomFunc(func) => {
-                Some(check_distances(func(unique_values), n_unique, size)?)
+                let matrix = Array2::from_shape_fn((n_unique, n_unique), |(i, j)| {
+                    func(unique_values[i], unique_values[j])
+                });
+                Some(check_distances(matrix, n_unique, size)?)
             }
             Distance::CustomMatrix(matrix) => Some(check_distances(matrix, n_unique, size)?),
         };
@@ -893,13 +937,6 @@ mod tests {
     use approx::assert_abs_diff_eq as assert_approx_eq;
     use ndarray::array;
 
-    fn abs_diff(unique_values: &[f64]) -> Array2<f64> {
-        let n_unique = unique_values.len();
-        Array2::from_shape_fn((n_unique, n_unique), |(i, j)| {
-            (unique_values[i] - unique_values[j]).abs()
-        })
-    }
-
     #[test]
     fn test_factorize_values() {
         let data = array![[1.0, 2.0], [2.0, 3.0], [f64::NAN, 1.0]];
@@ -935,37 +972,32 @@ mod tests {
     }
 
     #[test]
-    fn test_custom_distance_squared_diff() {
-        let data = array![[1.0, 2.0], [2.0, 3.0], [3.0, 4.0]];
+    fn test_custom_distance() {
+        let data = array![[1.0, 2.0, f64::NAN], [2.0, 3.0, 5.0], [3.0, 4.0, 3.0]];
+        let run = |distance| alpha(&data.view(), distance).unwrap();
 
-        let result_interval = alpha(&data.view(), Distance::Interval).unwrap();
-        let result_custom = alpha(&data.view(), Distance::CustomFunc(interval_distance)).unwrap();
+        let interval = run(Distance::Interval);
+        let custom = run(Distance::CustomFunc(|left, right| (left - right).powi(2)));
+        assert_approx_eq!(custom.0, interval.0, epsilon = 1e-10);
+        assert_approx_eq!(custom.1, interval.1, epsilon = 1e-10);
+        assert_approx_eq!(custom.2, interval.2, epsilon = 1e-10);
 
-        assert_approx_eq!(result_interval.0, result_custom.0, epsilon = 1e-10);
-        assert_approx_eq!(result_interval.1, result_custom.1, epsilon = 1e-10);
-        assert_approx_eq!(result_interval.2, result_custom.2, epsilon = 1e-10);
+        let one_way = Distance::CustomFunc(|left, right| 2.0 * (left - right).max(0.0));
+        let both_ways = Distance::CustomFunc(|left, right| (left - right).abs());
+        assert_approx_eq!(run(one_way).0, run(both_ways).0, epsilon = 1e-10);
     }
 
     #[test]
-    fn test_custom_distance_abs_diff() {
-        let data = array![[1.0, 2.0], [2.0, 3.0], [3.0, 4.0]];
+    fn test_custom_distance_to_itself() {
+        let data = array![[1.0, 2.0], [2.0, 2.0], [1.0, 1.0]];
+        let run = |itself| {
+            let matrix = array![[itself, 1.0], [1.0, itself]];
+            alpha(&data.view(), Distance::CustomMatrix(matrix))
+        };
 
-        let result = alpha(&data.view(), Distance::CustomFunc(abs_diff)).unwrap();
-
-        assert!(result.0.is_finite());
-        assert!(result.1 >= 0.0);
-        assert!(result.2 >= 0.0);
-    }
-
-    #[test]
-    fn test_custom_distance_with_missing_values() {
-        let data = array![[1.0, f64::NAN], [2.0, 3.0], [3.0, 4.0]];
-
-        let result = alpha(&data.view(), Distance::CustomFunc(interval_distance)).unwrap();
-
-        assert!(result.0.is_finite());
-        assert!(result.1 >= 0.0);
-        assert!(result.2 >= 0.0);
+        for itself in [1.0, -1.0, f64::NAN] {
+            assert_eq!(run(itself), run(0.0));
+        }
     }
 
     #[test]

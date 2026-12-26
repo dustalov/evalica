@@ -20,6 +20,7 @@ from evalica import (
     AlphaBootstrapResult,
     AlphaConfidenceIntervalResult,
     AlphaResult,
+    DistanceFunc,
     DistanceName,
     SolverName,
 )
@@ -92,18 +93,6 @@ def test_alpha_interval(solver: SolverName) -> None:
     res_int = evalica.alpha(df, distance="interval", solver=solver)
     assert res_int.alpha == pytest.approx(0.5454545)
     assert res_int.solver == solver
-
-
-def test_alpha_custom_distance() -> None:
-    data = [[1, 2], [2, 3], [3, 4]]
-    df = pd.DataFrame(data).T
-
-    def custom_dist(x: float, y: float) -> float:
-        return (x - y) ** 2
-
-    res_custom = evalica.alpha(df, distance=custom_dist, solver="naive")
-    assert res_custom.alpha == pytest.approx(0.5454545)
-    assert res_custom.solver == "naive"
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
@@ -568,52 +557,6 @@ def test_compute_expected_matrix_zero_case() -> None:
     assert np.array_equal(result, np.zeros((2, 2)))
 
 
-@pytest.mark.parametrize("solver", ["naive", "pyo3"])
-def test_alpha_custom_distance_function(solver: SolverName) -> None:
-    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
-        pytest.skip("Rust extension is not available")
-
-    data = [
-        [1, 1, None, 1],
-        [2, 2, 3, 2],
-        [3, 3, 3, 3],
-        [3, 3, 3, 3],
-        [2, 2, 2, 2],
-    ]
-    df = pd.DataFrame(data)
-
-    def custom_squared_diff(left: float, right: float) -> float:
-        return float((left - right) ** 2)
-
-    result = evalica.alpha(df, distance=custom_squared_diff, solver=solver)
-
-    assert isinstance(result, AlphaResult)
-    assert isinstance(result.alpha, float)
-    assert np.isfinite(result.alpha)
-    assert result.solver == solver
-
-
-@pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
-def test_alpha_custom_distance_solvers_match() -> None:
-    data = [
-        [1, 2, 3, 2],
-        [2, 3, 4, 3],
-        [3, 4, 5, 4],
-        [1, 1, 1, 1],
-    ]
-    df = pd.DataFrame(data)
-
-    def custom_abs_diff(left: float, right: float) -> float:
-        return abs(float(left - right))
-
-    result_pyo3 = evalica.alpha(df, distance=custom_abs_diff, solver="pyo3")
-    result_naive = evalica.alpha(df, distance=custom_abs_diff, solver="naive")
-
-    assert result_pyo3.alpha == pytest.approx(result_naive.alpha)
-    assert result_pyo3.observed == pytest.approx(result_naive.observed)
-    assert result_pyo3.expected == pytest.approx(result_naive.expected)
-
-
 def test_alpha_solver_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("evalica._solver.PYO3_AVAILABLE", False)
     data = pd.DataFrame([[1, 2], [2, 3]])
@@ -791,20 +734,6 @@ def test_alpha_bootstrap_invalid_confidence_level_error(solver: SolverName) -> N
         evalica.alpha_bootstrap(df, n_resamples=1000, confidence_level=1.5, solver=solver)
 
 
-@pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
-def test_alpha_bootstrap_pyo3_custom_distance() -> None:
-    data = [[1, 2], [2, 3], [3, 4]]
-    df = pd.DataFrame(data).T
-
-    def custom_dist(x: float, y: float) -> float:
-        return (x - y) ** 2
-
-    res_custom = evalica.alpha_bootstrap(df, distance=custom_dist, solver="pyo3", n_resamples=1000)
-    assert isinstance(res_custom, AlphaBootstrapResult)
-    assert res_custom.alpha == pytest.approx(0.5454545)
-    assert res_custom.solver == "pyo3"
-
-
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
 @pytest.mark.parametrize("distance", ["nominal", "ordinal", "interval", "ratio"])
 @pytest.mark.parametrize("clustered", [False, True])
@@ -863,6 +792,108 @@ def _has_interval(codes: pd.DataFrame, clusters: Collection[int], distance: Dist
         return evalica.alpha_confidence_interval(codes, distance, clusters=clusters, solver="naive").stderr > 0
     except ValueError:
         return False
+
+
+def _masi(left: frozenset[int], right: frozenset[int]) -> float:
+    shared = len(left & right)
+    monotonicity = 1.0 if left == right else 2 / 3 if left <= right or right <= left else 1 / 3
+    return 1.0 - monotonicity * shared / len(left | right)
+
+
+CUSTOM_DISTANCES: dict[DistanceName, DistanceFunc[int]] = {
+    "nominal": lambda left, right: float(left != right),
+    "interval": lambda left, right: (left - right) ** 2,
+    "ratio": lambda left, right: ((left - right) / (left + right)) ** 2 if left != right else 0.0,
+}
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("distance", ["nominal", "interval", "ratio"])
+@given(ratings=clustered_ratings())
+def test_alpha_custom_distance_equals_the_named(
+    ratings: tuple[pd.DataFrame, list[int]],
+    distance: DistanceName,
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    codes, clusters = ratings
+    func = CUSTOM_DISTANCES[distance]
+    _assert_same_alpha(evalica.alpha(codes, func, solver=solver), evalica.alpha(codes, distance, solver=solver))
+    findings = [list(map(str, evalica.lint.ratings(codes, metric, clusters=clusters))) for metric in (func, distance)]
+    assert findings[0] == findings[1]
+
+    assume(_has_interval(codes, clusters, distance))
+    actual = evalica.alpha_confidence_interval(codes, func, clusters=clusters, solver=solver)
+    expected = evalica.alpha_confidence_interval(codes, distance, clusters=clusters, solver=solver)
+    assert (actual.low, actual.high) == pytest.approx((expected.low, expected.high))
+
+    bootstrap = partial(
+        evalica.alpha_bootstrap, codes, clusters=clusters, n_resamples=20, random_state=0, solver=solver
+    )
+    np.testing.assert_allclose(bootstrap(func).distribution, bootstrap(distance).distribution, atol=1e-12)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@given(
+    codes=coded_ratings(),
+    labels=st.lists(st.frozensets(st.integers(0, 5), min_size=1), min_size=6, max_size=6, unique=True),
+)
+def test_alpha_custom_distance_takes_any_labels(
+    codes: pd.DataFrame,
+    labels: list[frozenset[int]],
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    expected = evalica.alpha(codes, lambda left, right: _masi(labels[left], labels[right]), solver=solver)
+    actual = evalica.alpha(_relabel(codes, labels), _masi, solver=solver)
+
+    _assert_same_alpha(actual, expected)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@given(
+    codes=coded_ratings(),
+    table=st.lists(st.lists(st.integers(1, 100), min_size=6, max_size=6), min_size=6, max_size=6).map(np.array),
+    scale=st.integers(1, 100),
+    itself=st.sampled_from([0.0, 1.0, -1.0, np.nan]),
+)
+def test_alpha_custom_distance_takes_both_directions(
+    codes: pd.DataFrame,
+    table: npt.NDArray[np.int64],
+    scale: int,
+    itself: float,
+    solver: SolverName,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    mean = (table + table.T) / 2
+    expected = evalica.alpha(codes, lambda left, right: float(mean[left, right]), solver=solver)
+
+    def distance(left: int, right: int) -> float:
+        return scale * table[left, right] if left != right else itself
+
+    assert evalica.alpha(codes, distance, solver=solver).alpha == pytest.approx(expected.alpha)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+def test_alpha_custom_distance_raises_its_own_error(solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    error = LookupError("no distance")
+
+    def distance(_left: object, _right: object) -> float:
+        raise error
+
+    with pytest.raises(LookupError) as raised:
+        evalica.alpha([[1, 2], [2, 2]], distance, solver=solver)
+
+    assert raised.value is error
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])

@@ -46,7 +46,7 @@ Ratings listed one per row, with their rater and unit, become such a matrix with
 
 ```
 
-The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose it by what the labels are: `nominal` for categories, `ordinal` for ranks, `interval` for scores with equal steps, and `ratio` for amounts with a true zero, such as counts or durations. A function must return a finite, non-negative distance. Ratings and distances whose sums do not fit in floating-point numbers are rejected; rescale them, which does not change alpha. These data are the example of [Krippendorff (2011)](https://repository.upenn.edu/asc_papers/43), which gives alpha with all four distances:
+The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose it by what the labels are: `nominal` for categories, `ordinal` for ranks, `interval` for scores with equal steps, and `ratio` for amounts with a true zero, such as counts or durations. For anything else, [write your own](#a-distance-of-your-own). Ratings and distances whose sums do not fit in floating-point numbers are rejected; rescale them, which does not change alpha. These data are the example of [Krippendorff (2011)](https://repository.upenn.edu/asc_papers/43), which gives alpha with all four distances:
 
 ```pycon
 >>> distances = ["nominal", "ordinal", "interval", "ratio"]
@@ -56,6 +56,117 @@ The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose
 ```
 
 Strings are categorical labels, so `interval` and `ratio` need numbers; convert strings with `pd.to_numeric` first.
+
+## A Distance of Your Own
+
+When a rater can give a unit several labels, the rating is a set. The `nominal` distance then takes "rude" and "rude and spam" for a complete disagreement, although the raters agree on one label. MASI ([Passonneau, 2006](https://aclanthology.org/L06-1392/)) is a distance made for this case: one minus the share of common labels, multiplied by 2/3 if one set contains the other, and by 1/3 if each has a label that the other does not.
+
+::::{tab-set}
+:sync-group: language
+
+:::{tab-item} Python
+:sync: python
+
+```pycon
+>>> def masi(left, right):
+...     shared = len(left & right) / len(left | right)
+...     if left == right:
+...         return 0.0
+...     if left <= right or right <= left:
+...         return 1 - 2 / 3 * shared
+...     return 1 - 1 / 3 * shared
+>>> labels = pd.DataFrame(
+...     [
+...         ["rude", "rude spam", "spam", "off-topic", "rude", "spam"],
+...         ["rude spam", "rude spam", "spam", "off-topic", "rude", "off-topic spam"],
+...     ]
+... )
+>>> sets = labels.apply(lambda unit: unit.str.split().map(frozenset))
+>>> print(f"{alpha(sets).alpha:.3f} {alpha(sets, distance=masi).alpha:.3f}")
+0.607 0.694
+
+```
+
+A function takes two ratings as they are in the data. NLTK has this one as `nltk.metrics.distance.masi_distance`.
+:::
+
+:::{tab-item} Rust
+:sync: rust
+
+```rust
+use evalica::{alpha::{Distance, alpha_from_factorized}, ndarray::{Array2, array}};
+use std::collections::BTreeSet;
+
+fn masi(left: &BTreeSet<&str>, right: &BTreeSet<&str>) -> f64 {
+    let shared = left.intersection(right).count() as f64 / left.union(right).count() as f64;
+
+    if left == right {
+        0.0
+    } else if left.is_subset(right) || right.is_subset(left) {
+        1.0 - 2.0 / 3.0 * shared
+    } else {
+        1.0 - 1.0 / 3.0 * shared
+    }
+}
+
+fn main() -> Result<(), evalica::Error> {
+    // one row per unit, one column per rater: the index of the rating in `labels`, or -1 if missing
+    let codes = array![[0, 1], [1, 1], [2, 2], [3, 3], [0, 0], [2, 4]];
+    let labels = ["rude", "rude spam", "spam", "off-topic", "off-topic spam"]
+        .map(|label| label.split(' ').collect::<BTreeSet<_>>());
+    let values = [0.0, 1.0, 2.0, 3.0, 4.0]; // only their number matters here
+
+    let distances = Array2::from_shape_fn((5, 5), |(i, j)| masi(&labels[i], &labels[j]));
+
+    let (nominal, ..) = alpha_from_factorized(&codes.view(), &values, Distance::Nominal)?;
+    let (custom, ..) = alpha_from_factorized(&codes.view(), &values, Distance::CustomMatrix(distances))?;
+
+    println!("{nominal:.3} {custom:.3}");
+    // 0.607 0.694
+
+    Ok(())
+}
+```
+
+When the ratings are numbers, `Distance::CustomFunc` takes a function of two of them, such as `|left, right| (left - right).abs()`. It cannot capture variables, so other ratings need a matrix, as here.
+:::
+
+:::{tab-item} JavaScript
+:sync: javascript
+
+```javascript
+const { alpha } = require("evalica");
+
+function masi(left, right) {
+    const common = left.filter((label) => right.includes(label)).length;
+    const shared = common / new Set([...left, ...right]).size;
+
+    if (common === left.length && common === right.length) return 0;
+    if (common === left.length || common === right.length) return 1 - 2 / 3 * shared;
+    return 1 - 1 / 3 * shared;
+}
+
+// one row per unit, one column per rater: the index of the rating in `labels`, or -1 if missing
+const codes = [[0, 1], [1, 1], [2, 2], [3, 3], [0, 0], [2, 4]];
+const labels = [["rude"], ["rude", "spam"], ["spam"], ["off-topic"], ["off-topic", "spam"]];
+const values = [0, 1, 2, 3, 4];
+
+const nominal = alpha(codes.flat(), values, codes.length, 2);
+const custom = alpha(codes.flat(), values, codes.length, 2, {
+    distance: (left, right) => masi(labels[left], labels[right]),
+});
+
+console.log(nominal.alpha.toFixed(3), custom.alpha.toFixed(3));
+// 0.607 0.694
+```
+
+A function takes two of the `values`, which are numbers, so the other ratings are found by their index, as here.
+:::
+::::
+
+A distance must be finite and non-negative. Alpha uses it as it is, not squared: `interval` is already the squared difference. The distance from a rating to itself is always 0, and if the function is not symmetric, alpha uses the mean of both directions. The confidence interval, the bootstrap and `lint.ratings` take the same function. It runs for every pair of values before the computation, not again for every resample, and any error in it reaches you unchanged.
+
+Choose the distance before you see the result: another distance gives another alpha, and picking the highest one says nothing about the raters.
 
 ## Confidence Interval
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import math
 import sys
-from typing import TYPE_CHECKING, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
@@ -185,7 +185,7 @@ def _ratio_distance(unique_values: npt.NDArray[np.object_]) -> npt.NDArray[np.fl
 
 
 def _custom_distance(
-    distance_func: DistanceFunc[float],
+    distance_func: DistanceFunc[Any],
     unique_values: npt.NDArray[np.object_],
     size: int,
 ) -> npt.NDArray[np.float64]:

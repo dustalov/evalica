@@ -6,7 +6,7 @@ import math
 import numbers
 from collections.abc import Collection, Hashable
 from dataclasses import dataclass
-from typing import Literal, Protocol, TypeVar
+from typing import Any, Literal, Protocol, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -35,8 +35,8 @@ from ._inputs import FEW_CLUSTERS, _check_confidence_level, _clusters, check_res
 from ._resampling import _resamples
 from ._solver import SOLVER, SolverName, _brzo, _check_solver
 
-T_distance_contra = TypeVar("T_distance_contra", bound=float, contravariant=True)
-"""The ratings that a distance function takes."""
+T_distance_contra = TypeVar("T_distance_contra", contravariant=True)
+"""The ratings that a distance function takes: numbers, strings, frozen sets, or any other labels."""
 
 FEW_DISAGREEMENTS = 10
 """Disagreeing units below which the interval of alpha is unreliable; textbooks ask for five or ten cases
@@ -47,18 +47,24 @@ DistanceName = Literal["interval", "nominal", "ordinal", "ratio"]
 
 
 class DistanceFunc(Protocol[T_distance_contra]):
-    """The distance function protocol."""
+    """
+    The distance between two ratings, for `alpha` and the functions like it.
+
+    The distance is used as it is, not squared: the interval distance is already the squared difference. The distance
+    from a rating to itself is 0, whatever the function returns, and if the function is not symmetric, alpha uses
+    the mean of both directions.
+    """
 
     def __call__(self, left: T_distance_contra, right: T_distance_contra, /) -> float:
         """
-        Compute the distance between the values.
+        Compute the distance between the ratings.
 
         Args:
-            left: The left-hand side value.
-            right: The right-hand side value.
+            left: One rating.
+            right: The other rating.
 
         Returns:
-            The non-negative distance between the values.
+            The finite, non-negative distance between the ratings.
 
         """
         ...
@@ -167,7 +173,7 @@ def _ratings(data: pd.DataFrame | npt.ArrayLike) -> pd.DataFrame:
 
 def _alpha_inputs(
     data: pd.DataFrame,
-    distance: DistanceFunc[float] | DistanceName,
+    distance: DistanceFunc[Any] | DistanceName,
 ) -> tuple[
     npt.NDArray[np.int64],
     npt.NDArray[np.object_],
@@ -179,7 +185,7 @@ def _alpha_inputs(
 
     Args:
         data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
-        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a function, as `DistanceFunc` describes.
 
     Returns:
         A tuple of (coded matrix, sorted unique labels, numeric values of the labels, distance name or matrix).
@@ -268,7 +274,7 @@ def pairable_groups(data: pd.DataFrame, clusters: Collection[Hashable] | None) -
 
 def alpha(
     data: pd.DataFrame | npt.ArrayLike,
-    distance: DistanceFunc[float] | DistanceName = "nominal",
+    distance: DistanceFunc[Any] | DistanceName = "nominal",
     *,
     solver: SolverName = SOLVER,
 ) -> AlphaResult:
@@ -284,7 +290,7 @@ def alpha(
 
     Args:
         data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
-        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a function, as `DistanceFunc` describes.
         solver: The solver to use (naive or pyo3).
 
     Returns:
@@ -309,7 +315,7 @@ def alpha(
 
 def alpha_confidence_interval(
     data: pd.DataFrame | npt.ArrayLike,
-    distance: DistanceFunc[float] | DistanceName = "nominal",
+    distance: DistanceFunc[Any] | DistanceName = "nominal",
     *,
     clusters: Collection[Hashable] | None = None,
     confidence_level: float = 0.95,
@@ -343,7 +349,7 @@ def alpha_confidence_interval(
 
     Args:
         data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
-        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a function, as `DistanceFunc` describes.
         clusters: The cluster of every unit, such as the question that several units share.
         confidence_level: The confidence level.
         solver: The solver to use (naive or pyo3).
@@ -390,7 +396,7 @@ def alpha_confidence_interval(
 
 def alpha_bootstrap(
     data: pd.DataFrame | npt.ArrayLike,
-    distance: DistanceFunc[float] | DistanceName = "nominal",
+    distance: DistanceFunc[Any] | DistanceName = "nominal",
     *,
     solver: SolverName = SOLVER,
     clusters: Collection[Hashable] | None = None,
@@ -420,7 +426,7 @@ def alpha_bootstrap(
 
     Args:
         data: The ratings with one row per rater and one column per unit; a missing rating is None or NaN.
-        distance: Distance metric (nominal, ordinal, interval, ratio) or a custom function.
+        distance: Distance metric (nominal, ordinal, interval, ratio) or a function, as `DistanceFunc` describes.
         solver: The solver to use (naive or pyo3).
         clusters: The cluster of every unit, such as the question that several units share.
         n_resamples: Number of bootstrap samples.

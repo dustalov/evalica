@@ -11,7 +11,7 @@ Evalica's methods are written twice: in plain Python, as a reference that is eas
 | Elo | ✓ | ✓ | ✓ |
 | Eigenvector, PageRank | ✓ | ✓ | ✓ |
 | Krippendorff's alpha, its confidence interval and its bootstrap | ✓ | ✓ | ✓ |
-| Alpha with a distance function of your own | ✓ | ✓ | |
+| Alpha with a [distance of your own](agreement.md#a-distance-of-your-own) | ✓ | ✓ | ✓ |
 | Named errors | ✓ | ✓ | ✓ |
 | [Checks of the data](check-data.md) before a method runs | ✓ | ✓ | ✓ |
 | Any labels as elements | ✓ | `indexing` | `indexing` |
@@ -185,7 +185,7 @@ Eight votes are too few to separate three items, so every rank spans 1 to 3, as 
 
 ### Agreement
 
-`alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing; its options are `distance`, `clusters` and `confidenceLevel`. `alphaBootstrap` takes the same ratings and gives the interval by resampling; its options are `distance`, `clusters`, `nResamples`, `confidenceLevel` and `randomState`.
+`alphaConfidenceInterval(codes, values, units, raters)` gives Krippendorff's alpha with its interval, as `alpha_confidence_interval` in Python. It takes the ratings unit by unit, each as the index of its value or `-1` when it is missing; its options are `distance`, a name or a [function](agreement.md#a-distance-of-your-own), `clusters` and `confidenceLevel`. `alphaBootstrap` takes the same ratings and gives the interval by resampling; its options are `distance`, `clusters`, `nResamples`, `confidenceLevel` and `randomState`.
 
 `judgeCheck(judge, humans, annotators)` tests whether an LLM judge can [replace the annotators](judges.md#testing-a-judge), as `judge_check` in Python. It takes the human labels annotator by annotator, with `null` or `NaN` for a missing one; its options are `scoring`, `epsilon`, `q` and `minItems`.
 
