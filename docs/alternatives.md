@@ -21,6 +21,7 @@ Evalica does a few things: it ranks from pairwise comparisons and from scores, s
 ## What Evalica Does Not Do
 
 - **Covariates.** There is no style control or other contextual Bradley–Terry. Fit a logistic regression with statsmodels, as in the [Style Control](case-studies/style-control.ipynb) case study, or use Arena-Rank.
+- **Separating the model from its harness.** If every model ran in every harness on the same tasks, `leaderboard` can rank either one, as in the [SWE-bench](case-studies/swe-bench.ipynb) case study. If not, fit a regression with statsmodels and pass its scores and covariance to `rank_intervals`, or use Arena-Rank.
 - **Rankings of more than two items.** Use choix.
 - **Label aggregation.** Evalica measures how well annotators agree, but does not infer the true labels. Use Crowd-Kit.
 - **Running models or reading logs.** Evalica takes tables in memory. Export the per-item results of your evaluation harness first, as in the [how-to guide](guide.md).
