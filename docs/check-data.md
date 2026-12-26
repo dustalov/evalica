@@ -130,7 +130,7 @@ SmallSampleWarning: only 40 items for ['large', 'small']; with fewer than 300, t
 
 No findings do not mean that the data are good. The numbers alone cannot show that
 
-- votes come from the same user, or items from the same source, unless you pass the `clusters`;
+- votes come from the same user, or items from the same source, unless you pass the `clusters`, which the text of the items [can show](case-studies/gsm-symbolic.ipynb);
 - the prompts, items or voters are not those that you care about;
 - the models saw the items in training, or someone manipulated the votes;
 - the judge has a bias, for which you need [human labels](judges.md).
