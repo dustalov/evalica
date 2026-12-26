@@ -193,6 +193,7 @@ jobs:
       name: Run tests (oldest dependencies)
       run: make oldest
   free-threaded:
+    name: python (3.15t)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: build
