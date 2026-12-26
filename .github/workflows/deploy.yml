@@ -130,7 +130,7 @@ jobs:
       uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       with:
         enable-cache: false
-    - name: Build
+    - name: Build for Python 3.10 and newer
       uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
       with:
         maturin-version: v1.16.0
@@ -139,22 +139,39 @@ jobs:
         args: --release --locked --out dist --compatibility pypi ${{ matrix.maturin-args }}
         rust-toolchain: stable
         docker-options: -e CI
+    # pandas has no 32-bit wheels for these versions of Python.
+    - if: matrix.target != 'i686'
+      name: Build for Python 3.15 and newer, also free-threaded
+      uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+      with:
+        maturin-version: v1.16.0
+        target: ${{ matrix.target }}
+        manylinux: ${{ matrix.manylinux }}
+        args: --release --locked --out dist --compatibility pypi --features abi3t --interpreter 3.15
+        rust-toolchain: stable
+        docker-options: -e CI
     - name: List wheels
       shell: bash
       run: ls -lh dist/
     - name: Check with Twine
       run: uvx twine check --strict dist/*
     - if: matrix.smoke
-      name: Smoke test wheel
+      name: Smoke test wheels
       shell: bash
       env:
         PYTHON: ${{ steps.python.outputs.python-path }}
-      run: uv run --no-project --isolated --python "$PYTHON" --with "$(ls dist/*.whl)" python -c "$SMOKE_TEST"
+      run: |
+        uv run --no-project --isolated --python 3.14 --with "$(ls dist/*-abi3-*.whl)" python -c "$SMOKE_TEST"
+        for python in "$PYTHON" 3.15t; do
+          uv run --no-project --isolated --python "$python" --with "$(ls dist/*.abi3t-*.whl)" python -c "$SMOKE_TEST"
+        done
     - if: matrix.musl
-      name: Smoke test wheel (musl)
+      name: Smoke test wheels (musl)
       run: |
         docker run --rm -e SMOKE_TEST -v "$PWD/dist:/dist:ro" python:3.14-alpine \
-          sh -c 'pip install --only-binary=:all: /dist/*.whl && python -c "$SMOKE_TEST"'
+          sh -c 'pip install --only-binary=:all: /dist/*-abi3-*.whl && python -c "$SMOKE_TEST"'
+        docker run --rm -e SMOKE_TEST -v "$PWD/dist:/dist:ro" python:3.15-alpine \
+          sh -c 'pip install --only-binary=:all: /dist/*.abi3t-*.whl && python -c "$SMOKE_TEST"'
     - name: Upload artifact
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

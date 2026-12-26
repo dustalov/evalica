@@ -17,6 +17,8 @@ $ pip install evalica
 ```
 
 or `conda install conda-forge::evalica`. Wheels are built for Linux, macOS and Windows; NumPy arrays and pandas objects go in and come out.
+
+Free-threaded Python works from version 3.15, where threads run the Rust core at the same time. Threads may share the data, but none may change an array while another one uses it.
 :::
 
 :::{tab-item} Rust
