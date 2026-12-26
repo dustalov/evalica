@@ -130,9 +130,36 @@ SmallSampleWarning: only 40 items for ['large', 'small']; with fewer than 300, t
 
 No findings do not mean that the data are good. The numbers alone cannot show that
 
-- votes come from the same user, or items from the same source, unless you pass the `clusters`;
+- votes come from the same user, or items from the same source, unless you pass the `clusters`, which you can sometimes [find in the text](#finding-related-items);
 - the prompts, items or voters are not those that you care about;
 - the models saw the items in training, or someone manipulated the votes;
 - the judge has a bias, for which you need [human labels](judges.md).
 
 `lint` also leaves out what only a computation shows: a method that does not converge, too few bootstrap draws, or comparisons that all change a score equally. The functions still warn about these.
+
+## Finding Related Items
+
+When you have the text of the items but not what they share, such as the template or the document behind them, the text can show it. Compare the words of every two items, link those that share enough, and pass the groups as the `cluster`. NumPy and SciPy, which Evalica needs anyway, are enough:
+
+```pycon
+>>> import re
+>>> import numpy as np
+>>> from scipy.sparse.csgraph import connected_components
+>>> texts = [
+...     "Ann has 3 apples and buys 4 more. How many apples does she have?",
+...     "Tom has 12 pears and buys 9 more. How many pears does he have?",
+...     "A train leaves at noon and travels for 5 hours at 80 km/h. How far does it go?",
+... ]
+>>> words = [set(re.findall(r"\w+", text.lower())) for text in texts]
+>>> resemblance = np.array([[len(a & b) / len(a | b) for a in words] for b in words])
+>>> resemblance.round(2)
+array([[1.  , 0.44, 0.11],
+       [0.44, 1.  , 0.11],
+       [0.11, 0.11, 1.  ]])
+>>> n_clusters, clusters = connected_components(resemblance >= 0.4)
+>>> clusters.tolist()
+[0, 0, 1]
+
+```
+
+[GSM-Symbolic](case-studies/gsm-symbolic.ipynb) does this for 5,000 questions and compares the groups with the true ones. The threshold depends on the data, and one that is too low joins unrelated items, so read the pairs just above and just below it. Paraphrases share few words and stay apart. If the dataset names what the items share, use that instead.

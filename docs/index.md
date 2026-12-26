@@ -120,6 +120,7 @@ Every function and option is shown on public data. The case studies use data fro
 | What if some results are missing? | the `missing` column of `leaderboard` | [SWE-bench](case-studies/swe-bench.ipynb) (2026), [Puzzling-Bench](case-studies/puzzling-bench.ipynb) (2026) | a model without results on some issues; calls that failed on the hardest puzzles |
 | How much does scoring every model on the same items help? | `leaderboard` | [SWE-bench](case-studies/swe-bench.ipynb) (2026), [AlpacaEval 2.0](case-studies/alpaca-eval.ipynb) (2024) | every model answered the same items; AlpacaEval publishes the unpaired errors to compare with |
 | What if the items or votes are related? | the `cluster` column, `clusters` | [SWE-bench](case-studies/swe-bench.ipynb) (2026), [Agent Arena](case-studies/agent-arena.ipynb) (2026), [Puzzling-Bench](case-studies/puzzling-bench.ipynb) (2026), [AlpacaEval 2.0](case-studies/alpaca-eval.ipynb) (2024) | 12 repositories, users with many votes, answers to the same puzzle, and 5 sources, too few for clustering |
+| What if nobody says which items are related? | the `cluster` column, with clusters found in the text | [GSM-Symbolic](case-studies/gsm-symbolic.ipynb) (2026), [Check Your Data](check-data.md#finding-related-items) | 5,000 questions made from 100, so we can compare the clusters with the true ones |
 | How do I score a ratio of sums, such as a cost per solved issue? | the `numerator` and `denominator` columns | [SWE-bench](case-studies/swe-bench.ipynb) (2026) | the results include costs |
 | How do I rank models across several benchmarks or signals? | `table_pairs` with `weights`, or an average with `rank_intervals` | [Agent Arena](case-studies/agent-arena.ipynb) (2026), [Open LLM Leaderboard](case-studies/open-llm-leaderboard.ipynb) (2025) | nine signals of one arena, by their wins and by their average; 435 models on six benchmarks, by their average and by their wins |
 | Is it the model or the harness around it? | `leaderboard` | [SWE-bench](case-studies/swe-bench.ipynb) (2026) | five models in two harnesses on the same issues |
@@ -173,6 +174,7 @@ case-studies/mt-bench
 case-studies/alpaca-eval
 case-studies/style-control
 case-studies/enough-data
+case-studies/gsm-symbolic
 case-studies/open-llm-leaderboard
 ```
 
