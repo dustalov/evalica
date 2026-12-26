@@ -2,7 +2,7 @@
 
 **Evalica** [&#x025b;&#x02c8;&#x028b;alit&#x0361;sa] (eh-vah-lee-tsah) turns evaluation results into rankings you can defend. It ranks models from pairwise votes or per-item scores, tells which ranks are settled and which are not, and checks whether human annotators and LLM judges can be trusted. The core is written in Rust and runs in Python, Rust and JavaScript.
 
-[![Evalica](../Evalica.svg)](https://github.com/dustalov/evalica)
+[![Evalica](../Evalica-Social.svg)](https://github.com/dustalov/evalica)
 
 ## Install
 
