@@ -166,7 +166,7 @@ A function takes two of the `values`, which are numbers, so the other ratings ar
 
 A distance must be finite and non-negative. Alpha uses it as it is, not squared: `interval` is already the squared difference. The distance from a rating to itself is always 0, and if the function is not symmetric, alpha uses the mean of both directions. The confidence interval, the bootstrap and `lint.ratings` take the same function. It runs for every pair of values before the computation, not again for every resample, and any error in it reaches you unchanged.
 
-Choose the distance before you see the result: another distance gives another alpha, and picking the highest one says nothing about the raters.
+Choose the distance before you see the result: another distance gives another alpha, and picking the highest one says nothing about the raters. The [GoEmotions case study](case-studies/go-emotions.ipynb) compares three distances on real ratings.
 
 ## Confidence Interval
 
