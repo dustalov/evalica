@@ -5,6 +5,7 @@ import importlib.util
 import pickle
 import subprocess
 import sys
+import sysconfig
 from itertools import zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -47,6 +48,13 @@ def test_import_is_light() -> None:
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, check=True, text=True)  # noqa: S603
 
     assert result.stdout.strip() == "False"
+
+
+def test_import_leaves_the_gil_disabled() -> None:
+    code = "import sys, evalica; print(getattr(sys, '_is_gil_enabled', lambda: True)())"
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, check=True, text=True)  # noqa: S603
+
+    assert result.stdout.strip() == str(not sysconfig.get_config_var("Py_GIL_DISABLED"))
 
 
 def test_version() -> None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 import pickle
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import combinations
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -15,7 +16,7 @@ from hypothesis import assume, example, given, settings
 from scipy.sparse.csgraph import connected_components
 
 import evalica
-from conftest import convergence_warnings
+from conftest import Comparison, convergence_warnings
 from evalica import WINNERS, SolverName, Winner
 from evalica._pairwise import compared as compared_naive
 from evalica._pairwise import sandwich
@@ -994,6 +995,31 @@ def test_bootstrap_keeps_the_defaults_of_the_method(name: str, solver: SolverNam
         result = evalica.bootstrap(_method(name), xs, ys, winners, n_resamples=20, random_state=0, solver=solver)
 
     pd.testing.assert_series_equal(result.result.scores, expected)
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_threads_can_share_the_data(food: Comparison, codings: pd.DataFrame, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    data = np.array(food.xs), np.array(food.ys), food.winners
+
+    def compute(name: str) -> pd.Series[float] | pd.DataFrame:
+        if name == "covariance":
+            return evalica.covariance(evalica.bradley_terry, *data, solver=solver).cov
+
+        if name == "bootstrap":
+            return evalica.bootstrap(evalica.elo, *data, n_resamples=20, random_state=0, solver=solver).distribution
+
+        if name == "alpha_bootstrap":
+            return evalica.alpha_bootstrap(codings, n_resamples=20, random_state=0, solver=solver).distribution
+
+        scores: pd.Series[float] = _method(name)(*data, solver=solver).scores
+        return scores
+
+    names = [*METHODS, "covariance", "bootstrap", "alpha_bootstrap"] * 4
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for name, actual in zip(names, pool.map(compute, names), strict=True):
+            pd.testing.assert_frame_equal(pd.DataFrame(actual), pd.DataFrame(compute(name)), check_exact=True)
 
 
 def test_options_are_keyword_only() -> None:
