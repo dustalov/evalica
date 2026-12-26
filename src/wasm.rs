@@ -20,7 +20,7 @@ use crate::method::{
 use crate::scores::{ItemScores, leaderboard};
 use crate::utils::{matrices, pairwise_scores};
 use crate::warning::Warning;
-use js_sys::{Array, BigInt, Float64Array, Map, Object};
+use js_sys::{Array, BigInt, Float64Array, Function, Map, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
 use std::collections::HashMap;
 use wasm_bindgen::prelude::*;
@@ -237,8 +237,12 @@ export interface RankIntervalsOptions extends ResultRankIntervalsOptions {
 
 /** The options of `alpha`. */
 export interface AlphaOptions {
-    /** The distance between two ratings; "nominal" by default. */
-    distance?: "nominal" | "ordinal" | "interval" | "ratio";
+    /**
+     * The distance between two ratings; "nominal" by default. A function takes two of the `values` and returns
+     * a finite, non-negative number, used as it is, not squared. The distance from a value to itself is 0, and if
+     * the function is not symmetric, alpha uses the mean of both directions.
+     */
+    distance?: "nominal" | "ordinal" | "interval" | "ratio" | ((left: number, right: number) => number);
 }
 
 /** The options of `alphaConfidenceInterval`. */
@@ -883,12 +887,33 @@ fn codes_of(codes: &[f64], n_units: usize, n_raters: usize) -> Result<Array2<i64
     Ok(Array2::from_shape_vec((n_units, n_raters), codes)?)
 }
 
-fn distance_of(options: &mut Options) -> Result<Distance, Error> {
-    options
-        .text("distance")?
-        .as_deref()
-        .unwrap_or(DISTANCE)
-        .parse()
+/// Reads the distance: its name, or a function of two ratings.
+///
+/// # Errors
+///
+/// What the function throws reaches the caller unchanged.
+fn distance_of(options: &mut Options, unique_values: &[f64]) -> Result<Distance, JsValue> {
+    let distance = options.take("distance", "a string or a function", |value| {
+        (value.is_string() || value.is_function()).then(|| value.clone())
+    })?;
+    let distance = distance.unwrap_or_else(|| DISTANCE.into());
+
+    let Some(func) = distance.dyn_ref::<Function>() else {
+        return Ok(distance.as_string().unwrap_or_default().parse()?);
+    };
+
+    let n_unique = unique_values.len();
+    let mut matrix = Array2::zeros((n_unique, n_unique));
+
+    for ((i, j), distance) in matrix.indexed_iter_mut() {
+        let (left, right) = (unique_values[i].into(), unique_values[j].into());
+        *distance = func
+            .call2(&JsValue::UNDEFINED, &left, &right)?
+            .as_f64()
+            .unwrap_or(f64::NAN);
+    }
+
+    Ok(Distance::CustomMatrix(matrix))
 }
 
 fn read_bradley_terry(options: &mut Options) -> Result<Method, Error> {
@@ -1273,13 +1298,13 @@ pub fn alpha_wasm(
     #[wasm_bindgen(js_name = "units")] n_units: usize,
     #[wasm_bindgen(js_name = "raters")] n_raters: usize,
     #[wasm_bindgen(unchecked_optional_param_type = "AlphaOptions")] options: &JsValue,
-) -> Result<Alpha, Error> {
+) -> Result<Alpha, JsValue> {
+    let unique_values = unique_values.read("values")?;
     let mut options = Options::new(options)?;
-    let distance = distance_of(&mut options)?;
+    let distance = distance_of(&mut options, &unique_values)?;
     options.finish()?;
 
     let codes = codes_of(&codes.read("codes")?, n_units, n_raters)?;
-    let unique_values = unique_values.read("values")?;
     let (alpha, observed, expected) =
         alpha::alpha_from_factorized(&codes.view(), &unique_values, distance)?;
 
@@ -1305,9 +1330,10 @@ pub fn alpha_confidence_interval_wasm(
     #[wasm_bindgen(js_name = "raters")] n_raters: usize,
     #[wasm_bindgen(unchecked_optional_param_type = "AlphaConfidenceIntervalOptions")]
     options: &JsValue,
-) -> Result<AlphaConfidenceInterval, Error> {
+) -> Result<AlphaConfidenceInterval, JsValue> {
+    let unique_values = unique_values.read("values")?;
     let mut options = Options::new(options)?;
-    let distance = distance_of(&mut options)?;
+    let distance = distance_of(&mut options, &unique_values)?;
     let clusters = options.indices("clusters")?;
     let confidence_level = options
         .number("confidenceLevel")?
@@ -1317,7 +1343,6 @@ pub fn alpha_confidence_interval_wasm(
     let clustered = clusters.is_some();
     let clusters = clusters.unwrap_or_else(|| (0..n_units).collect());
     let codes = codes_of(&codes.read("codes")?, n_units, n_raters)?;
-    let unique_values = unique_values.read("values")?;
     let result = alpha::alpha_confidence_interval_from_factorized(
         &codes.view(),
         &unique_values,
@@ -1359,9 +1384,10 @@ pub fn alpha_bootstrap_wasm(
     #[wasm_bindgen(js_name = "units")] n_units: usize,
     #[wasm_bindgen(js_name = "raters")] n_raters: usize,
     #[wasm_bindgen(unchecked_optional_param_type = "AlphaBootstrapOptions")] options: &JsValue,
-) -> Result<AlphaBootstrap, Error> {
+) -> Result<AlphaBootstrap, JsValue> {
+    let unique_values = unique_values.read("values")?;
     let mut options = Options::new(options)?;
-    let distance = distance_of(&mut options)?;
+    let distance = distance_of(&mut options, &unique_values)?;
     let clusters = options.indices("clusters")?;
     let n_resamples = options.count("nResamples")?.unwrap_or(N_RESAMPLES);
     let confidence_level = options
@@ -1372,7 +1398,6 @@ pub fn alpha_bootstrap_wasm(
     check_confidence_level(confidence_level)?;
 
     let codes = codes_of(&codes.read("codes")?, n_units, n_raters)?;
-    let unique_values = unique_values.read("values")?;
     let clustered = clusters.is_some();
     let clusters = groups(clusters, n_units)?;
     let units = alpha::pairable_units(&codes.view());
@@ -2030,21 +2055,21 @@ pub fn lint_ratings_wasm(
     #[wasm_bindgen(js_name = "units")] n_units: usize,
     #[wasm_bindgen(js_name = "raters")] n_raters: usize,
     #[wasm_bindgen(unchecked_optional_param_type = "LintRatingsOptions")] options: &JsValue,
-) -> Result<Array, Error> {
+) -> Result<Array, JsValue> {
+    let unique_values = unique_values.read("values")?;
     let mut options = Options::new(options)?;
-    let distance = distance_of(&mut options)?;
+    let distance = distance_of(&mut options, &unique_values)?;
     let clusters = options.indices("clusters")?;
     options.finish()?;
 
     let codes = codes_of(&codes.read("codes")?, n_units, n_raters)?;
-    let unique_values = unique_values.read("values")?;
-    lint::ratings(
+    let findings = lint::ratings(
         &codes.view(),
         &unique_values,
         &distance,
         clusters.as_deref(),
-    )
-    .map(findings_of)
+    )?;
+    Ok(findings_of(findings))
 }
 
 #[cfg(test)]
@@ -2087,6 +2112,14 @@ mod tests {
 
     fn value(message: &str) -> Error {
         Error::Value(message.to_owned())
+    }
+
+    /// Whether the thrown value is the error, for the functions that also throw what a distance function does.
+    impl PartialEq<Error> for JsValue {
+        fn eq(&self, error: &Error) -> bool {
+            get(self, "name") == error.name()
+                && get(self, "message").as_string() == Some(error.to_string())
+        }
     }
 
     fn get(object: &JsValue, name: &str) -> JsValue {
@@ -2695,7 +2728,7 @@ mod tests {
         assert!(of(vec![0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5]).unwrap().stderr > 0.0);
         assert_eq!(of(vec![0; 10]).unwrap_err(), Error::LengthMismatch);
         assert_eq!(
-            of(vec![0; 11]).unwrap_err().to_string(),
+            get(&of(vec![0; 11]).unwrap_err(), "message"),
             "alpha_bootstrap needs at least two units with two or more ratings, or two clusters of them"
         );
     }
@@ -3117,6 +3150,71 @@ mod tests {
             confidence.unwrap_err(),
             value("confidence_level must be between 0 and 1")
         );
+    }
+
+    #[wasm_bindgen_test]
+    fn test_custom_distance() {
+        let func = |body: &str| Function::new_with_args("left, right", body);
+        let (codes, values) = (js(&CODES), js(&VALUES));
+        let clusters: Vec<f64> = (0..11).map(|unit| f64::from(unit / 2)).collect();
+
+        let alpha = |distance: JsValue| {
+            alpha_wasm(&codes, &values, 11, 4, &options! { distance: distance })
+        };
+        let interval = |distance: JsValue| {
+            let options = options! { distance: distance, clusters: clusters.clone() };
+            alpha_confidence_interval_wasm(&codes, &values, 11, 4, &options)
+        };
+        let bootstrap = |distance: JsValue| {
+            let options = options! { distance: distance, nResamples: 20, randomState: 0 };
+            alpha_bootstrap_wasm(&codes, &values, 11, 4, &options)
+        };
+        let lint = |distance: JsValue| {
+            let options = options! { distance: distance, clusters: clusters.clone() };
+            lint_ratings_wasm(&codes, &values, 11, 4, &options).map(|findings| findings.length())
+        };
+
+        let named = || JsValue::from("interval");
+        let custom = || {
+            JsValue::from(func(
+                "return left === right ? NaN : (left - right) * (left - right)",
+            ))
+        };
+        assert_eq!(alpha(custom()), alpha(named()));
+        assert_eq!(interval(custom()), interval(named()));
+        assert_eq!(bootstrap(custom()), bootstrap(named()));
+        assert_eq!(lint(custom()), lint(named()));
+
+        for wrong in [
+            "return -1",
+            "return NaN",
+            "return Infinity",
+            "return '1'",
+            "",
+            "return Promise.resolve(1)",
+        ] {
+            assert_eq!(
+                alpha(func(wrong).into()).unwrap_err(),
+                value("a custom distance must be finite and non-negative")
+            );
+        }
+
+        assert_eq!(
+            alpha(func("return 1e308").into()).unwrap_err(),
+            value(
+                "the distances overflow when summed; divide them all by the same number, which does not change alpha"
+            )
+        );
+        assert_eq!(
+            alpha(1.into()).unwrap_err(),
+            value("distance must be a string or a function")
+        );
+
+        let throws = || JsValue::from(func("throw 'no distance'"));
+        assert_eq!(alpha(throws()).unwrap_err(), "no distance");
+        assert_eq!(interval(throws()).unwrap_err(), "no distance");
+        assert_eq!(bootstrap(throws()).unwrap_err(), "no distance");
+        assert_eq!(lint(throws()).unwrap_err(), "no distance");
     }
 
     #[wasm_bindgen_test]

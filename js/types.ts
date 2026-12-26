@@ -40,10 +40,13 @@ export const passed: boolean = judgeCheck([1, 0], [1, 0, 1, null], 2, { scoring:
 
 export const findings: Finding[] = [...lint.comparisons(xs, ys, winners, 3), ...lint.scores([1, 0, null, 1], 2, 2)];
 export const agreement: number = alpha([0, 0, 1, 1], [1, 2], 2, 2, { distance: "ordinal" }).alpha;
+export const custom: number = alpha([0, 0, 1, 1], [1, 2], 2, 2, { distance: (left, right) => Math.abs(left - right) }).alpha;
 
 // @ts-expect-error: an unknown option
 bradleyTerry(xs, ys, winners, 3, { smothing: 1 });
 // @ts-expect-error: an unknown distance
 alpha([0, 0, 1, 1], [1, 2], 2, 2, { distance: "cosine" });
+// @ts-expect-error: a distance that is not a number
+alpha([0, 0, 1, 1], [1, 2], 2, 2, { distance: () => "1" });
 // @ts-expect-error: names instead of indices
 bradleyTerry(["a"], ["b"], [Winner.X], 2);

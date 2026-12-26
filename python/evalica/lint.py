@@ -8,7 +8,7 @@ a method stops at the first error. Malformed input, such as columns of different
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -190,7 +190,7 @@ def scores(scores: pd.DataFrame, *, human: pd.DataFrame | None = None) -> tuple[
 
 def ratings(
     data: pd.DataFrame | npt.ArrayLike,
-    distance: DistanceFunc[float] | DistanceName = "nominal",
+    distance: DistanceFunc[Any] | DistanceName = "nominal",
     *,
     clusters: Collection[Hashable] | None = None,
 ) -> tuple[Finding, ...]:
