@@ -87,7 +87,7 @@ When a rater can give a unit several labels, the rating is a set. The `nominal` 
 
 ```
 
-A function takes two ratings as they are in the data. NLTK has this one as `nltk.metrics.distance.masi_distance`, with the factors rounded to 0.67 and 0.33.
+A function takes two ratings as they are in the data. NLTK has this one as `nltk.metrics.distance.masi_distance`.
 :::
 
 :::{tab-item} Rust
