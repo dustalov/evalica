@@ -72,6 +72,8 @@ $ python3 -m http.server --directory examples/wasm
 
 The `docs` target runs the case studies, which download their data, and needs [pandoc](https://pandoc.org/). `oldest` and `meta` download their tools.
 
+The workflows name the actions by version, and `.github/workflows/actions.lock` holds the commit of each. After changing an action, run `gh actions-lock`, an [extension](https://github.com/github/gh-actions-lock) of the GitHub CLI, and commit the updated file; Dependabot does it by itself.
+
 ## How the Code Fits Together
 
 Every method is written twice: a pure-Python reference that is easy to check against its source, and the Rust core, which Python and JavaScript both call. Follow `newman` as an example:
