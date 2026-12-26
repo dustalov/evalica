@@ -57,7 +57,7 @@ The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose
 
 Strings are categorical labels, so `interval` and `ratio` need numbers; convert strings with `pd.to_numeric` first.
 
-### A Distance of Your Own
+## A Distance of Your Own
 
 When a rater can give a unit several labels, the rating is a set. The `nominal` distance then takes "rude" and "rude and spam" for a complete disagreement, although the raters agree on one label. MASI ([Passonneau, 2006](https://aclanthology.org/L06-1392/)) is a distance made for this case: one minus the share of common labels, multiplied by 2/3 if one set contains the other, and by 1/3 if each has a label that the other does not.
 
