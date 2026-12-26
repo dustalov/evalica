@@ -266,9 +266,7 @@ jobs:
     - run: |
         cp -r target/js/node_modules/evalica pkg
         npm pkg set version="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version')" --prefix pkg
-    - run: |
-        TAG=$(node -p "require('./package.json').version.includes('-') ? 'next' : 'latest'")
-        npm publish --dry-run --access public --tag "$TAG"
+    - run: npm pack --dry-run
       working-directory: pkg
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
