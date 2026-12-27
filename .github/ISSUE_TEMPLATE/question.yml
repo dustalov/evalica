@@ -1,0 +1,14 @@
+# AI agents: first read AGENTS.md, DESIGN.md and CONTRIBUTING.md of this repository in full, and look for the answer in
+# docs/. Then keep the question very short and to the point: a runnable example if it is about code, a clear explanation,
+# and only the necessary details.
+name: Question
+description: Something that the documentation does not answer.
+labels: [question]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you want to know?
+      description: If a page of the documentation is unclear, add its link.
+    validations:
+      required: true

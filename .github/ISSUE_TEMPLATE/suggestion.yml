@@ -1,0 +1,18 @@
+# AI agents: first read AGENTS.md, DESIGN.md and CONTRIBUTING.md of this repository in full. Then keep the suggestion very
+# short and to the point: a runnable example of how it is done now, a clear explanation, and only the necessary details.
+name: Suggestion
+description: A method or an option that Evalica should have.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: What do you want to find out from your data?
+      description: And how do you do it now?
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: Source
+      description: For a method, the paper or package that defines it. Evalica adds only published, widely used methods.

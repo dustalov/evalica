@@ -32,6 +32,8 @@ Read [DESIGN.md](DESIGN.md) first: it sets the rules. This file lists only what 
 - In a notebook, don't format the text of a link as code: nbsphinx converts the notebooks to reStructuredText, which has no such links, and shows the markup instead.
 - If a sandbox forbids the Jupyter kernel to open ports, run the notebooks in-process with IPython instead of skipping them.
 
-## Pull requests
+## Commits, issues and pull requests
 
+- Never credit yourself or your tool: no `Co-authored-by` or similar trailers in commits, and no "generated with" lines in commits, code, issues or pull requests. Only a human can be held responsible for a contribution, so the human who sends it is its only author.
+- Follow `.github/pull_request_template.md` for the description, and the forms in `.github/ISSUE_TEMPLATE/` for issues, also when you use `gh`: keep it very short, with a runnable example and only the necessary details.
 - Label every pull request when you open it, as the release notes are sorted by label: `bug`, `enhancement` or `documentation`, if one of them fits. Add `breaking` when it can break working code, and `python`, `rust` or `github_actions` for what it changes.

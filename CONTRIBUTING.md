@@ -109,4 +109,6 @@ Every platform gets two wheels, and the installers choose the right one: `abi3` 
 
 Fork the repository, make your changes on a separate branch, and open a pull request at <https://github.com/dustalov/evalica>. Say what changed and why, and cite the source of every new formula or edge case, as DESIGN.md asks.
 
+You are the author of what you send and responsible for all of it, whatever tools you used. Read and understand it first, and don't list a tool as an author or co-author.
+
 If your change can break working code in Python, Rust or JavaScript, also say what breaks and what to write instead. Such a pull request gets the label `breaking` next to its other labels, and the release notes list it first, under Breaking Changes.
