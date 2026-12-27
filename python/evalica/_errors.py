@@ -108,7 +108,7 @@ class UnknownDistanceError(ValueError):
 
 
 class NonNumericRatingsError(TypeError):
-    """Raised when a numeric distance is requested for non-numeric ratings."""
+    """Raised when a distance other than nominal is requested for ratings that are not numbers."""
 
     def __init__(self, distance: str, value: object) -> None:
         """
@@ -125,9 +125,10 @@ class NonNumericRatingsError(TypeError):
 
     def __str__(self) -> str:
         """Return the message."""
+        hint = " or by numbering the labels in their order" if self.distance == "ordinal" else ""
         return (
             f"the '{self.distance}' distance requires numeric ratings, got {self.value!r}; "
-            "convert the data first, e.g., with pd.to_numeric"
+            f"convert the data first, e.g., with pd.to_numeric{hint}"
         )
 
 
