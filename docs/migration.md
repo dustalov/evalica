@@ -5,10 +5,10 @@ You keep your data and your scores, and learn how far to trust the ranking. This
 **What you gain:**
 
 - **Ranks you can defend.** `rank_intervals` says which ranks each model could have, for all models at once, and which models are tied with the leader.
-- **Honest intervals.** Votes of the same user or on the same prompt are not independent. Pass them as `clusters`, and the intervals account for it.
-- **Answers in seconds.** The intervals have a closed form, so there is nothing to resample.
-- **No silent surprises.** An unknown outcome, a score that does not exist or too little data for an interval gives a named error or a warning.
-- **One small package.** NumPy and pandas are all it needs, and the same methods run in [Rust and JavaScript](languages.md).
+- **Intervals for related votes.** Votes of the same user or on the same prompt depend on each other. Pass the user or the prompt as `clusters`, and the intervals allow for it.
+- **Answers at once.** The intervals have a closed form, so there is no need to resample.
+- **Clear errors and warnings.** Evalica tells when an outcome is unknown, when a score does not exist, and when there are too few data for an interval.
+- **One small package.** It needs only NumPy, pandas and SciPy, and the same methods run in [Rust and JavaScript](languages.md).
 
 | From | To |
 |---|---|
@@ -56,7 +56,7 @@ sushi    878.8   828.8   928.8         3          3             False
 
 The ratings are those of the notebook. The scores of Evalica are natural logarithms, and the line before the last puts them on the Elo scale with a mean of 1000. To give one model a fixed rating, as FastChat does, add the same number to every rating.
 
-On the [135,634 votes](https://huggingface.co/datasets/lmarena-ai/arena-human-preference-140k) that Arena released in 2025, 100 fits of the notebook take over two minutes on a machine with four cores. The closed form takes half a second, and even `bootstrap` with 100 resamples takes about one.
+It is fast, too. On the [135,634 votes](https://huggingface.co/datasets/lmarena-ai/arena-human-preference-140k) that Arena released in 2025, `covariance` takes 0.3 seconds on a machine with four cores, instead of over two minutes for the 100 fits.
 
 The online ratings of FastChat, `compute_elo`, are `elo` with the same defaults.
 
@@ -86,13 +86,13 @@ fit = covariance(
 board = rank_intervals(fit)
 ```
 
-On the same 135,634 votes, the ratings agree to a tenth of a point, up to a constant. Evalica then answers what the ratings leave open:
+On the 135,634 votes above, both give the same ratings, to a tenth of a point and up to a constant. Evalica adds the answers to three questions:
 
-- **Who is first?** By the intervals of the ratings, gemini-2.5-pro stands alone. But 53 models make 1,378 pairs, and some look different by chance. `rank_intervals` allows for this: four models could be first, as the [Style Control](case-studies/style-control.ipynb) case study shows.
-- **Which models need more votes?** One of these four has two votes, both ties. Arena-Rank 0.1.1 gives it a rating of 1000 ± 7. Evalica gives an interval from 930 to 1102 and any rank from 1 to 53, and warns that there are too few votes.
+- **Who is first?** The highest rating is that of gemini-2.5-pro, but 53 models make 1,378 pairs, and some pairs differ by chance. `rank_intervals` allows for this: four models could be first, as the [Style Control](case-studies/style-control.ipynb) case study shows.
+- **Which models need more votes?** One of these four has only two votes. Evalica warns about it, and the rank interval says it plainly: anything from 1 to 53.
 - **Do ties matter?** Replace `bradley_terry` with `newman`, which estimates how likely a tie is.
 
-For a style-controlled leaderboard, fit the regression with statsmodels and pass its scores to `rank_intervals`. The same case study reproduces the style coefficients of Arena to within 0.00002 and shows how.
+Style-controlled leaderboards get rank intervals, too: fit the regression with statsmodels and pass its scores to `rank_intervals`. The same case study shows how, and first reproduces the style coefficients that Arena published.
 
 ## From OpenSkill and TrueSkill
 
@@ -205,7 +205,7 @@ All of them compute Krippendorff's alpha, and `alpha` returns the same number. `
 
 | From | Your data | Your distance |
 |---|---|---|
-| [krippendorff](https://github.com/pln-fing-udelar/fast-krippendorff) | as it is; number ordered words instead of `value_domain` | `level_of_measurement` is `distance`; its default is `"interval"`, ours is `"nominal"` |
+| [krippendorff](https://github.com/pln-fing-udelar/fast-krippendorff) | as it is; instead of `value_domain`, [number the words](agreement.md) in their order | `level_of_measurement` is `distance`; its default is `"interval"`, ours is `"nominal"` |
 | [NLTK](https://www.nltk.org/) | triples; `pivot` them as above | `binary_distance` is `"nominal"`, `interval_distance` is `"interval"`, and `masi_distance` or your own function works as it is |
 | [simpledorff](https://github.com/LightTag/simpledorff) | long; `pivot` it as above | the default is `"nominal"` |
 | [irrCAC](https://github.com/afergadis/irrCAC) | raters in columns; transpose it with `.T` | `identity` is `"nominal"`, `quadratic` is `"interval"`, `ratio` is `"ratio"` |
