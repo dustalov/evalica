@@ -319,8 +319,8 @@ pub fn weakly_linked(matrix: &ArrayView2<f64>, smoothing: f64) -> Vec<Vec<usize>
 
 /// Splits the elements into the strongly connected groups of the graph where `i → j` when `matrix[[i, j]] > 0`.
 ///
-/// A group comes before every group it reaches, so the first group won against the rest;
-/// groups that do not reach each other come by their smallest element. The scores of
+/// A group comes before every group it reaches, as those that reach the most groups come first;
+/// groups that reach equally many come by their smallest element. The scores of
 /// Bradley–Terry, Newman, and the eigenvector method exist only when there is one group.
 #[must_use]
 pub fn separation(matrix: &ArrayView2<f64>) -> Vec<Vec<usize>> {
