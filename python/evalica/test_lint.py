@@ -13,13 +13,14 @@ from hypothesis import example, given, settings
 import evalica
 from evalica import Winner, lint
 from evalica._clusters import count_linking_clusters
+from evalica._solver import _brzo
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     import numpy.typing as npt
 
-    from evalica import DistanceName
+    from evalica import DistanceName, SolverName
     from evalica.lint import Finding
 
 MAX_ELEMENTS = 5
@@ -210,8 +211,12 @@ def test_few_users_who_link_groups_are_found() -> None:
     )
 
 
-@given(votes())
-def test_linking_clusters_are_those_of_the_differences(data: Votes) -> None:
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@given(data=votes())
+def test_linking_clusters_are_those_of_the_differences(data: Votes, solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
     xs, ys = np.array(data.xs, dtype=np.intp), np.array(data.ys, dtype=np.intp)
     used = xs != ys
     clusters = np.arange(len(xs)) if data.clusters is None else np.array(data.clusters, dtype=np.intp)
@@ -219,7 +224,12 @@ def test_linking_clusters_are_those_of_the_differences(data: Votes) -> None:
     design = np.eye(MAX_ELEMENTS)[xs] - np.eye(MAX_ELEMENTS)[ys]
     inverse = np.linalg.pinv(design.T @ design)
     reached = np.linalg.matrix_power(np.eye(MAX_ELEMENTS) + abs(design.T @ design), MAX_ELEMENTS) > 0
-    effective = count_linking_clusters(xs, ys, clusters, reached, 30)
+
+    if solver == "pyo3":
+        left, right, groups = (values.astype(np.uintp) for values in (xs, ys, clusters))
+        effective = _brzo.linking_clusters(left, right, groups, MAX_ELEMENTS, 30)
+    else:
+        effective = count_linking_clusters(xs, ys, clusters, reached, 30)
 
     for i, j in np.ndindex(effective.shape):
         # Carter, Schnepel, and Steigerwald (2017), doi:10.1162/REST_a_00639, for the difference of two scores.
