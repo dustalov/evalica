@@ -13,6 +13,7 @@ use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::bradley_terry::{bradley_terry, newman};
 use crate::checks::check_elements;
+use crate::clusters::count_linking_clusters;
 use crate::counting::{average_win_rate, counting};
 use crate::covariance::covariance;
 use crate::elo::elo;
@@ -161,6 +162,27 @@ fn tie_parameter_exists_pyo3(
     tie_matrix: PyArrayLike2<'_, f64>,
 ) -> bool {
     tie_parameter_exists(&win_matrix.as_array(), &tie_matrix.as_array())
+}
+
+/// Returns the number of equal clusters worth as much as those that decide the difference of every two elements.
+#[pyfunction(name = "linking_clusters")]
+fn linking_clusters_pyo3<'py>(
+    py: Python<'py>,
+    xs: PyArrayLike1<'py, usize>,
+    ys: PyArrayLike1<'py, usize>,
+    clusters: PyArrayLike1<'py, usize>,
+    total: usize,
+    enough: usize,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let comparisons: Vec<(usize, usize, usize)> = xs
+        .as_array()
+        .iter()
+        .zip(ys.as_array())
+        .zip(clusters.as_array())
+        .map(|((&x, &y), &cluster)| (x, y, cluster))
+        .collect();
+
+    Ok(count_linking_clusters(&comparisons, total, enough)?.into_pyarray(py))
 }
 
 /// Returns the groups of elements that were hardly compared with each other; the scores can be found with one group.
@@ -701,9 +723,9 @@ mod brzo {
         alpha_bootstrap_pyo3, alpha_confidence_interval_pyo3, alpha_effective_clusters_pyo3,
         alpha_pyo3, average_win_rate_pyo3, bootstrap_pyo3, bradley_terry_pyo3, compared_pyo3,
         counting_pyo3, covariance_pyo3, eigen_pyo3, elo_pyo3, indices_pyo3, judge_check_pyo3,
-        leaderboard_pyo3, matrices_pyo3, newman_pyo3, pagerank_pyo3, pairwise_scores_pyo3,
-        rank_covariance_pyo3, rank_draws_pyo3, separation_pyo3, tie_parameter_exists_pyo3,
-        weakly_linked_pyo3,
+        leaderboard_pyo3, linking_clusters_pyo3, matrices_pyo3, newman_pyo3, pagerank_pyo3,
+        pairwise_scores_pyo3, rank_covariance_pyo3, rank_draws_pyo3, separation_pyo3,
+        tie_parameter_exists_pyo3, weakly_linked_pyo3,
     };
 
     /// The version of the Rust core.

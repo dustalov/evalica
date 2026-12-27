@@ -201,11 +201,12 @@ def _alpha_inputs(
     if callable(distance):
         return codes, labels, np.arange(len(labels), dtype=np.float64), _custom_distance(distance, labels, codes.size)
 
-    if distance in ("interval", "ratio"):
+    if distance in ("ordinal", "interval", "ratio"):
         for label in labels:
             if not isinstance(label, numbers.Real):
                 raise NonNumericRatingsError(distance, label)
 
+    if distance in ("interval", "ratio"):
         for label in labels:
             if not math.isfinite(label):
                 msg = f"the '{distance}' distance requires finite ratings, got {label!r}"

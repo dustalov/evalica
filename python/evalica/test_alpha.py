@@ -162,10 +162,7 @@ def test_alpha_nominal_label_invariance(codes: pd.DataFrame, labels: list[object
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
 @given(
     codes=coded_ratings(),
-    labels=st.one_of(
-        st.lists(numbers_strategy, min_size=6, max_size=6, unique=True),
-        st.lists(strings_strategy, min_size=6, max_size=6, unique=True),
-    ).map(sorted),
+    labels=st.lists(numbers_strategy, min_size=6, max_size=6, unique=True).map(sorted),
 )
 def test_alpha_ordinal_rank_invariance(codes: pd.DataFrame, labels: list[object], solver: SolverName) -> None:
     if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
@@ -244,7 +241,7 @@ def test_alpha_of_an_array(codes: pd.DataFrame, dtype: type[np.generic], solver:
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
-@pytest.mark.parametrize("distance", ["interval", "ratio"])
+@pytest.mark.parametrize("distance", ["ordinal", "interval", "ratio"])
 @given(
     codes=coded_ratings(),
     text=strings_strategy,
@@ -352,13 +349,12 @@ def test_alpha_distances_codings(codings: pd.DataFrame, distance: DistanceName) 
     assert result_pyo3.expected == pytest.approx(result_naive.expected)
 
 
-@pytest.mark.parametrize("distance", ["nominal", "ordinal"])
-def test_alpha_distances_gcl(gcl: pd.DataFrame, distance: DistanceName) -> None:
+def test_alpha_distances_gcl(gcl: pd.DataFrame) -> None:
     if not evalica.PYO3_AVAILABLE:
         pytest.skip("Rust extension is not available")
 
-    result_pyo3 = evalica.alpha(gcl, distance=distance, solver="pyo3")
-    result_naive = evalica.alpha(gcl, distance=distance, solver="naive")
+    result_pyo3 = evalica.alpha(gcl, distance="nominal", solver="pyo3")
+    result_naive = evalica.alpha(gcl, distance="nominal", solver="naive")
 
     for result in (result_pyo3, result_naive):
         assert isinstance(result, AlphaResult)
