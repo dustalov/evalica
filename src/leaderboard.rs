@@ -564,6 +564,121 @@ mod tests {
         );
     }
 
+    /// Every order of three elements, with ties, as their scores.
+    fn orders() -> Vec<Array1<f64>> {
+        (0..27_u8)
+            .map(|code| [code / 9, code / 3 % 3, code % 3])
+            .filter(|order| (0..order[0].max(order[1]).max(order[2])).all(|x| order.contains(&x)))
+            .map(|order| order.into_iter().map(f64::from).collect())
+            .collect()
+    }
+
+    /// The hypotheses that closed testing rejects, from how many of the levels alpha / 1, alpha / 2, ... each passes.
+    fn closed_testing(passed: &[usize]) -> Vec<bool> {
+        let contains = |set: usize, i: usize| (set >> i) & 1 == 1;
+        // Marcus et al. (1976), doi:10.1093/biomet/63.3.655: a hypothesis is rejected when the test of every set
+        // of hypotheses with it rejects, here Bonferroni's.
+        let rejects = |set: usize| {
+            (0..passed.len()).any(|i| contains(set, i) && passed[i] >= set.count_ones() as usize)
+        };
+
+        (0..passed.len())
+            .map(|i| {
+                (1..1 << passed.len())
+                    .filter(|&set| contains(set, i))
+                    .all(rejects)
+            })
+            .collect()
+    }
+
+    /// Compares the claims about the element `k` with closed testing, and its ranks with every true order
+    /// that makes no true hypothesis pass. Returns the family of its hypotheses with the claims.
+    fn check_element(
+        ranks: &Ranks,
+        passed: &Array2<usize>,
+        k: usize,
+        simultaneous: bool,
+    ) -> Vec<((usize, usize), bool)> {
+        let family: Vec<(usize, usize)> = passed
+            .indexed_iter()
+            .map(|(pair, _)| pair)
+            .filter(|&(i, j)| i != j && (simultaneous || i == k || j == k))
+            .collect();
+        let levels: Vec<usize> = family.iter().map(|&pair| passed[pair]).collect();
+        let claims: Vec<_> = family.into_iter().zip(closed_testing(&levels)).collect();
+        let count = |of: &dyn Fn(usize, usize) -> bool| {
+            claims
+                .iter()
+                .filter(|&&((i, j), claimed)| claimed && of(i, j))
+                .count()
+        };
+
+        assert_eq!(ranks.n_better[k], count(&|_, loser| loser == k));
+        assert_eq!(ranks.n_worse[k], count(&|winner, _| winner == k));
+
+        for truth in orders() {
+            let is_true = |(i, j): (usize, usize)| truth[i] <= truth[j];
+            let n_true = claims.iter().filter(|&&(pair, _)| is_true(pair)).count();
+
+            if claims
+                .iter()
+                .all(|&(pair, _)| !is_true(pair) || passed[pair] < n_true)
+            {
+                let n_better = truth.iter().filter(|&&other| other > truth[k]).count();
+                let n_worse = truth.iter().filter(|&&other| other < truth[k]).count();
+                assert!(ranks.n_better[k] <= n_better && ranks.n_worse[k] <= n_worse);
+            }
+        }
+
+        claims
+    }
+
+    #[test]
+    fn test_ranks_from_every_outcome_of_three_tests() {
+        // A test matters only by how many of the levels alpha / 1, ..., alpha / 6 it passes. The statistic at the
+        // place p passes the first p levels, and the last place has no standard error.
+        let critical: Vec<f64> = (1..=6)
+            .map(|m| critical_value(f64::INFINITY, 0.05 / f64::from(m)))
+            .collect();
+        let mut statistics = vec![critical[0] / 2.0];
+        statistics.extend(critical.windows(2).map(|x| f64::midpoint(x[0], x[1])));
+        statistics.extend([critical[5] * 2.0, f64::INFINITY]);
+        let degrees = Array2::from_elem((3, 3), f64::INFINITY);
+
+        for (scores, code) in orders()
+            .iter()
+            .flat_map(|scores| (0..512).map(move |code| (scores, code)))
+        {
+            let places = [code / 64, code / 8 % 8, code % 8];
+            let delta = |i: usize, j: usize| scores[i] - scores[j];
+            let stderr = Array2::from_shape_fn((3, 3), |(i, j)| match delta(i, j).abs() {
+                _ if i == j => 0.0,
+                difference if difference > 0.0 => difference / statistics[places[i + j - 1]],
+                _ => 1.0 / statistics[places[i + j - 1]],
+            });
+            let passed = Array2::from_shape_fn((3, 3), |(i, j)| {
+                if delta(i, j) > 0.0 {
+                    places[i + j - 1] % 7
+                } else {
+                    0
+                }
+            });
+
+            for simultaneous in [true, false] {
+                let ranks = clearly_better(&scores.view(), &stderr, &degrees, 0.95, simultaneous);
+                let mut allowed = Array2::from_shape_fn((3, 3), |(i, j)| i != j);
+
+                for (pair, claimed) in
+                    (0..3).flat_map(|k| check_element(&ranks, &passed, k, simultaneous))
+                {
+                    allowed[pair] &= claimed;
+                }
+
+                assert_eq!(ranks.better, allowed);
+            }
+        }
+    }
+
     #[test]
     fn test_no_claim_from_a_difference_that_does_not_vary() {
         let scores = array![1.1, 0.3];
