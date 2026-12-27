@@ -31,3 +31,7 @@ Read [DESIGN.md](DESIGN.md) first: it sets the rules. This file lists only what 
 - Rust examples are doctests in `src/lib.rs`; change those in `docs/` with them. `make js` runs the JavaScript examples, each of which ends with what it prints as comments. Check `pycon` blocks in Markdown with `python -m doctest docs/<page>.md`, with a blank line before the closing fence.
 - In a notebook, don't format the text of a link as code: nbsphinx converts the notebooks to reStructuredText, which has no such links, and shows the markup instead.
 - If a sandbox forbids the Jupyter kernel to open ports, run the notebooks in-process with IPython instead of skipping them.
+
+## Pull requests
+
+- Label every pull request when you open it, as the release notes are sorted by label: `bug`, `enhancement` or `documentation`, if one of them fits. Add `breaking` when it can break working code, and `python`, `rust` or `github_actions` for what it changes.

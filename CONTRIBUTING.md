@@ -102,7 +102,8 @@ Every platform gets two wheels, and the installers choose the right one: `abi3` 
 
 1. Set the version in `Cargo.toml`, `pyproject.toml` and `python/evalica/__init__.py`; `cargo check` updates `Cargo.lock`, and `python3 scripts/version.py` checks that they agree. Cargo writes a release candidate as `1.2.0-rc.1`, and Python as `1.2.0rc1`. Before 1.0, a breaking change raises the middle number, as [Cargo expects](https://doc.rust-lang.org/cargo/reference/semver.html).
 2. Open a pull request. As it changes the manifests, it also builds the packages for every platform.
-3. After merging it, publish a GitHub release with the tag `v1.2.0`. The [Deploy](.github/workflows/deploy.yml) workflow then publishes to PyPI, crates.io and npm. The conda-forge package follows in [its own repository](https://github.com/conda-forge/evalica-feedstock).
+3. After merging it, draft a GitHub release with `gh release create v1.2.0 --draft --generate-notes --notes-start-tag v1.1.0`, where the second tag is the last stable version, so that the notes also cover the release candidates. For a candidate, add `--prerelease`. The notes list the pull requests by their labels, as [release.yml](.github/release.yml) says.
+4. Read the draft and publish it. The [Deploy](.github/workflows/deploy.yml) workflow then publishes to PyPI, crates.io and npm. The conda-forge package follows in [its own repository](https://github.com/conda-forge/evalica-feedstock).
 
 ## Sending a Change
 
