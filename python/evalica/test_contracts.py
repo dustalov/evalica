@@ -1134,6 +1134,11 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ValueError,
         "one row per rater and one column per unit",
     ),
+    "missing ratings among strings": (
+        partial(evalica.alpha, np.array([["yes", "no"], ["yes", np.nan]])),
+        ValueError,
+        "NumPy turned a missing rating among strings into 'nan'",
+    ),
     "separation": (
         partial(evalica.bradley_terry, ["a"], ["b"], [Winner.X]),
         evalica.SeparationError,
