@@ -5,7 +5,7 @@ import pickle
 import warnings
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
-from itertools import combinations
+from itertools import combinations, permutations
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import hypothesis.strategies as st
@@ -803,6 +803,64 @@ def test_compared_solver_parity(data: Games, weights: list[float], win_weight: f
     matrix = naive[0] + naive[1]
     assert _brzo.separation(matrix) == separation_naive(matrix)
     assert _brzo.tie_parameter_exists(*naive[:2]) == tie_parameter_exists_naive(*naive[:2])
+
+
+def _all_outcomes(n: int) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    """Give the win and tie matrices of every set of outcomes between n elements: each pair has 8 of them."""
+    rows, columns = np.triu_indices(n, 1)
+    codes = np.arange(8 ** len(rows))[:, np.newaxis] >> (3 * np.arange(len(rows)))
+    wins, ties = np.zeros((2, len(codes), n, n))
+    wins[:, rows, columns] = codes & 1
+    wins[:, columns, rows] = (codes >> 1) & 1
+    ties[:, rows, columns] = ties[:, columns, rows] = (codes >> 2) & 1
+    return wins, ties
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("n", [2, 3, 4])
+def test_separation_of_every_small_graph(n: int, solver: SolverName) -> None:
+    """The groups are the strongly connected components, and none of them loses to a later one."""
+    _skip_unavailable(solver)
+    separation: Callable[..., list[list[int]]] = separation_naive
+
+    if solver == "pyo3":
+        from evalica import _brzo  # noqa: PLC0415
+
+        separation = _brzo.separation
+
+    wins, ties = _all_outcomes(n)
+
+    for matrix in wins[~ties.any(axis=(1, 2))]:
+        groups = separation(matrix)
+        _, labels = connected_components(matrix, connection="strong")
+        assert sorted(groups) == sorted(np.flatnonzero(labels == label).tolist() for label in np.unique(labels))
+        assert not any(matrix[np.ix_(later, earlier)].any() for earlier, later in combinations(groups, 2))
+
+
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("n", [2, 3, 4])
+def test_tie_parameter_exists_for_every_small_graph(n: int, solver: SolverName) -> None:
+    """The tie parameter exists when one of the listed cycles has more wins than ties."""
+    _skip_unavailable(solver)
+    tie_parameter_exists: Callable[..., bool] = tie_parameter_exists_naive
+
+    if solver == "pyo3":
+        from evalica import _brzo  # noqa: PLC0415
+
+        tie_parameter_exists = _brzo.tie_parameter_exists
+
+    wins, ties = _all_outcomes(n)
+    # A cycle takes the win over the next element if there is one, or else the tie with it.
+    gains = np.where(wins > 0, 1.0, np.where(ties > 0, -1.0, -np.inf))
+    cycles = [
+        list(cycle) for length in range(2, n + 1) for cycle in permutations(range(n), length) if cycle[0] == min(cycle)
+    ]
+    expected = np.any([gains[:, cycle, cycle[1:] + cycle[:1]].sum(axis=1) > 0 for cycle in cycles], axis=0)
+    actual = [tie_parameter_exists(wins[code], ties[code]) for code in range(len(wins))]
+
+    assert expected.any()
+    assert not expected.all()
+    np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.parametrize("solver", SOLVERS)
