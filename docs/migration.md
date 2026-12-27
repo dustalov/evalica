@@ -42,10 +42,17 @@ Many projects copy `compute_mle_elo` from the [notebook of Chatbot Arena](https:
 ...     * 30,
 ...     columns=["model_a", "model_b", "winner"],
 ... )
->>> outcomes = {"model_a": Winner.X, "model_b": Winner.Y, "tie": Winner.Draw, "both_bad": Winner.Draw}
->>> fit = covariance(bradley_terry, votes["model_a"], votes["model_b"], votes["winner"].map(outcomes))
+>>> outcomes = {
+...     "model_a": Winner.X,
+...     "model_b": Winner.Y,
+...     "tie": Winner.Draw,
+...     "both_bad": Winner.Draw,
+... }
+>>> winners = votes["winner"].map(outcomes)
+>>> fit = covariance(bradley_terry, votes["model_a"], votes["model_b"], winners)
 >>> board = rank_intervals(fit).to_frame()
->>> board[["score", "low", "high"]] = 400 / np.log(10) * board[["score", "low", "high"]] + 1000
+>>> ratings = ["score", "low", "high"]
+>>> board[ratings] = 400 / np.log(10) * board[ratings] + 1000
 >>> board.drop(columns="missing").round(1)
          score     low    high  rank_low  rank_high  tied_with_leader
 pizza   1167.1  1113.8  1220.4         1          1              True
@@ -80,7 +87,7 @@ fit = covariance(
     bradley_terry,
     votes["model_a"],
     votes["model_b"],
-    votes["winner"].map(outcomes),
+    winners,
     clusters=votes["evaluation_session_id"],
 )
 board = rank_intervals(fit)
@@ -105,13 +112,19 @@ model = PlackettLuce()
 ratings = {name: model.rating(name=name) for name in names}
 
 for winner, loser in games:
-    [[ratings[winner]], [ratings[loser]]] = model.rate([[ratings[winner]], [ratings[loser]]])
+    teams = [[ratings[winner]], [ratings[loser]]]
+    [[ratings[winner]], [ratings[loser]]] = model.rate(teams)
 ```
 
 An AI model stays the same between votes, so its rank should not depend on their order. `bradley_terry` uses all the votes at once and needs no loop:
 
 ```pycon
->>> games = [("pizza", "burger"), ("burger", "sushi"), ("sushi", "pizza"), ("pizza", "sushi")] * 20
+>>> games = [
+...     ("pizza", "burger"),
+...     ("burger", "sushi"),
+...     ("sushi", "pizza"),
+...     ("pizza", "sushi"),
+... ] * 20
 >>> winners, losers = zip(*games)
 >>> fit = covariance(bradley_terry, winners, losers, [Winner.X] * len(games))
 >>> rank_intervals(fit).to_frame()[["rank_low", "rank_high", "tied_with_leader"]]
@@ -229,9 +242,11 @@ ppi_mean_ci(human, judge_on_the_same_items, judge_on_other_items, alpha=0.05)
 >>> for model, accuracy in [("a", 0.7), ("b", 0.6), ("c", 0.4)]:
 ...     right = rng.random(2000) < accuracy
 ...     said = np.where(rng.random(2000) < 0.85, right, ~right)
-...     judge.append(pd.DataFrame({"model": model, "item": range(2000), "score": said.astype(float)}))
-...     human.append(pd.DataFrame({"model": model, "item": range(500), "score": right[:500].astype(float)}))
->>> leaderboard(pd.concat(judge), human=pd.concat(human)).to_frame().drop(columns="missing").round(3)
+...     table = pd.DataFrame({"model": model, "item": range(2000)})
+...     judge.append(table.assign(score=said.astype(float)))
+...     human.append(table.assign(score=right.astype(float)).head(500))
+>>> board = leaderboard(pd.concat(judge), human=pd.concat(human))
+>>> board.to_frame().drop(columns="missing").round(3)
    score    low   high  rank_low  rank_high  tied_with_leader
 a  0.675  0.641  0.709         1          1              True
 b  0.587  0.552  0.621         2          2             False
