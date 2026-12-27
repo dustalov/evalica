@@ -55,7 +55,15 @@ The distance is `nominal`, `ordinal`, `interval`, `ratio`, or a function. Choose
 
 ```
 
-Strings are categorical labels, so `interval` and `ratio` need numbers; convert strings with `pd.to_numeric` first.
+Strings are categorical labels, so the other distances need numbers. Convert strings of digits with `pd.to_numeric`, and number words in their order, as Evalica does not know that "fair" is between "poor" and "good":
+
+```pycon
+>>> grades = pd.DataFrame([["poor", "fair", "good", "good"], ["poor", "good", "good", "fair"]])
+>>> order = {"poor": 1, "fair": 2, "good": 3}
+>>> round(alpha(grades.apply(lambda column: column.map(order)), distance="ordinal").alpha, 3)
+0.562
+
+```
 
 ## A Distance of Your Own
 
