@@ -6,7 +6,7 @@ import math
 import numbers
 import sys
 import warnings
-from collections.abc import Collection, Hashable, Iterable
+from collections.abc import Callable, Collection, Hashable, Iterable
 from enum import IntEnum
 from itertools import chain
 from typing import Any, TypeVar
@@ -105,12 +105,25 @@ def _wrap_weights(weights: Collection[float] | npt.NDArray[np.float64] | None, n
     return array
 
 
+def _as_list(xs: Collection[T]) -> list[T]:
+    """Return the elements as a list of Python values; iterating over a PyArrow column would give its own scalars."""
+    to_pylist: Callable[[], list[T]] | None = getattr(xs, "to_pylist", None)
+    return list(xs) if to_pylist is None else to_pylist()
+
+
+def check_strings(values: object, name: str) -> None:
+    """Raise an error if NumPy made a string of a missing value, as `np.array(["a", np.nan])` does."""
+    if isinstance(values, np.ndarray) and values.dtype.kind == "U" and np.any(values == "nan"):
+        msg = f"NumPy turned a missing {name} among strings into 'nan'; pass a list or an array of objects"
+        raise ValueError(msg)
+
+
 def _wrap_winners(winners: Collection[Winner] | npt.NDArray[Any]) -> npt.NDArray[np.uint8]:
     """Return the codes of the winners; booleans are rejected, as False would be taken for a tie."""
     if isinstance(winners, (np.ndarray, pd.Series)) and np.asarray(winners).dtype.kind in "iu":
         array = np.asarray(winners)
     else:
-        winners = winners if isinstance(winners, list) else list(winners)
+        winners = winners if isinstance(winners, list) else _as_list(winners)
 
         if not {bool, np.bool_}.isdisjoint(map(type, winners)):
             raise _unknown_winner(winners)
@@ -145,7 +158,7 @@ def _wrap_indices(indices: Collection[int], total: int) -> npt.NDArray[np.uintp]
         indexed: npt.NDArray[np.uintp] = _brzo.indices(indices, total)
         return indexed
 
-    items = indices if isinstance(indices, np.ndarray) else list(indices)
+    items = indices if isinstance(indices, np.ndarray) else _as_list(indices)
     array = np.asarray(items)
 
     if array.size and array.dtype.kind not in "biu":
@@ -190,7 +203,7 @@ _ARRAY_TYPES = (np.ndarray, pd.Series, pd.Index)
 
 def _collected(xs: Collection[T]) -> Collection[T]:
     """Return the elements as an array or a list, as an iterator can be read only once."""
-    return xs if isinstance(xs, (list, *_ARRAY_TYPES)) else list(xs)
+    return xs if isinstance(xs, (list, *_ARRAY_TYPES)) else _as_list(xs)
 
 
 def _unique(xs: Collection[T]) -> Iterable[T]:
@@ -207,6 +220,9 @@ def _indexing(
     index: pd.Index | Collection[Hashable] | None = None,
 ) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp], pd.Index]:
     xs, ys = _collected(xs), _collected(ys)
+
+    for values in (xs, ys, index):
+        check_strings(values, "element")
 
     if index is None:
         index = pd.Index(list(dict.fromkeys(chain(_unique(xs), _unique(ys)))))
@@ -263,7 +279,8 @@ def _clusters(
         msg = f"clusters must have one entry per {entry}"
         raise LengthMismatchError(msg)
 
-    codes, _ = pd.factorize(pd.Series(list(clusters), dtype=object))
+    check_strings(clusters, "cluster")
+    codes, _ = pd.factorize(pd.Series(_as_list(clusters), dtype=object))
 
     if (codes < 0).any():
         msg = "clusters must not be missing"

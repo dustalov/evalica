@@ -831,6 +831,13 @@ def _aligned(values: object, index: pd.Index, name: str) -> npt.NDArray[np.float
 
         return values[index].to_numpy(dtype=np.float64)
 
+    if hasattr(values, "to_pandas") and len(getattr(values, "shape", ())) > 1:
+        msg = (
+            f"{name} must be a pandas DataFrame or an array, as only pandas columns are matched with the elements; "
+            "convert the tables of other libraries, such as with to_pandas in Polars"
+        )
+        raise TypeError(msg)
+
     return np.asarray(values, dtype=np.float64)
 
 

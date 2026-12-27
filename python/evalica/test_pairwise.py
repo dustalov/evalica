@@ -4,6 +4,7 @@ import re
 import sys
 import unittest.mock
 import warnings
+from collections import UserList
 from collections.abc import Collection
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
@@ -26,7 +27,7 @@ from evalica import SolverName
 from evalica._uncertainty import _bca_levels
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from pytest_codspeed import BenchmarkFixture
 
@@ -151,6 +152,46 @@ def test_iterators() -> None:
     actual = evalica.counting(iter(["a", "b"]), iter(["b", "c"]), iter(winners))  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
 
     assert_series_equal(actual.scores, expected.scores)
+
+
+class PyArrowColumn(UserList[Any]):
+    """A column that, like the ones of PyArrow, iterates over its own scalars and not over Python values."""
+
+    def __iter__(self) -> Iterator[Any]:
+        return zip(self.data, strict=True)
+
+    def to_pylist(self) -> list[Any]:
+        return self.data
+
+
+@given(comparison=comparisons())
+def test_pyarrow_columns(comparison: Comparison) -> None:
+    xs, ys, winners, weights = comparison
+    xs_indexed, ys_indexed, index = evalica.indexing(xs, ys)
+    columns = [PyArrowColumn(values) for values in (xs, ys, winners)]
+
+    assert list(columns[0]) == [(x,) for x in xs]
+
+    for labels in (None, PyArrowColumn(index.tolist())):
+        actual = evalica.counting(*columns, weights=weights, index=labels)
+        assert_series_equal(actual.scores, evalica.counting(xs, ys, winners, weights=weights).scores)
+
+    actual_matrices = evalica.matrices(PyArrowColumn(xs_indexed), PyArrowColumn(ys_indexed), columns[2], index)
+    expected_matrices = evalica.matrices(xs_indexed, ys_indexed, winners, index)
+    assert_array_equal(actual_matrices.win_matrix, expected_matrices.win_matrix)
+
+
+def test_pyarrow_columns_with_missing_values() -> None:
+    xs, ys, winners = ["a", "b", "c"], ["b", "c", "a"], [evalica.Winner.X] * 3
+
+    with pytest.raises(ValueError, match="elements must not be missing"):
+        evalica.counting(PyArrowColumn(["a", None, "c"]), ys, winners)
+
+    with pytest.raises(evalica.UnknownWinnerError, match="invalid winner value None"):
+        evalica.counting(xs, ys, PyArrowColumn([1, None, 2]))
+
+    with pytest.raises(ValueError, match="clusters must not be missing"):
+        evalica.bootstrap(evalica.counting, xs, ys, winners, clusters=PyArrowColumn(["p", None, "q"]))
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])

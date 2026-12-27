@@ -6,6 +6,7 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import combinations, permutations
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import hypothesis.strategies as st
@@ -1172,6 +1173,16 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ValueError,
         "elements must not be missing",
     ),
+    "missing element among strings": (
+        partial(evalica.counting, np.array(["a", np.nan]), ["b", "a"], [Winner.X, Winner.Y]),
+        ValueError,
+        "NumPy turned a missing element among strings into 'nan'",
+    ),
+    "missing cluster among strings": (
+        partial(evalica.covariance, evalica.counting, *X2, clusters=np.array(["p", np.nan])),
+        ValueError,
+        "NumPy turned a missing cluster among strings into 'nan'",
+    ),
     "element outside index": (
         partial(evalica.counting, *X2, index=["a", "c"]),
         ValueError,
@@ -1354,6 +1365,15 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), draws=[[1.0, np.inf], [1.0, 0.0]]),
         ValueError,
         "draws must be finite or NaN for missing",
+    ),
+    "draws of another library": (
+        partial(
+            evalica.rank_intervals,
+            pd.Series([1.0, 0.0], index=["a", "b"]),
+            draws=cast("pd.DataFrame", SimpleNamespace(shape=(2, 2), to_pandas=None)),
+        ),
+        TypeError,
+        "only pandas columns are matched with the elements",
     ),
     "ragged draws": (
         partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), draws=[[1.0, 0.0, 1.0]]),
