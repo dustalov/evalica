@@ -100,10 +100,12 @@ A change of a method touches all of these places:
 
 Every platform gets two wheels, and the installers choose the right one: `abi3` for Python 3.10 and newer, and `abi3t`, built with the feature of the same name, for Python 3.15 and newer, regular and free-threaded. The feature is off by default: otherwise, a build with Python 3.15 would give `abi3t` alone, and Python 3.14 and older would get no wheel. The 32-bit platforms have only `abi3`.
 
-1. Set the version in `Cargo.toml`, `pyproject.toml` and `python/evalica/__init__.py`; `cargo check` updates `Cargo.lock`, and `python3 scripts/version.py` checks that they agree. Cargo writes a release candidate as `1.2.0-rc.1`, and Python as `1.2.0rc1`.
+1. Set the version in `Cargo.toml`, `pyproject.toml` and `python/evalica/__init__.py`; `cargo check` updates `Cargo.lock`, and `python3 scripts/version.py` checks that they agree. Cargo writes a release candidate as `1.2.0-rc.1`, and Python as `1.2.0rc1`. Before 1.0, a breaking change raises the middle number, as [Cargo expects](https://doc.rust-lang.org/cargo/reference/semver.html).
 2. Open a pull request. As it changes the manifests, it also builds the packages for every platform.
 3. After merging it, publish a GitHub release with the tag `v1.2.0`. The [Deploy](.github/workflows/deploy.yml) workflow then publishes to PyPI, crates.io and npm. The conda-forge package follows in [its own repository](https://github.com/conda-forge/evalica-feedstock).
 
 ## Sending a Change
 
 Fork the repository, make your changes on a separate branch, and open a pull request at <https://github.com/dustalov/evalica>. Say what changed and why, and cite the source of every new formula or edge case, as DESIGN.md asks.
+
+If your change can break working code in Python, Rust or JavaScript, also say what breaks and what to write instead. Such a pull request gets the label `breaking` next to its other labels, and the release notes list it first, under Breaking Changes.
