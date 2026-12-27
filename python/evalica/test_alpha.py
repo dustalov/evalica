@@ -225,6 +225,22 @@ def test_alpha_interval_is_right_or_rejected_at_any_scale(
 
 
 @pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@pytest.mark.parametrize("dtype", [np.float64, np.object_, np.str_])
+@given(codes=coded_ratings())
+def test_alpha_of_an_array(codes: pd.DataFrame, dtype: type[np.generic], solver: SolverName) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    data = codes.astype(np.float64).to_numpy().astype(dtype)
+
+    if dtype is np.str_ and codes.isna().to_numpy().any():
+        with pytest.raises(ValueError, match="missing rating among strings"):
+            evalica.alpha(data, solver=solver)
+    else:
+        _assert_same_alpha(evalica.alpha(data, solver=solver), evalica.alpha(codes, solver=solver))
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
 @pytest.mark.parametrize("distance", ["ordinal", "interval", "ratio"])
 @given(
     codes=coded_ratings(),

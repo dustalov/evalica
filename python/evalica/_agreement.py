@@ -162,10 +162,14 @@ def _ratings(data: pd.DataFrame | npt.ArrayLike) -> pd.DataFrame:
     if isinstance(data, pd.DataFrame):
         return data
 
-    matrix = np.asarray(data, dtype=object)
+    matrix = data if isinstance(data, np.ndarray) else np.asarray(data, dtype=object)
 
     if matrix.ndim != 2:  # noqa: PLR2004
         msg = "data must have one row per rater and one column per unit"
+        raise ValueError(msg)
+
+    if matrix.dtype.kind == "U" and np.any(matrix == "nan"):
+        msg = "NumPy turned a missing rating among strings into 'nan'; pass a list, a data frame or an array of objects"
         raise ValueError(msg)
 
     return pd.DataFrame(matrix)
