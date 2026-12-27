@@ -1367,7 +1367,9 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         "draws must be finite or NaN for missing",
     ),
     "covariance without the names of the rows": (
-        partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), cov=OtherTable(COV)),  # type: ignore[arg-type]
+        partial(
+            evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), cov=cast("pd.DataFrame", OtherTable(COV))
+        ),
         ValueError,
         r"cov has no rows for \['a', 'b'\]",
     ),
