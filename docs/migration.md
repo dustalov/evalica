@@ -63,7 +63,7 @@ sushi    878.8   828.8   928.8         3          3             False
 
 The ratings are those of the notebook. The scores of Evalica are natural logarithms, and the line before the last puts them on the Elo scale with a mean of 1000. To give one model a fixed rating, as FastChat does, add the same number to every rating.
 
-It is fast, too. On the [135,634 votes](https://huggingface.co/datasets/lmarena-ai/arena-human-preference-140k) that Arena released in 2025, `covariance` takes 0.3 seconds on a machine with four cores, instead of over two minutes for the 100 fits.
+It is fast, too. On the [135,634 votes](https://huggingface.co/datasets/lmarena-ai/arena-human-preference-140k) that Arena released in 2025, `covariance` takes 0.3 seconds on a machine with four cores, instead of almost three minutes for the 100 fits.
 
 The online ratings of FastChat, `compute_elo`, are `elo` with the same defaults.
 
