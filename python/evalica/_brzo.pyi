@@ -23,6 +23,7 @@ __all__ = [
     "indices",
     "judge_check",
     "leaderboard",
+    "linking_clusters",
     "matrices",
     "newman",
     "pagerank",
@@ -211,6 +212,17 @@ def leaderboard(
 ) -> tuple[Incomplete, tuple[Incomplete, Incomplete, Incomplete], Incomplete, Incomplete]:
     """
     Returns the scores of the models on the items, their ranks as `rank_covariance` does, and the lower and upper bounds.
+    """
+
+def linking_clusters(
+    xs: Incomplete,
+    ys: Incomplete,
+    clusters: Incomplete,
+    total: SupportsIndex,
+    enough: SupportsIndex,
+) -> Incomplete:
+    """
+    Returns the number of equal clusters worth as much as those that decide the difference of every two elements.
     """
 
 def matrices(

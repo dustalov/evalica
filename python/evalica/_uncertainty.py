@@ -216,7 +216,8 @@ def bootstrap(
     warn(few)
 
     if known is not None and known[0] in _RATIO_METHODS:
-        warn(few_links(xs_indexed[used], ys_indexed[used], groups[used], index, few, clustered=clusters is not None))
+        links = xs_indexed[used], ys_indexed[used], groups[used]
+        warn(few_links(*links, index, few, clustered=clusters is not None, solver=solver))
 
     if undefined:
         warn(UndefinedResamplesWarning(undefined, n_resamples, "scores"))
@@ -373,7 +374,8 @@ def covariance(
     warn(few)
 
     if name in _RATIO_METHODS:
-        warn(few_links(xs_indexed[used], ys_indexed[used], groups[used], index, few, clustered=clusters is not None))
+        links = xs_indexed[used], ys_indexed[used], groups[used]
+        warn(few_links(*links, index, few, clustered=clusters is not None, solver=solver))
 
     constant = result.scores.index[np.diag(cov) == 0].tolist()
     warn(ZeroWidthWarning("all comparisons, or clusters, change them equally", constant) if constant else None)
@@ -464,6 +466,7 @@ def few_links(
     few: SmallSampleWarning | None,
     *,
     clustered: bool,
+    solver: SolverName = SOLVER,
 ) -> SmallSampleWarning | None:
     """
     Return a warning when a few clusters decide the differences of elements that have enough clusters themselves.
@@ -471,15 +474,19 @@ def few_links(
     Take only the comparisons of two different elements that count, and the warning of `few_clusters` about them.
     It concerns the methods that place every element relative to the others, also through those between them.
     """
-    left, right = xs.astype(np.intp), ys.astype(np.intp)
-    compared = np.zeros((len(index), len(index)))
-    np.add.at(compared, (np.append(left, right), np.append(right, left)), 1.0)
-    connected = np.zeros(compared.shape, dtype=np.bool_)
+    if solver == "pyo3":
+        effective = _brzo.linking_clusters(xs, ys, groups.astype(np.uintp), len(index), FEW_CLUSTERS)
+    else:
+        left, right = xs.astype(np.intp), ys.astype(np.intp)
+        compared = np.zeros((len(index), len(index)))
+        np.add.at(compared, (np.append(left, right), np.append(right, left)), 1.0)
+        connected = np.zeros(compared.shape, dtype=np.bool_)
 
-    for group in separation(compared):
-        connected[np.ix_(group, group)] = True
+        for group in separation(compared):
+            connected[np.ix_(group, group)] = True
 
-    effective = count_linking_clusters(left, right, pd.factorize(groups)[0], connected, FEW_CLUSTERS)
+        effective = count_linking_clusters(left, right, pd.factorize(groups)[0], connected, FEW_CLUSTERS)
+
     known = index.isin([] if few is None else few.elements)
     effective[known] = effective[:, known] = np.inf
     # The number is rounded down; 1e-6 is for rounding errors.
