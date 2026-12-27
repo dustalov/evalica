@@ -31,7 +31,7 @@ from ._errors import (
     SeparationError,
     ZeroWidthWarning,
 )
-from ._inputs import T, Winner, _clusters, _prepare, few_clusters, self_comparisons
+from ._inputs import T, Winner, _clusters, _prepare, as_pandas, few_clusters, self_comparisons
 from ._leaderboard import checked_scores, constant_scores, few_items
 from ._rankings import bradley_terry_counts, eigen_counts, newman_counts
 from ._solver import SOLVER
@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     import pandas as pd
 
     from ._agreement import DistanceFunc, DistanceName
+    from ._inputs import Table
 
 RANKINGS = ("average_win_rate", "bradley_terry", "counting", "eigen", "elo", "newman", "pagerank")
 """The methods that rank elements from comparisons."""
@@ -162,7 +163,7 @@ def _found(problem: EvalicaWarning | None, affects: tuple[str, ...]) -> tuple[Fi
     return () if problem is None else (Finding(problem, affects),)
 
 
-def scores(scores: pd.DataFrame, *, human: pd.DataFrame | None = None) -> tuple[Finding, ...]:
+def scores(scores: pd.DataFrame | Table, *, human: pd.DataFrame | Table | None = None) -> tuple[Finding, ...]:
     """
     Find why a table of scores may not support a leaderboard.
 
@@ -181,7 +182,7 @@ def scores(scores: pd.DataFrame, *, human: pd.DataFrame | None = None) -> tuple[
     affects = ("leaderboard",)
 
     try:
-        checked = checked_scores(scores, human)
+        checked = checked_scores(as_pandas(scores), as_pandas(human))
     except InsufficientDataError as error:
         return (Finding(error, affects),)
 

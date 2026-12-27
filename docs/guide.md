@@ -10,7 +10,7 @@ Evalica reads no files. Export your harness's per-item results into a pandas tab
 - **lm-evaluation-harness:** run with `--log_samples` and read the per-sample JSONL files.
 - **HELM:** read `per_instance_stats.json`.
 
-Rename the columns with `rename`, and turn a table with one column per model into rows with `melt`. A table of Polars or PyArrow becomes a pandas one with its `to_pandas()`; the functions that take columns, such as `bradley_terry`, take any sequence as it is.
+Rename the columns with `rename`, and turn a table with one column per model into rows with `melt`. `leaderboard` also takes a table of Polars or PyArrow, and the functions that take columns, such as `bradley_terry`, take any sequence. Polars needs PyArrow installed to convert its tables.
 
 The example below simulates four models on 400 items.
 

@@ -46,6 +46,19 @@ class Comparison(NamedTuple):
     weights: list[float] | None = None
 
 
+class OtherTable:
+    """A table of another library that, like those of Polars and PyArrow, only converts to pandas."""
+
+    def __init__(self, table: pd.DataFrame) -> None:
+        """Take the pandas table to convert to."""
+        self._table = table
+        self.shape = table.shape
+
+    def to_pandas(self) -> pd.DataFrame:
+        """Return the pandas table."""
+        return self._table
+
+
 def enumerate_sizes(n: int) -> list[tuple[int, ...]]:
     """Return the ways to leave some, but not all, of `n` lists empty."""
     return [xs for xs in product([0, 1], repeat=n) if 0 < sum(xs) < n]

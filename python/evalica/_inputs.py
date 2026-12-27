@@ -9,7 +9,7 @@ import warnings
 from collections.abc import Callable, Collection, Hashable, Iterable
 from enum import IntEnum
 from itertools import chain
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -54,6 +54,22 @@ MacKinnon et al. (2023), Section 7: an effective number much smaller than the nu
 
 T = TypeVar("T", bound=Hashable)
 """The compared elements."""
+
+
+class Table(Protocol):
+    """A table of another library that converts to pandas, such as Polars or PyArrow."""
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        """The numbers of rows and columns."""
+
+    def to_pandas(self) -> pd.DataFrame:
+        """Return the table as a pandas one."""
+
+
+def as_pandas(table: Any) -> Any:  # noqa: ANN401
+    """Return a table of another library as a pandas one, to read its column names; leave anything else as it is."""
+    return table.to_pandas() if hasattr(table, "to_pandas") and len(getattr(table, "shape", ())) == 2 else table  # noqa: PLR2004
 
 
 def _check_non_negative(**values: float) -> None:

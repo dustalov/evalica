@@ -6,7 +6,6 @@ import warnings
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from itertools import combinations, permutations
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import hypothesis.strategies as st
@@ -17,7 +16,7 @@ from hypothesis import assume, example, given, settings
 from scipy.sparse.csgraph import connected_components
 
 import evalica
-from conftest import Comparison, convergence_warnings
+from conftest import Comparison, OtherTable, convergence_warnings
 from evalica import WINNERS, SolverName, Winner
 from evalica._pairwise import compared as compared_naive
 from evalica._pairwise import sandwich
@@ -1095,6 +1094,7 @@ def test_options_are_keyword_only() -> None:
 
 X2 = (["a", "b"], ["b", "a"], [Winner.X, Winner.Y])
 BOARD = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0])
+COV = pd.DataFrame(np.eye(2), columns=["a", "b"])
 JUDGED = (pd.Series([1, 2]), pd.DataFrame([[1, 2], [1, 2]]))
 
 ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
@@ -1366,14 +1366,10 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ValueError,
         "draws must be finite or NaN for missing",
     ),
-    "draws of another library": (
-        partial(
-            evalica.rank_intervals,
-            pd.Series([1.0, 0.0], index=["a", "b"]),
-            draws=cast("pd.DataFrame", SimpleNamespace(shape=(2, 2), to_pandas=None)),
-        ),
-        TypeError,
-        "only pandas columns are matched with the elements",
+    "covariance without the names of the rows": (
+        partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), cov=OtherTable(COV)),  # type: ignore[arg-type]
+        ValueError,
+        r"cov has no rows for \['a', 'b'\]",
     ),
     "ragged draws": (
         partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), draws=[[1.0, 0.0, 1.0]]),
