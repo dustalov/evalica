@@ -163,12 +163,13 @@ def test_ranks_from_every_outcome_of_three_tests(*, simultaneous: bool) -> None:
     n_right_claims = 0
 
     for k, family in enumerate(_families(3, simultaneous=simultaneous)):
+        pairs = np.argwhere(family)
         claims = np.broadcast_to(family, better.shape).copy()
 
         # Marcus et al. (1976), doi:10.1093/biomet/63.3.655: a hypothesis is rejected when the test of every set
         # of hypotheses with it rejects, here Bonferroni's.
-        for size in range(1, family.sum() + 1):
-            for hypotheses in itertools.combinations(np.argwhere(family), size):
+        for size in range(1, len(pairs) + 1):
+            for hypotheses in itertools.combinations(pairs, size):
                 i, j = np.transpose(hypotheses)
                 claims[:, i, j] &= (passed[:, i, j] >= size).any(axis=1, keepdims=True)
 
