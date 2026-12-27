@@ -17,7 +17,9 @@ from ._clusters import ROUNDING, count_clusters
 from ._errors import FewDrawsWarning, InsufficientDataError, SmallSampleWarning, ZeroWidthWarning
 from ._inputs import (
     FEW_CLUSTERS,
+    Table,
     _check_confidence_level,
+    as_pandas,
     warn,
 )
 from ._rankings import BradleyTerryResult, NewmanResult
@@ -116,13 +118,13 @@ class Leaderboard:
 def _estimate(
     scores: pd.Series[float] | BootstrapResult | CovarianceResult,
     cov: pd.DataFrame | npt.ArrayLike | None,
-    draws: pd.DataFrame | npt.ArrayLike | None,
+    draws: pd.DataFrame | Table | npt.ArrayLike | None,
     stderr: pd.Series[float] | npt.ArrayLike | None,
     n_clusters: int | pd.Series[int] | npt.ArrayLike | None,
 ) -> tuple[
     pd.Series[float],
     pd.DataFrame | npt.ArrayLike | None,
-    pd.DataFrame | npt.ArrayLike | None,
+    pd.DataFrame | Table | npt.ArrayLike | None,
     int | pd.Series[int] | npt.ArrayLike | None,
 ]:
     """Return the scores to subtract from each other, with their covariance or draws and the number of clusters."""
@@ -155,7 +157,7 @@ def rank_intervals(
     scores: pd.Series[float] | BootstrapResult | CovarianceResult,
     *,
     cov: pd.DataFrame | npt.ArrayLike | None = None,
-    draws: pd.DataFrame | npt.ArrayLike | None = None,
+    draws: pd.DataFrame | Table | npt.ArrayLike | None = None,
     stderr: pd.Series[float] | npt.ArrayLike | None = None,
     n_clusters: int | pd.Series[int] | npt.ArrayLike | None = None,
     confidence_level: float = 0.95,
@@ -220,7 +222,7 @@ def rank_intervals(
     Args:
         scores: The result of `covariance` or `bootstrap`, or the point estimates, one per element.
         cov: The covariance matrix of the scores.
-        draws: The bootstrap draws (resamples x elements);
+        draws: The bootstrap draws (resamples x elements); the columns of a table are matched by name;
             NaN is a missing draw, and a pair is compared only on the draws where both are present;
             every element needs at least two draws, and a warning names those with too few to be reliable.
         stderr: The standard errors of the scores, taken as independent; positive.
@@ -377,9 +379,9 @@ def _board(
 
 
 def leaderboard(
-    scores: pd.DataFrame,
+    scores: pd.DataFrame | Table,
     *,
-    human: pd.DataFrame | None = None,
+    human: pd.DataFrame | Table | None = None,
     confidence_level: float = 0.95,
     simultaneous: bool = True,
     solver: SolverName = SOLVER,
@@ -457,7 +459,7 @@ def leaderboard(
         The Quarterly Journal of Economics 139(1), 305--358 (2024). https://doi.org/10.1093/qje/qjad043
 
     Args:
-        scores: The long table of scores.
+        scores: The long table of scores, of pandas or a library that converts to it, such as Polars or PyArrow.
         human: The long table of human scores on a subset of the items, with the columns model, item, and score.
         confidence_level: The confidence level.
         simultaneous: Whether the ranks hold for all the models at once (default), or for each model alone.
@@ -470,7 +472,7 @@ def leaderboard(
     _check_confidence_level(confidence_level)
     _check_solver(solver)
 
-    checked = checked_scores(scores, human)
+    checked = checked_scores(as_pandas(scores), as_pandas(human))
     models = checked.missing.index
     warn(few_items(checked))
     warn(constant_scores(checked))
@@ -803,6 +805,8 @@ def _scores(scores: pd.Series[float]) -> pd.Series[float]:
 
 
 def _aligned(values: object, index: pd.Index, name: str) -> npt.NDArray[np.float64]:
+    values = as_pandas(values)
+
     if isinstance(values, (pd.Series, pd.DataFrame)):
         labels = values.index if isinstance(values, pd.Series) else values.columns
 
@@ -1096,10 +1100,7 @@ def _check_numbers(values: pd.Series, name: str) -> None:
 def _check_table(scores: pd.DataFrame) -> list[str]:
     """Return the score columns after checking the shape of the table."""
     if not isinstance(scores, pd.DataFrame):
-        msg = (
-            "scores must be a pandas DataFrame with the columns model, item, and score; "
-            "convert the tables of other libraries, such as with to_pandas in Polars"
-        )
+        msg = "scores must be a table, such as a pandas DataFrame, with the columns model, item, and score"
         raise TypeError(msg)
 
     ratio = {"numerator", "denominator"} <= set(scores.columns)

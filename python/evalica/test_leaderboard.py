@@ -16,6 +16,7 @@ from hypothesis.extra.numpy import arrays
 from scipy.special import ndtri, stdtr, stdtrit
 
 import evalica
+from conftest import OtherTable
 from evalica._leaderboard import _clearly_better, _estimated, checked_scores
 
 if TYPE_CHECKING:
@@ -900,6 +901,35 @@ def score_tables(draw: st.DrawFn) -> tuple[pd.DataFrame, pd.DataFrame | None]:
         table = table[draw(st.lists(st.booleans(), min_size=n, max_size=n))]
 
     return table, human
+
+
+@pytest.mark.filterwarnings("ignore::evalica.AssumptionWarning")
+@given(tables=score_tables())
+def test_tables_of_other_libraries(tables: tuple[pd.DataFrame, pd.DataFrame | None]) -> None:
+    table, human = tables
+    others = OtherTable(table), None if human is None else OtherTable(human)
+
+    try:
+        expected = evalica.leaderboard(table, human=human)
+    except ValueError as error:
+        with pytest.raises(type(error), match=re.escape(str(error))):
+            evalica.leaderboard(others[0], human=others[1])
+
+        return
+
+    pd.testing.assert_frame_equal(evalica.leaderboard(others[0], human=others[1]).to_frame(), expected.to_frame())
+    assert str(evalica.lint.scores(others[0], human=others[1])) == str(evalica.lint.scores(table, human=human))
+
+
+@given(order=st.permutations(["a", "b", "c"]))
+def test_draws_of_other_libraries_match_by_name(order: list[str]) -> None:
+    scores = pd.Series({"a": 3.0, "b": 2.0, "c": 1.0})
+    draws = pd.DataFrame(np.random.default_rng(0).normal(scores, 0.1, (300, 3)), columns=scores.index)
+
+    expected = evalica.rank_intervals(scores, draws=draws).to_frame()
+    actual = evalica.rank_intervals(scores, draws=OtherTable(draws[order])).to_frame()
+
+    pd.testing.assert_frame_equal(actual, expected)
 
 
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")

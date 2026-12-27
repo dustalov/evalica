@@ -81,7 +81,7 @@ myst_enable_extensions = ["colon_fence"]
 nitpicky = True
 nitpick_ignore = [
     *[("py:class", f"evalica.{name}") for name in ("_inputs.T", "_rankings.T_contra", "_agreement.T_distance_contra")],
-    *[("py:class", name) for name in ("Basis", "T")],
+    *[("py:class", name) for name in ("Basis", "T", "Table")],
 ]
 
 os.environ["PYTHONSTARTUP"] = str(Path(__file__).with_name("retries.py"))  # IPython runs it before every notebook

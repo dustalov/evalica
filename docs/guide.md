@@ -10,7 +10,7 @@ Evalica reads no files. Export your harness's per-item results into a pandas tab
 - **lm-evaluation-harness:** run with `--log_samples` and read the per-sample JSONL files.
 - **HELM:** read `per_instance_stats.json`.
 
-Rename the columns with `rename`, and turn a table with one column per model into rows with `melt`. A table of Polars or PyArrow becomes a pandas one with its `to_pandas()`; the functions that take columns, such as `bradley_terry`, take any sequence as it is.
+Rename the columns with `rename`, and turn a table with one column per model into rows with `melt`. `leaderboard` also takes a table of Polars or PyArrow, and the functions that take columns, such as `bradley_terry`, take any sequence. Polars needs PyArrow installed to convert its tables.
 
 The example below simulates four models on 400 items.
 
@@ -108,6 +108,8 @@ Name: counting, dtype: float64
 ```
 
 A name that the mapping lacks becomes NaN, which raises `UnknownWinnerError`, so no vote is lost unnoticed. Votes between a model and itself say nothing about its rank: every method leaves them out and says how many with a `SelfComparisonWarning`.
+
+With a million votes, matching the names takes most of the time. Categorical columns make it much faster, and the scores stay the same: `votes = votes.astype({"model_a": "category", "model_b": "category"})`.
 
 When many comparisons share a prompt or a user, pass `clusters=` to `covariance`. It also takes `newman`, which models the ties, and [any other method](methods.md#getting-intervals-for-any-method) except `average_win_rate` and `elo`. `bootstrap(..., clusters=...)` takes these too, and its result goes into `rank_intervals` the same way. The [WebDev Arena case study](case-studies/webdev-arena.ipynb) compares the two on 6,124 votes.
 

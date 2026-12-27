@@ -31,7 +31,7 @@ from ._errors import (
     UndefinedResamplesWarning,
     ZeroWidthWarning,
 )
-from ._inputs import FEW_CLUSTERS, _check_confidence_level, _clusters, check_resamples, warn
+from ._inputs import FEW_CLUSTERS, _check_confidence_level, _clusters, check_resamples, check_strings, warn
 from ._resampling import _resamples
 from ._solver import SOLVER, SolverName, _brzo, _check_solver
 
@@ -168,10 +168,7 @@ def _ratings(data: pd.DataFrame | npt.ArrayLike) -> pd.DataFrame:
         msg = "data must have one row per rater and one column per unit"
         raise ValueError(msg)
 
-    if matrix.dtype.kind == "U" and np.any(matrix == "nan"):
-        msg = "NumPy turned a missing rating among strings into 'nan'; pass a list, a data frame or an array of objects"
-        raise ValueError(msg)
-
+    check_strings(matrix, "rating")
     return pd.DataFrame(matrix)
 
 

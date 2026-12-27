@@ -16,7 +16,7 @@ from hypothesis import assume, example, given, settings
 from scipy.sparse.csgraph import connected_components
 
 import evalica
-from conftest import Comparison, convergence_warnings
+from conftest import Comparison, OtherTable, convergence_warnings
 from evalica import WINNERS, SolverName, Winner
 from evalica._pairwise import compared as compared_naive
 from evalica._pairwise import sandwich
@@ -1094,6 +1094,7 @@ def test_options_are_keyword_only() -> None:
 
 X2 = (["a", "b"], ["b", "a"], [Winner.X, Winner.Y])
 BOARD = evalica.rank_intervals(pd.Series([1.0, 0.0], index=["a", "b"]), stderr=[1.0, 1.0])
+COV = pd.DataFrame(np.eye(2), columns=["a", "b"])
 JUDGED = (pd.Series([1, 2]), pd.DataFrame([[1, 2], [1, 2]]))
 
 ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
@@ -1171,6 +1172,16 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         partial(evalica.counting, ["a", None], ["b", "a"], [Winner.X, Winner.Y]),
         ValueError,
         "elements must not be missing",
+    ),
+    "missing element among strings": (
+        partial(evalica.counting, np.array(["a", np.nan]), ["b", "a"], [Winner.X, Winner.Y]),
+        ValueError,
+        "NumPy turned a missing element among strings into 'nan'",
+    ),
+    "missing cluster among strings": (
+        partial(evalica.covariance, evalica.counting, *X2, clusters=np.array(["p", np.nan])),
+        ValueError,
+        "NumPy turned a missing cluster among strings into 'nan'",
     ),
     "element outside index": (
         partial(evalica.counting, *X2, index=["a", "c"]),
@@ -1354,6 +1365,13 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), draws=[[1.0, np.inf], [1.0, 0.0]]),
         ValueError,
         "draws must be finite or NaN for missing",
+    ),
+    "covariance without the names of the rows": (
+        partial(
+            evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), cov=cast("pd.DataFrame", OtherTable(COV))
+        ),
+        ValueError,
+        r"cov has no rows for \['a', 'b'\]",
     ),
     "ragged draws": (
         partial(evalica.rank_intervals, pd.Series([1.0, 0.0], index=["a", "b"]), draws=[[1.0, 0.0, 1.0]]),
