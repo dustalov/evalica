@@ -856,7 +856,7 @@ def test_tie_parameter_exists_for_every_small_graph(n: int, solver: SolverName) 
         list(cycle) for length in range(2, n + 1) for cycle in permutations(range(n), length) if cycle[0] == min(cycle)
     ]
     expected = np.any([gains[:, cycle, cycle[1:] + cycle[:1]].sum(axis=1) > 0 for cycle in cycles], axis=0)
-    actual = [tie_parameter_exists(*matrices) for matrices in zip(wins, ties, strict=True)]
+    actual = [tie_parameter_exists(wins[code], ties[code]) for code in range(len(wins))]
 
     assert expected.any()
     assert not expected.all()
