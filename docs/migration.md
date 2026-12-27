@@ -99,7 +99,7 @@ On the 135,634 votes above, both give the same ratings, to a tenth of a point an
 - **Which models need more votes?** One of these four has only two votes. Evalica warns about it, and the rank interval says it plainly: anything from 1 to 53.
 - **Do ties matter?** Replace `bradley_terry` with `newman`, which estimates how likely a tie is.
 
-Style-controlled leaderboards get rank intervals, too: fit the regression with statsmodels and pass its scores to `rank_intervals`. The same case study shows how, and first reproduces the style coefficients that Arena published.
+Style-controlled leaderboards get rank intervals, too: fit the regression with any library, such as statsmodels, JAX or PyTorch, and pass its scores and their covariance to `rank_intervals`. The same case study shows how with statsmodels, and first reproduces the style coefficients that Arena published.
 
 ## From OpenSkill and TrueSkill
 
