@@ -16,7 +16,7 @@ from hypothesis.extra.numpy import arrays
 from scipy.special import ndtri, stdtr, stdtrit
 
 import evalica
-from evalica._leaderboard import _estimated, checked_scores
+from evalica._leaderboard import _clearly_better, _estimated, checked_scores
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -124,6 +124,117 @@ def test_ranks_follow_the_algorithm_of_bazylik_et_al(
 
     np.testing.assert_array_equal(board.rank_low[scores.index], 1 + n_better)
     np.testing.assert_array_equal(board.rank_high[scores.index], len(point) - n_worse)
+
+
+def _families(n: int, *, simultaneous: bool) -> npt.NDArray[np.bool_]:
+    """Give the ordered pairs that are tested together: all of them, or for each element those with it."""
+    pairs = ~np.eye(n, dtype=np.bool_)
+    mine = np.eye(n, dtype=np.bool_)
+    return pairs[np.newaxis] if simultaneous else pairs & (mine[:, :, np.newaxis] | mine[:, np.newaxis, :])
+
+
+@pytest.mark.parametrize("simultaneous", [True, False])
+def test_ranks_from_every_outcome_of_three_tests(*, simultaneous: bool) -> None:
+    """
+    The claims are those of closed testing, and without a false one, the ranks contain the true ones.
+
+    A test matters only by how many of the levels alpha / 1, ..., alpha / 6 it passes, so these are all the cases.
+    """
+    orders = np.array([x for x in itertools.product(range(3), repeat=3) if set(x) == set(range(max(x) + 1))])
+    cases = np.array(list(itertools.product(range(len(orders)), *[range(8)] * 3)))
+    rows, columns = np.triu_indices(3, 1)
+    places = np.zeros((len(cases), 3, 3), dtype=np.int64)
+    places[:, rows, columns] = places[:, columns, rows] = cases[:, 1:]
+    scores = orders[cases[:, 0]].astype(np.float64)
+    delta = scores[:, :, np.newaxis] - scores[:, np.newaxis, :]
+
+    # The statistic at the place p passes the first p levels, and the last place has no standard error.
+    critical = -ndtri(0.05 / np.arange(1, 7))
+    statistics = np.array([critical[0] / 2, *(critical[:-1] + critical[1:]) / 2, critical[-1] * 2, np.inf])[places]
+    stderr = np.where(delta == 0, 1, np.abs(delta)) / statistics
+    passed = np.where(delta > 0, places % 7, 0)
+
+    degrees = np.full((3, 3), np.inf)
+    results = [
+        _clearly_better(*case, degrees, 0.95, simultaneous=simultaneous) for case in zip(scores, stderr, strict=True)
+    ]
+    better, n_better, n_worse = (np.array(values) for values in zip(*results, strict=True))
+    allowed = np.broadcast_to(~np.eye(3, dtype=np.bool_), better.shape).copy()
+    n_right_claims = 0
+
+    for k, family in enumerate(_families(3, simultaneous=simultaneous)):
+        claims = np.broadcast_to(family, better.shape).copy()
+
+        # Marcus et al. (1976), doi:10.1093/biomet/63.3.655: a hypothesis is rejected when the test of every set
+        # of hypotheses with it rejects, here Bonferroni's.
+        for size in range(1, family.sum() + 1):
+            for hypotheses in itertools.combinations(np.argwhere(family), size):
+                i, j = np.transpose(hypotheses)
+                claims[:, i, j] &= (passed[:, i, j] >= size).any(axis=1, keepdims=True)
+
+        allowed &= claims | ~family
+        mine = slice(None) if simultaneous else [k]
+        np.testing.assert_array_equal(n_better[:, mine], claims.sum(axis=1)[:, mine])
+        np.testing.assert_array_equal(n_worse[:, mine], claims.sum(axis=2)[:, mine])
+
+        for truth in orders:
+            true = family & (truth[:, np.newaxis] <= truth)
+            right = (passed[:, true] < true.sum()).all(axis=1)
+            n_right_claims += n_better[right].sum()
+            assert (n_better[right] <= (truth[:, np.newaxis] > truth).sum(axis=0))[:, mine].all()
+            assert (n_worse[right] <= (truth[:, np.newaxis] < truth).sum(axis=0))[:, mine].all()
+
+    assert n_right_claims > 0
+    np.testing.assert_array_equal(better, allowed)
+
+
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@given(
+    data=score_sets(),
+    errors=arrays(np.float64, 7, elements=st.floats(-1.5, 1.5)),
+    n_clusters=st.none() | st.integers(2, 100),
+    confidence_level=levels,
+    simultaneous=st.booleans(),
+)
+def test_ranks_contain_the_truth_without_a_false_claim(
+    data: tuple[pd.Series[float], npt.NDArray[np.float64]],
+    errors: npt.NDArray[np.float64],
+    n_clusters: int | None,
+    confidence_level: float,
+    solver: SolverName,
+    *,
+    simultaneous: bool,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    values, stderr = data
+    n = len(values)
+    truth = values.round().to_numpy()
+    scores = values.round() + errors[:n] * stderr
+    board = evalica.rank_intervals(
+        scores,
+        stderr=stderr,
+        n_clusters=n_clusters,
+        confidence_level=confidence_level,
+        simultaneous=simultaneous,
+        solver=solver,
+    )
+    point, variance = scores.to_numpy(), stderr**2
+    statistics = (point[:, np.newaxis] - point) / np.sqrt(variance[:, np.newaxis] + variance)
+    families = _families(n, simultaneous=simultaneous)
+
+    for k, model in enumerate(scores.index):
+        # Holm (1979): there is no false claim if no true hypothesis passes alpha / m, with m true ones in the family.
+        true = families[0 if simultaneous else k] & (truth[:, np.newaxis] <= truth)
+        critical = -stdtrit(
+            np.inf if n_clusters is None else n_clusters - 1, (1 - confidence_level) / max(true.sum(), 1)
+        )
+
+        if (statistics[true] < critical - 1e-6).all():
+            assert board.rank_low[model] <= 1 + (truth > truth[k]).sum()
+            assert board.rank_high[model] >= n - (truth < truth[k]).sum()
+            assert board.tied_with_leader[model] or truth[k] < truth.max()
 
 
 @given(data=score_sets(), fewer=st.integers(2, 100), more=st.integers(2, 100), simultaneous=st.booleans())
