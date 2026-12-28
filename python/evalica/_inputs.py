@@ -371,12 +371,22 @@ def uneven_comparisons(
     if not used.any():
         return None
 
-    elements = np.concatenate((xs[used], ys[used])).astype(np.intp)
-    totals = np.bincount(elements, np.tile(weights[used] / np.max(weights[used]), 2), minlength=len(index))
-    present = np.bincount(elements, minlength=len(index)) > 0
-    few = present & (totals < np.max(totals) / 2)
+    if not used.all():
+        xs, ys, weights = xs[used], ys[used], weights[used]
+
+    elements = np.concatenate((xs, ys)).astype(np.intp, copy=False)
+    scaled = weights / np.max(weights)
+    totals = np.bincount(elements, np.concatenate((scaled, scaled)), minlength=len(index))
+    few = totals < np.max(totals) / 2
+
+    if few.any():
+        few &= np.bincount(elements, minlength=len(index)) > 0
+
+    if not few.any():
+        return None
+
     most, *_ = index[[int(np.argmax(totals))]].tolist()
-    return UnevenComparisonsWarning(most, index[few].tolist()) if few.any() else None
+    return UnevenComparisonsWarning(most, index[few].tolist())
 
 
 def warn(problem: EvalicaWarning | None) -> None:
