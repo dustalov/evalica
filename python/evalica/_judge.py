@@ -12,7 +12,7 @@ from scipy.special import stdtr
 
 from ._agreement import FEW_DISAGREEMENTS
 from ._errors import FewDisagreementsWarning, InsufficientDataError
-from ._inputs import warn
+from ._inputs import check_unique, warn
 from ._solver import SOLVER, _brzo, _check_solver
 
 if TYPE_CHECKING:
@@ -187,9 +187,8 @@ def _check_arguments(
         msg = "min_items must be an integer of at least 2"
         raise ValueError(msg)
 
-    if not humans.columns.is_unique or not judge.index.is_unique:
-        msg = "the items must be unique"
-        raise ValueError(msg)
+    check_unique(judge.index, "judge")
+    check_unique(humans.columns, "the columns of humans")
 
 
 def _judge_check(
@@ -234,7 +233,10 @@ def _judge_check(
         rows.append((judge_wins.mean(), human_wins.mean(), _p_value(human_wins - judge_wins, epsilon)))
 
     if not rows:
-        msg = f"no annotator has {min_items} items with a judge label and another human label; lower min_items"
+        msg = (
+            f"no annotator has {min_items} items with a judge label and another human label; "
+            "give humans one row per annotator, or lower min_items"
+        )
         raise InsufficientDataError(msg)
 
     judge_advantage, human_advantage, p_values = np.array(rows).T

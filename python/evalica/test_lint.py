@@ -181,7 +181,7 @@ def test_ratings_find_what_the_intervals_report(
 
 def test_findings_have_details() -> None:
     findings = lint.comparisons(["a", "b", "c", "c"], ["b", "c", "c", "b"], [Winner.X, Winner.X, Winner.X, Winner.X])
-    separation, itself, few, one_sided = findings
+    separation, itself, uneven, few, one_sided = findings
 
     assert isinstance(separation.problem, evalica.SeparationError)
     assert [group.tolist() for group in separation.problem.groups] == [["a"], ["b", "c"]]
@@ -190,6 +190,9 @@ def test_findings_have_details() -> None:
         "SelfComparisonWarning: 1 of 4 comparisons are of an element with itself and are left out "
         "(affects average_win_rate, bradley_terry, counting, eigen, elo, newman, pagerank)"
     )
+    assert isinstance(uneven.problem, evalica.UnevenComparisonsWarning)
+    assert (uneven.problem.most, uneven.problem.elements) == ("b", ["a"])
+    assert uneven.affects == ("counting", "eigen", "pagerank")
     assert isinstance(few.problem, evalica.SmallSampleWarning)
     assert few.problem.elements == ["a", "b", "c"]
     assert isinstance(one_sided.problem, evalica.OneSidedPairsWarning)

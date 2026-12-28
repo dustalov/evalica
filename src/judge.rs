@@ -189,7 +189,8 @@ pub fn judge_check(
     if annotators.is_empty() {
         return Err(Error::InsufficientData(
             format!(
-                "no annotator has {} items with a judge label and another human label; lower min_items",
+                "no annotator has {} items with a judge label and another human label; \
+                 give humans one row per annotator, or lower min_items",
                 options.min_items
             )
             .into(),
@@ -436,7 +437,8 @@ mod tests {
                 ..options
             }),
             Error::InsufficientData(
-                "no annotator has 4 items with a judge label and another human label; lower min_items"
+                "no annotator has 4 items with a judge label and another human label; \
+                 give humans one row per annotator, or lower min_items"
                     .into()
             )
         );

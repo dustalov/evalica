@@ -17,6 +17,7 @@
 //! assert_eq!(findings, [
 //!     "SeparationError bradley_terry eigen newman",
 //!     "SelfComparisonWarning average_win_rate bradley_terry counting eigen elo newman pagerank",
+//!     "UnevenComparisonsWarning counting eigen pagerank",
 //!     "SmallSampleWarning bootstrap covariance",
 //!     "OneSidedPairsWarning bootstrap(average_win_rate)",
 //! ]);
@@ -33,6 +34,7 @@ use crate::alpha::{
 };
 use crate::checks::{
     constant_scores, few_disagreements, few_items, few_units, one_sided, self_comparisons,
+    uneven_comparisons,
 };
 use crate::covariance::{few_clusters, few_links};
 use crate::error::Error;
@@ -58,6 +60,9 @@ pub const RANKINGS: [&str; 7] = [
     "newman",
     "pagerank",
 ];
+
+/// The methods whose scores grow with the number of comparisons.
+pub const COUNTED: [&str; 3] = ["counting", "eigen", "pagerank"];
 
 /// The functions that give Krippendorff's alpha an interval.
 pub const INTERVALS: [&str; 2] = ["alpha_bootstrap", "alpha_confidence_interval"];
@@ -136,9 +141,10 @@ impl fmt::Display for Finding {
 /// Finds why comparisons may not support a ranking, before fitting any method.
 ///
 /// The errors come first: the scores of some methods do not exist, or all the comparisons are one cluster.
-/// The warnings follow: comparisons of an element with itself, elements with too few effective clusters, or whose
-/// differences rest on too few, and pairs where one element won every comparison. The covariance and the bootstrap also give the problems of the method
-/// that they take. What only a fit shows, such as a method that does not converge, is not here.
+/// The warnings follow: comparisons of an element with itself, elements with far fewer comparisons than another,
+/// elements with too few effective clusters, or whose differences rest on too few, and pairs where one element won
+/// every comparison. The covariance and the bootstrap also give the problems of the method that they take.
+/// What only a fit shows, such as a method that does not converge, is not here.
 /// The methods have their default options, so the weights of wins and ties in `comparisons` do not matter.
 ///
 /// No finding does not mean that the data are good. No check can see that the comparisons in a cluster are related
@@ -204,6 +210,8 @@ pub fn comparisons(
     let links = few_links(&bradley_terry, comparisons, groups, few.as_ref(), clustered)?;
     let one_sided = one_sided(comparisons)?;
     findings.extend(self_comparisons(comparisons).map(|warning| Finding::new(warning, RANKINGS)));
+    let uneven = uneven_comparisons(&Method::Counting, comparisons)?;
+    findings.extend(uneven.map(|warning| Finding::new(warning, COUNTED)));
     findings.extend(few.map(|warning| Finding::new(warning, ["bootstrap", "covariance"])));
     findings.extend(links.map(|warning| Finding::new(warning, RELATIVE)));
     findings
@@ -537,6 +545,8 @@ mod tests {
                  use bradley_terry with smoothing > 0 (affects bradley_terry, eigen, newman)",
                 "SelfComparisonWarning: 1 of 4 comparisons are of an element with itself and are left out \
                  (affects average_win_rate, bradley_terry, counting, eigen, elo, newman, pagerank)",
+                "UnevenComparisonsWarning: compared less than half as often as 1: [0]; the scores grow with the number of \
+                 comparisons, so consider bradley_terry (affects counting, eigen, pagerank)",
                 "SmallSampleWarning: only 1 comparisons for [0, 1, 2]; with fewer than 30, the intervals can be too narrow \
                  (affects bootstrap, covariance)",
                 "OneSidedPairsWarning: a win rate of 0 or 1, as in 1 of the pairs, seems to have no variance, so the \

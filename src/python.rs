@@ -545,12 +545,13 @@ fn judge_check_pyo3<'py>(
 
 /// Returns the ranks as `rank_covariance` does, the lower and upper bounds, and the share of missing draws.
 #[pyfunction(name = "rank_draws")]
-#[pyo3(signature = (scores, draws, n_clusters, confidence_level, simultaneous))]
+#[pyo3(signature = (scores, draws, n_clusters, test, confidence_level, simultaneous))]
 fn rank_draws_pyo3<'py>(
     py: Python<'py>,
     scores: PyArrayLike1<'py, f64>,
     draws: PyArrayLike2<'py, f64>,
     n_clusters: Option<Vec<usize>>,
+    test: &str,
     confidence_level: f64,
     simultaneous: bool,
 ) -> PyResult<(
@@ -563,6 +564,7 @@ fn rank_draws_pyo3<'py>(
         &scores.as_array(),
         &draws.as_array(),
         n_clusters.as_deref(),
+        test.parse()?,
         confidence_level,
         simultaneous,
     )?;

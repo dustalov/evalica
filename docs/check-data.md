@@ -19,6 +19,7 @@ Pizza won all of its comparisons here, and one comparison is of pizza with itsel
 ...     print(type(finding.problem).__name__, *finding.affects)
 SeparationError bradley_terry eigen newman
 SelfComparisonWarning average_win_rate bradley_terry counting eigen elo newman pagerank
+UnevenComparisonsWarning counting eigen pagerank
 SmallSampleWarning bootstrap covariance
 OneSidedPairsWarning bootstrap(average_win_rate)
 
@@ -41,6 +42,7 @@ fn main() -> Result<(), evalica::Error> {
     }
     // SeparationError bradley_terry eigen newman
     // SelfComparisonWarning average_win_rate bradley_terry counting eigen elo newman pagerank
+    // UnevenComparisonsWarning counting eigen pagerank
     // SmallSampleWarning bootstrap covariance
     // OneSidedPairsWarning bootstrap(average_win_rate)
 
@@ -63,6 +65,7 @@ for (const { problem, affects } of lint.comparisons([0, 1, 1, 0], [1, 2, 2, 0], 
 }
 // SeparationError bradleyTerry eigen newman
 // SelfComparisonWarning averageWinRate bradleyTerry counting eigen elo newman pagerank
+// UnevenComparisonsWarning counting eigen pagerank
 // SmallSampleWarning bootstrap covariance
 // OneSidedPairsWarning bootstrap(averageWinRate)
 ```
@@ -100,6 +103,7 @@ Malformed input, such as columns of different lengths, raises an error, as every
 | `InsufficientDataError` | There is only one item, unit or cluster, so nothing tells how much the scores vary. | More data, or clusters that are not the whole data |
 | `InsufficientRatingsError`, `NoVariationError` | No unit has two ratings, or all the ratings are the same. | More raters, or units on which they can differ |
 | `SelfComparisonWarning` | An element was compared with itself. | Nothing, if you expected them: they are left out |
+| `UnevenComparisonsWarning` | Some elements have less than half of the comparisons of another, a rule of thumb, so these methods [rank them too low](methods.md#baselines-and-graphs). | `bradley_terry` |
 | `SmallSampleWarning` | An interval, or a difference between two models, rests on too few items, units, or [clusters](uncertainty.md#dependent-items). | More of them, not more votes per cluster |
 | `FewDisagreementsWarning` | The raters disagree in too few units to tell how often they do, or a judge and an annotator on too few items. | More units or items |
 | `ZeroWidthWarning` | The scores or ratings do not vary, so an interval would have no width. | More items; the interval does not mean certainty |
@@ -133,6 +137,7 @@ No findings do not mean that the data are good. The numbers alone cannot show th
 - votes come from the same user, or items from the same source, unless you pass the `clusters`, which the text of the items [can show](case-studies/gsm-symbolic.ipynb);
 - the prompts, items or voters are not those that you care about;
 - the models saw the items in training, or someone manipulated the votes;
-- the judge has a bias, for which you need [human labels](judges.md).
+- the judge has a bias, for which you need [human labels](judges.md);
+- the raters behind an average score [do not agree](build-leaderboard.md#several-raters).
 
-`lint` also leaves out what only a computation shows: a method that does not converge, too few bootstrap draws, or comparisons that all change a score equally. The functions still warn about these.
+`lint` also leaves out what only a computation shows: a method that does not converge, too few or [skewed](uncertainty.md#skewed-draws) bootstrap draws, or comparisons that all change a score equally. The functions still warn about these.

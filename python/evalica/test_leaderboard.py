@@ -17,7 +17,7 @@ from scipy.special import ndtri, stdtr, stdtrit
 
 import evalica
 from conftest import OtherTable
-from evalica._leaderboard import _clearly_better, _estimated, checked_scores
+from evalica._leaderboard import _clearly_better, _estimated, _t_test, checked_scores
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -157,7 +157,8 @@ def test_ranks_from_every_outcome_of_three_tests(*, simultaneous: bool) -> None:
 
     degrees = np.full((3, 3), np.inf)
     results = [
-        _clearly_better(*case, degrees, 0.95, simultaneous=simultaneous) for case in zip(scores, stderr, strict=True)
+        _clearly_better(score, _t_test(score, error, degrees), 0.95, simultaneous=simultaneous)
+        for score, error in zip(scores, stderr, strict=True)
     ]
     better, n_better, n_worse = (np.array(values) for values in zip(*results, strict=True))
     allowed = np.broadcast_to(~np.eye(3, dtype=np.bool_), better.shape).copy()
@@ -417,6 +418,71 @@ def test_draws_without_shared_rows(solver: SolverName) -> None:
     assert board.rank_low.to_dict() == {"a": 1, "b": 1}
 
 
+@pytest.mark.parametrize("solver", ["naive", "pyo3"])
+@given(
+    seed=st.integers(0, 2**32 - 1),
+    n=st.integers(2, 6),
+    spread=st.floats(0.1, 1.5),
+    missing=st.booleans(),
+    simultaneous=st.booleans(),
+)
+def test_percentile_test_depends_only_on_the_order(
+    solver: SolverName,
+    seed: int,
+    n: int,
+    spread: float,
+    *,
+    missing: bool,
+    simultaneous: bool,
+) -> None:
+    if solver == "pyo3" and not evalica.PYO3_AVAILABLE:
+        pytest.skip("Rust extension is not available")
+
+    rng = np.random.default_rng(seed)
+    scores = pd.Series(rng.normal(size=n), index=list("abcdef")[:n])
+    draws = scores.to_numpy() + spread * rng.normal(size=(700, n))
+    draws[rng.random(draws.shape) < 0.1 * missing] = np.nan
+
+    def ranks(scores: pd.Series[float], draws: npt.NDArray[np.float64]) -> pd.DataFrame:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", evalica.SkewedDrawsWarning)
+            return evalica.rank_intervals(
+                scores, draws=draws, test="percentile", simultaneous=simultaneous, solver=solver
+            ).better
+
+    board = ranks(scores, draws)
+    pd.testing.assert_frame_equal(ranks(scores.transform(np.exp), np.exp(draws)), board)
+    pd.testing.assert_frame_equal(ranks(scores.transform(np.arctan), np.arctan(draws)), board)
+
+    # Holm's correction claims no less than Bonferroni's and no more than none, and only what most draws say.
+    pairs = n * (n - 1) if simultaneous else 2 * (n - 1)
+
+    for better, worse in itertools.permutations(range(n), 2):
+        shared = draws[~np.isnan(draws[:, [better, worse]]).any(axis=1)]
+        p_value = (1 + np.sum(shared[:, better] <= shared[:, worse])) / (1 + len(shared))
+        leads = scores.iloc[better] > scores.iloc[worse]
+        claimed = bool(board.loc[scores.index[better], scores.index[worse]])
+        assert claimed <= (leads and p_value <= 0.05)
+        assert claimed >= (leads and p_value <= 0.0499 / pairs)
+
+
+def test_skewed_draws_warn() -> None:
+    rng = np.random.default_rng(0)
+    scores = pd.Series({"a": 2.0, "b": 1.0, "c": 0.0})
+    draws = np.exp(rng.normal(size=(1000, 3)) * [0.05, 1.0, 0.05]) + scores.to_numpy()
+    draws[:, 2] = 0.0
+
+    with pytest.warns(evalica.SkewedDrawsWarning) as caught:
+        evalica.rank_intervals(scores, draws=draws)
+
+    (warning,) = [item.message for item in caught]
+    assert isinstance(warning, evalica.SkewedDrawsWarning)
+    assert warning.elements == ["b"]
+    assert str(warning) == (
+        "the draws of ['b'] are skewed, so the t-tests of the ranks can be wrong; use the percentile test"
+    )
+
+
 @st.composite
 def draw_sets(draw: st.DrawFn) -> tuple[pd.Series[float], npt.NDArray[np.float64]]:
     n = draw(st.integers(1, 5))
@@ -432,20 +498,24 @@ def _same(board: evalica.Leaderboard, reference: evalica.Leaderboard) -> None:
 
 
 @pytest.mark.skipif(not evalica.PYO3_AVAILABLE, reason="Rust extension is not available")
-@given(data=draw_sets(), n_clusters=cluster_counts(), simultaneous=st.booleans())
+@given(data=draw_sets(), n_clusters=cluster_counts(), simultaneous=st.booleans(), percentile=st.booleans())
 def test_solvers_agree_on_draws(
     data: tuple[pd.Series[float], npt.NDArray[np.float64]],
     n_clusters: ClusterCounts,
     *,
     simultaneous: bool,
+    percentile: bool,
 ) -> None:
     scores, samples = data
     n_clusters = _first(n_clusters, len(scores))
+    # Five elements need 400 draws for the percentile test.
+    samples = np.tile(samples, (200, 1)) if percentile else samples
     naive, pyo3 = (
         evalica.rank_intervals(
             scores,
             draws=samples,
             n_clusters=n_clusters,
+            test="percentile" if percentile else "t",
             simultaneous=simultaneous,
             solver=solver,
         )

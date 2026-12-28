@@ -88,7 +88,7 @@ def test_errors() -> None:
     with pytest.raises(ValueError, match="min_items"):
         evalica.judge_check(judge, humans, min_items=2.5)  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
 
-    with pytest.raises(ValueError, match="the items must be unique"):
+    with pytest.raises(ValueError, match="must have unique labels"):
         evalica.judge_check(judge, pd.DataFrame([[1, 2], [1, 2]], columns=["x", "x"]))
 
 

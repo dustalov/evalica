@@ -31,7 +31,7 @@ from ._errors import (
     SeparationError,
     ZeroWidthWarning,
 )
-from ._inputs import T, Winner, _clusters, _prepare, as_pandas, few_clusters, self_comparisons
+from ._inputs import T, Winner, _clusters, _prepare, as_pandas, few_clusters, self_comparisons, uneven_comparisons
 from ._leaderboard import checked_scores, constant_scores, few_items
 from ._rankings import bradley_terry_counts, eigen_counts, newman_counts
 from ._solver import SOLVER
@@ -48,6 +48,9 @@ if TYPE_CHECKING:
 
 RANKINGS = ("average_win_rate", "bradley_terry", "counting", "eigen", "elo", "newman", "pagerank")
 """The methods that rank elements from comparisons."""
+
+COUNTED = ("counting", "eigen", "pagerank")
+"""The methods whose scores grow with the number of comparisons."""
 
 RELATIVE = ("bradley_terry", "newman")
 """The methods that place every element relative to the others, also through those between them."""
@@ -88,10 +91,10 @@ def comparisons(
     Find why comparisons may not support a ranking, before fitting any method.
 
     The errors come first: the scores of some methods do not exist, or all the comparisons are one cluster.
-    The warnings follow: comparisons of an element with itself, elements with too few effective clusters, or whose
-    differences rest on too few, and pairs where one element won every comparison. `covariance` and `bootstrap`
-    also give the problems of the method that they take. What only a fit shows, such as a method that does not
-    converge, is not here.
+    The warnings follow: comparisons of an element with itself, elements with far fewer comparisons than another,
+    elements with too few effective clusters, or whose differences rest on too few, and pairs where one element won
+    every comparison. `covariance` and `bootstrap` also give the problems of the method that they take. What only
+    a fit shows, such as a method that does not converge, is not here.
 
     No finding does not mean that the data are good. No check can see that the comparisons in a cluster are related
     when `clusters` is not given, that the prompts or the voters are not those you care about, or that the votes
@@ -129,6 +132,7 @@ def comparisons(
     return (
         *findings,
         *_found(self_comparisons(xs_indexed, ys_indexed, weights_array), RANKINGS),
+        *_found(uneven_comparisons(xs_indexed, ys_indexed, weights_array, index), COUNTED),
         *_found(few, ("bootstrap", "covariance")),
         *_found(links, tuple(f"{name}({method})" for name in ("bootstrap", "covariance") for method in RELATIVE)),
         *_found(one_sided_pairs(*votes, points, index), ("bootstrap(average_win_rate)",)),

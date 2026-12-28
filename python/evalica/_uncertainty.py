@@ -23,6 +23,7 @@ from ._errors import (
     SelfComparisonWarning,
     SmallSampleWarning,
     UndefinedResamplesWarning,
+    UnevenComparisonsWarning,
     ZeroWidthWarning,
 )
 from ._inputs import (
@@ -198,6 +199,7 @@ def bootstrap(
         if native is None:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", SelfComparisonWarning)
+                warnings.simplefilter("ignore", UnevenComparisonsWarning)
                 rows = [draw(counts) for chunk in chunks for counts in chunk]
 
             return np.array(rows, dtype=np.float64).reshape(len(rows), len(labels))

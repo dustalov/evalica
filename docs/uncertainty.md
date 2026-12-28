@@ -232,6 +232,55 @@ The score intervals, `low` and `high`, are percentiles of the draws, and percent
 
 `rank_intervals` warns when an element has fewer than 200 draws: a standard error very seldom needs more ([Efron and Tibshirani, 1993](https://doi.org/10.1201/9780429246593), p. 52). For the percentiles, the warning also asks for ten draws beyond the confidence level, which is a rule of thumb: 200 for 95%, 1,000 for 99%. The intervals then miss at most a fifth more often than they should. Prefer 1,000 or more, the default of `bootstrap`.
 
+## Skewed Draws
+
+The t-test takes the difference between two scores as about normal. Some scores are far from it, such as times, prices, or ratios with a small denominator: their draws have a long tail on one side, but the standard error counts it on both. Then the ranks also depend on the scale. Here are the same draws, first as logarithms and then as they are:
+
+```pycon
+>>> rng = np.random.default_rng(0)
+>>> logarithms = pd.Series({"model-a": 3.0, "model-b": 1.0, "model-c": 0.0})
+>>> draws = pd.DataFrame(rng.normal(logarithms, [0.6, 0.2, 0.2], (1000, 3)), columns=logarithms.index)
+>>> rank_intervals(logarithms, draws=draws).rank_low.tolist()
+[1, 2, 3]
+>>> with warnings.catch_warnings(record=True) as caught:
+...     warnings.simplefilter("always")
+...     rank_intervals(np.exp(logarithms), draws=np.exp(draws)).rank_low.tolist()
+[1, 1, 2]
+>>> print(caught[0].message)
+the draws of ['model-a'] are skewed, so the t-tests of the ranks can be wrong; use the percentile test
+
+```
+
+`rank_intervals` warns when the skewness of the draws of an element is above 1 or below −1, a rule of thumb usually credited to Bulmer (1979, p. 63). Take a scale on which the draws are about symmetric, such as logarithms, or the percentile test:
+
+```pycon
+>>> rank_intervals(np.exp(logarithms), draws=np.exp(draws), test="percentile").rank_low.tolist()
+[1, 2, 3]
+
+```
+
+Its p-value is the share of the draws where the first model is not better than the second ([Liu and Singh, 1997](https://doi.org/10.1080/01621459.1997.10473624)), counted as if there were one more such draw, so that it is never 0 ([Phipson and Smyth, 2010](https://doi.org/10.2202/1544-6115.1585)). Only the order of the models in every draw matters, so every increasing function of the scores gives the same ranks. Holm's correction stays the same.
+
+It is not the default for two reasons. First, it needs many draws. The smallest p-value is about one over their number, and it must pass the correction for all the ordered pairs: at 95%, ten models need 1,800 draws and twenty need 7,600. With fewer, no claim is possible, and `rank_intervals` raises `InsufficientDataError`. Second, percentiles do not allow for few items or clusters. Take three equal models with skewed scores, and count how often some model is called clearly better than another:
+
+```pycon
+>>> def skewed_claims(n_items, test):
+...     claims = 0
+...     for _ in range(300):
+...         items = np.exp(rng.normal(size=(n_items, 3)))
+...         means = items[rng.integers(n_items, size=(1000, n_items))].mean(axis=1)
+...         board = rank_intervals(pd.Series(items.mean(axis=0)), draws=means, n_clusters=n_items, test=test)
+...         claims += board.better.any(axis=None)
+...     return round(float(claims / 300), 3)
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore")
+...     {n: {test: skewed_claims(n, test) for test in ["t", "percentile"]} for n in [20, 200]}
+{20: {'t': 0.04, 'percentile': 0.083}, 200: {'t': 0.043, 'percentile': 0.04}}
+
+```
+
+With few items, the percentile test makes too many false claims; with 200, both keep the promise.
+
 ## Looking More Than Once
 
 The intervals hold for one look at the data. When you compute the leaderboard again and again as the votes come in, and stop as soon as some model is clearly better, every look is another chance of a false claim ([Armitage et al., 1969](https://doi.org/10.2307/2343787)). Here are five equal models again, with 100 new items before every look:
@@ -293,7 +342,27 @@ Bradley–Terry {1: 0.05, 5: 0.07, 10: 0.03, 50: 0.03, 300: 0.03}
 
 ```
 
-So `bootstrap` gives an `OneSidedPairsWarning` when a win rate is 0 or 1. Then use `bradley_terry`, which learns about a model from all its votes together, or leave out the models with few votes. No interval fixes who met whom: in the average win rate, a model that met only weak opponents still looks strong.
+So `bootstrap` gives an `OneSidedPairsWarning` when a win rate is 0 or 1. Then use `bradley_terry`, which learns about a model from all its votes together, or leave out the models with few votes. If you must rank by the average win rate, the [percentile test](#skewed-draws) makes fewer false claims, though still too many:
+
+```pycon
+>>> def few_votes(n_votes):
+...     claims = {"t": 0, "percentile": 0}
+...     for _ in range(100):
+...         xs = np.append(rng.integers(0, 4, 1000), [4] * n_votes)
+...         ys = np.append((xs[:1000] + rng.integers(1, 4, 1000)) % 4, rng.integers(0, 4, n_votes))
+...         winners = rng.choice([Winner.X, Winner.Y], len(xs))
+...         result = bootstrap(average_win_rate, xs, ys, winners, random_state=rng)
+...         for test in claims:
+...             claims[test] += int(rank_intervals(result, test=test).better.any(axis=None))
+...     return {test: count / 100 for test, count in claims.items()}
+>>> with warnings.catch_warnings():
+...     warnings.simplefilter("ignore")
+...     {n_votes: few_votes(n_votes) for n_votes in [5, 10]}
+{5: {'t': 0.47, 'percentile': 0.11}, 10: {'t': 0.32, 'percentile': 0.09}}
+
+```
+
+No interval fixes who met whom: in the average win rate, a model that met only weak opponents still looks strong.
 
 A score whose interval has no width is not certain either. When the scores of a model never vary, `leaderboard` warns about it, unless Wilson's interval applies. The rank intervals make no claims from a difference that does not vary.
 

@@ -45,7 +45,11 @@
 
 .. autoclass:: evalica.SelfComparisonWarning
 
+.. autoclass:: evalica.SkewedDrawsWarning
+
 .. autoclass:: evalica.SmallSampleWarning
+
+.. autoclass:: evalica.UnevenComparisonsWarning
 
 .. autoclass:: evalica.ZeroWidthWarning
 

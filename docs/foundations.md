@@ -331,11 +331,11 @@ With ties as halves, the likelihood is only a quasi-likelihood: it gets the aver
 
 ### Average Win Rate and Counting
 
-These describe the votes and assume no model, but they do not correct for the opponents: a model that met only weak ones looks strong. Use `average_win_rate` only when every model met the same opponents, and `counting` only when it also met them equally often. The uncertainty of `average_win_rate` comes from the bootstrap, and with a few votes for a pair, above all when one model won them all, it is [far too small](uncertainty.md#few-comparisons). Evalica warns about this; `bradley_terry` does better.
+These describe the votes and assume no model, but they do not correct for the opponents: a model that met only weak ones looks strong. Use `average_win_rate` only when every model met the same opponents, and `counting` only when it also met them equally often; Evalica [warns](methods.md#baselines-and-graphs) when it clearly did not. The uncertainty of `average_win_rate` comes from the bootstrap, and with a few votes for a pair, above all when one model won them all, it is [far too small](uncertainty.md#few-comparisons). Evalica warns about this; `bradley_terry` does better.
 
 ### Eigenvector and PageRank
 
-These are descriptions of a network, not estimates of a strength. The intervals are for the same description of all the votes that yours are a sample of. They cannot say that a model has a low score only because it is new: PageRank puts even the best newcomer [clearly below](methods.md#a-new-model) weaker models. Use them only when all the models have about the same number of votes, against similar opponents.
+These are descriptions of a network, not estimates of a strength. The intervals are for the same description of all the votes that yours are a sample of. They cannot say that a model has a low score only because it is new: PageRank puts even the best newcomer [clearly below](methods.md#a-new-model) weaker models. Use them only when all the models have about the same number of votes, against similar opponents. Evalica [warns](methods.md#baselines-and-graphs) when some model has less than half of the votes of another.
 
 ### Elo
 
@@ -395,6 +395,8 @@ The interval is computed on the scale of [Hughes (2022)](https://arxiv.org/abs/2
 `bootstrap` draws the votes, or whole clusters of them, again with replacement and refits. It rests on the same theory as the closed forms and assumes the same independent clusters, so it is no remedy for few of them. Its `low` and `high` are percentiles of the draws, which are not widened for few clusters; the ranks are. Prefer `covariance` where it exists: it is as good for large samples and needs no seed. Use `bootstrap` for `average_win_rate`, for `elo`, for your own methods, and to check a closed form.
 
 Few draws make the standard errors uncertain too. So the tests have no more degrees of freedom than the draws less one, as in the R package [survey](https://cran.r-project.org/package=survey), and Evalica [warns below 200](uncertainty.md#few-draws), a rule of thumb.
+
+The t-test takes the differences between the scores as about normal, which the draws can show to be wrong. Then Evalica warns and offers the [percentile test](uncertainty.md#skewed-draws), which assumes only that some scale exists on which they are normal ([Efron and Tibshirani, 1993](https://doi.org/10.1201/9780429246593), Chapter 13), but needs more draws and does not allow for few clusters.
 
 ## Collecting until It Is Clear
 

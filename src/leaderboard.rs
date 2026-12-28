@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::str::FromStr;
 
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Zip};
 
@@ -20,6 +21,29 @@ pub struct Ranks {
     pub n_better: Array1<usize>,
     /// The number of elements clearly worse than each element; its worst rank is the total minus this.
     pub n_worse: Array1<usize>,
+}
+
+/// The test of the difference between two elements from bootstrap draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DrawsTest {
+    /// Student's t-test, for draws whose differences are about normal.
+    #[default]
+    StudentT,
+    /// The share of the draws where one element is not better than the other, which needs many draws.
+    Percentile,
+}
+
+impl FromStr for DrawsTest {
+    type Err = Error;
+
+    /// Reads the name that every binding uses.
+    fn from_str(name: &str) -> Result<Self, Error> {
+        match name {
+            "t" => Ok(Self::StudentT),
+            "percentile" => Ok(Self::Percentile),
+            _ => Err(Error::Value("test must be 't' or 'percentile'".to_owned())),
+        }
+    }
 }
 
 /// The rank intervals from bootstrap draws.
@@ -127,17 +151,31 @@ pub fn check_draws(scores: &ArrayView1<f64>, draws: &ArrayView2<f64>) -> Result<
 /// The t-test of a pair has the smallest of the numbers of draws and clusters minus 1 degrees of freedom,
 /// after `degf` of the R package survey: the rank of the matrix of resampling weights minus 1.
 ///
+/// The p-value of [`DrawsTest::Percentile`] is the share of the draws where the first element is not better than
+/// the second (Liu and Singh, 1997), with one more draw added to both counts, so that it is never 0 (Phipson and
+/// Smyth, 2010). It is the same for any increasing function of the scores. It does not allow for few clusters.
+///
 /// Lumley, T.: Analysis of Complex Survey Samples. Journal of Statistical Software 9(8), 1--19 (2004).
 /// <https://doi.org/10.18637/jss.v009.i08>
+///
+/// Liu, R.Y., Singh, K.: Notions of Limiting P Values Based on Data Depth and Bootstrap.
+/// Journal of the American Statistical Association 92(437), 266--277 (1997).
+/// <https://doi.org/10.1080/01621459.1997.10473624>
+///
+/// Phipson, B., Smyth, G.K.: Permutation P-values Should Never Be Zero: Calculating Exact P-values When
+/// Permutations Are Randomly Drawn. Statistical Applications in Genetics and Molecular Biology 9(1) (2010).
+/// <https://doi.org/10.2202/1544-6115.1585>
 ///
 /// # Errors
 ///
 /// Returns an error if the scores are empty or not finite, the confidence level is outside (0, 1),
-/// the draws fail [`check_draws`], or `n_clusters` has a 0 or the wrong length.
+/// the draws fail [`check_draws`], `n_clusters` has a 0 or the wrong length, or there are fewer draws than
+/// the percentile test needs for the correction of Holm: the number of ordered pairs divided by the error level.
 pub fn rank_draws(
     scores: &ArrayView1<f64>,
     draws: &ArrayView2<f64>,
     n_clusters: Option<&[usize]>,
+    test: DrawsTest,
     confidence_level: f64,
     simultaneous: bool,
 ) -> Result<DrawRanks, Error> {
@@ -145,13 +183,23 @@ pub fn rank_draws(
     check_confidence_level(confidence_level)?;
     check_draws(scores, draws)?;
 
+    if test == DrawsTest::Percentile {
+        check_percentile(draws, confidence_level, simultaneous)?;
+    }
+
     let counts = cluster_counts(n_clusters, scores.len())?;
     let deviations = draws - scores;
     let (stderr, common) = pair_stderr(scores, &deviations.t().as_standard_layout().view());
     let degrees = Array2::from_shape_fn(common.dim(), |(i, j)| {
         counts[i].min(counts[j]).min(common[[i, j]]) - 1.0
     });
-    let ranks = clearly_better(scores, &stderr, &degrees, confidence_level, simultaneous);
+    let test = match test {
+        DrawsTest::StudentT => Test::StudentT { stderr, degrees },
+        DrawsTest::Percentile => Test::Percentile {
+            p_values: percentile_p_values(draws, &stderr, &degrees, &common),
+        },
+    };
+    let ranks = clearly_better(scores, &test, confidence_level, simultaneous);
     let mut low = Array1::zeros(scores.len());
     let mut high = Array1::zeros(scores.len());
     let mut missing = Array1::zeros(scores.len());
@@ -172,6 +220,54 @@ pub fn rank_draws(
         low,
         high,
         missing,
+    })
+}
+
+/// Checks that the smallest p-value of the percentile test can pass the correction of Holm.
+#[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn check_percentile(
+    draws: &ArrayView2<f64>,
+    confidence_level: f64,
+    simultaneous: bool,
+) -> Result<(), Error> {
+    let (n_draws, n) = draws.dim();
+    let pairs = (if simultaneous { n } else { 2 }) * (n - 1);
+    let needed = (pairs as f64 / (1.0 - confidence_level) * 1e6).round() / 1e6;
+    let needed = needed.ceil() as usize;
+
+    if n_draws < needed {
+        return Err(Error::InsufficientData(
+            format!(
+                "the percentile test of {n} elements needs at least {needed} draws, not {n_draws}"
+            )
+            .into(),
+        ));
+    }
+
+    Ok(())
+}
+
+/// The p-values of the percentile test of every ordered pair, infinite for those without a t-test.
+fn percentile_p_values(
+    draws: &ArrayView2<f64>,
+    stderr: &Array2<f64>,
+    degrees: &Array2<f64>,
+    common: &Array2<f64>,
+) -> Array2<f64> {
+    let columns = draws.t().as_standard_layout().into_owned();
+
+    Array2::from_shape_fn(common.dim(), |(i, j)| {
+        if stderr[[i, j]] > 0.0 && degrees[[i, j]] > 0.0 {
+            // Liu and Singh (1997), doi:10.1080/01621459.1997.10473624: one tail of the two-sided 2 min(p, 1 - p),
+            // where p is the share of the draws on the side of the hypothesis. A comparison with NaN is false.
+            let not_better = Zip::from(columns.row(i))
+                .and(columns.row(j))
+                .fold(0.0, |count, x, y| count + f64::from(u8::from(x <= y)));
+            // Phipson and Smyth (2010), doi:10.2202/1544-6115.1585: (b + 1) / (m + 1) for m random draws.
+            (not_better + 1.0) / (common[[i, j]] + 1.0)
+        } else {
+            f64::INFINITY
+        }
     })
 }
 
@@ -306,7 +402,8 @@ pub(crate) fn rank_checked_covariance(
     });
     // Mickey and Brown (1966): the smaller number is never too large for separate samples.
     let degrees = Array2::from_shape_fn((n, n), |(i, j)| counts[i].min(counts[j]) - 1.0);
-    let ranks = clearly_better(scores, &stderr, &degrees, confidence_level, simultaneous);
+    let test = Test::StudentT { stderr, degrees };
+    let ranks = clearly_better(scores, &test, confidence_level, simultaneous);
     // Cameron and Miller (2015), Section VI: Student's t with C - 1 degrees of freedom.
     let margin = Zip::from(&counts).and(&variance).map_collect(|&count, &v| {
         if count > 1.0 {
@@ -323,12 +420,10 @@ pub(crate) fn rank_checked_covariance(
     })
 }
 
-/// Decides which element is clearly better than which from the standard errors and the degrees of freedom
-/// of the pairwise differences.
+/// Decides which element is clearly better than which from the tests of the pairwise differences.
 fn clearly_better(
     scores: &ArrayView1<f64>,
-    stderr: &Array2<f64>,
-    degrees: &Array2<f64>,
+    test: &Test,
     confidence_level: f64,
     simultaneous: bool,
 ) -> Ranks {
@@ -336,8 +431,7 @@ fn clearly_better(
     let mut better = Array2::from_elem((n, n), false);
     let tests = Tests {
         scores,
-        stderr,
-        degrees,
+        test,
         confidence_level,
     };
 
@@ -398,11 +492,21 @@ fn critical_value(degrees: f64, level: f64) -> f64 {
     }
 }
 
-/// The one-sided t-tests of the ordered pairs of elements.
+/// What the tests of the ordered pairs of elements need.
+enum Test {
+    /// The standard errors and the degrees of freedom of the differences.
+    StudentT {
+        stderr: Array2<f64>,
+        degrees: Array2<f64>,
+    },
+    /// The p-values, infinite for a pair without a test.
+    Percentile { p_values: Array2<f64> },
+}
+
+/// The one-sided tests of the ordered pairs of elements.
 struct Tests<'a> {
     scores: &'a ArrayView1<'a, f64>,
-    stderr: &'a Array2<f64>,
-    degrees: &'a Array2<f64>,
+    test: &'a Test,
     confidence_level: f64,
 }
 
@@ -410,7 +514,7 @@ impl Tests<'_> {
     /// Finds the pairs (row better than column) of the family whose difference is clearly positive.
     ///
     /// A rejected pair leaves the next steps, but its reverse stays, as it is a hypothesis of its own.
-    /// A difference without a standard error, or with an estimate of 0, has no t-test: few data can fail to vary
+    /// A difference without a standard error, or with an estimate of 0, has no test: few data can fail to vary
     /// by chance. Its pair stays in the family, as Holm's correction counts the hypotheses before the data.
     /// At a level above 1/2, the test would accept a negative difference, which is no evidence, so none is accepted.
     fn holm(&self, pairs: impl Iterator<Item = (usize, usize)>) -> Vec<(usize, usize)> {
@@ -423,13 +527,16 @@ impl Tests<'_> {
             let level = (1.0 - self.confidence_level) / active.len() as f64;
             let mut critical = HashMap::new();
             let (new, rest): (Vec<_>, Vec<_>) = active.iter().partition(|&&pair| {
-                let degrees = self.degrees[pair];
-                let critical = *critical
-                    .entry(degrees.to_bits())
-                    .or_insert_with(|| critical_value(degrees, level));
-                self.stderr[pair] > 0.0
-                    && delta(pair) > critical * self.stderr[pair]
-                    && delta(pair) > 0.0
+                let passes = match self.test {
+                    Test::StudentT { stderr, degrees } => {
+                        let critical = *critical
+                            .entry(degrees[pair].to_bits())
+                            .or_insert_with(|| critical_value(degrees[pair], level));
+                        stderr[pair] > 0.0 && delta(pair) > critical * stderr[pair]
+                    }
+                    Test::Percentile { p_values } => p_values[pair] <= level,
+                };
+                passes && delta(pair) > 0.0
             });
 
             if new.is_empty() {
@@ -664,8 +771,13 @@ mod tests {
                 }
             });
 
+            let test = Test::StudentT {
+                stderr,
+                degrees: degrees.clone(),
+            };
+
             for simultaneous in [true, false] {
-                let ranks = clearly_better(&scores.view(), &stderr, &degrees, 0.95, simultaneous);
+                let ranks = clearly_better(&scores.view(), &test, 0.95, simultaneous);
                 let mut allowed = Array2::from_shape_fn((3, 3), |(i, j)| i != j);
 
                 for (pair, claimed) in
@@ -699,7 +811,14 @@ mod tests {
         let draws = Array2::from_shape_fn((50, 2), |(draw, element)| {
             (draw as f64).sin() + scores[element]
         });
-        let result = rank_draws(&scores.view(), &draws.view(), None, 0.95, true);
+        let result = rank_draws(
+            &scores.view(),
+            &draws.view(),
+            None,
+            DrawsTest::StudentT,
+            0.95,
+            true,
+        );
         assert_eq!(result.unwrap().ranks.n_better, array![0, 0]);
     }
 
@@ -751,10 +870,17 @@ mod tests {
             (_, remainder) => [0.0, 0.25][remainder],
         });
         let better = |draws: &Array2<f64>| {
-            rank_draws(&scores.view(), &draws.view(), None, 0.95, true)
-                .unwrap()
-                .ranks
-                .better[[0, 1]]
+            rank_draws(
+                &scores.view(),
+                &draws.view(),
+                None,
+                DrawsTest::StudentT,
+                0.95,
+                true,
+            )
+            .unwrap()
+            .ranks
+            .better[[0, 1]]
         };
 
         // The difference is 1 with a standard error of about 0.29: enough for the normal, too little for t(2).
@@ -765,11 +891,70 @@ mod tests {
     fn test_draws() {
         let scores = array![1.0, 0.0];
         let draws = array![[1.1, f64::NAN], [0.9, 0.1], [1.0, -0.1], [1.05, 0.0]];
-        let result = rank_draws(&scores.view(), &draws.view(), None, 0.95, true).unwrap();
+        let result = rank_draws(
+            &scores.view(),
+            &draws.view(),
+            None,
+            DrawsTest::StudentT,
+            0.95,
+            true,
+        )
+        .unwrap();
 
         assert_eq!(result.missing, array![0.0, 0.25]);
         assert!(result.low[0] < 1.0 && 1.0 < result.high[0]);
         assert!(result.ranks.better[[0, 1]]);
+    }
+
+    #[test]
+    fn test_percentile_test() {
+        let scores = array![3.0, 1.0, 0.0];
+        // The first element is far ahead in most draws and never behind, but its draws are skewed.
+        let draws = Array2::from_shape_fn((120, 3), |(draw, element)| {
+            let level = draw as f64 / 120.0;
+            [2.0 + (12.0 * level).exp(), 1.0 + level, level * level][element]
+        });
+        let ranks = |draws: &Array2<f64>, test, simultaneous| {
+            rank_draws(
+                &scores.view(),
+                &draws.view(),
+                None,
+                test,
+                0.95,
+                simultaneous,
+            )
+            .map(|result| result.ranks.n_better)
+        };
+
+        for simultaneous in [true, false] {
+            assert_eq!(
+                ranks(&draws, DrawsTest::Percentile, simultaneous),
+                Ok(array![0, 1, 2])
+            );
+            assert_eq!(
+                ranks(&draws.mapv(f64::ln_1p), DrawsTest::Percentile, simultaneous),
+                Ok(array![0, 1, 2])
+            );
+            assert_eq!(
+                ranks(&draws, DrawsTest::StudentT, simultaneous).unwrap()[1],
+                0
+            );
+        }
+
+        let few = draws.slice(ndarray::s![1.., ..]).to_owned();
+        assert_eq!(
+            ranks(&few, DrawsTest::Percentile, true),
+            Err(Error::InsufficientData(
+                "the percentile test of 3 elements needs at least 120 draws, not 119".into()
+            ))
+        );
+        assert!(ranks(&few, DrawsTest::Percentile, false).is_ok());
+        assert_eq!("percentile".parse(), Ok(DrawsTest::Percentile));
+        assert_eq!("t".parse(), Ok(DrawsTest::default()));
+        assert_eq!(
+            "z".parse::<DrawsTest>(),
+            Err(Error::Value("test must be 't' or 'percentile'".to_owned()))
+        );
     }
 
     #[test]
@@ -782,6 +967,7 @@ mod tests {
                 &scores.view(),
                 &array![[1.0, 0.0, 0.0]].view(),
                 None,
+                DrawsTest::StudentT,
                 0.95,
                 true
             )
@@ -793,6 +979,7 @@ mod tests {
                 &scores.view(),
                 &array![[1.0, f64::INFINITY], [1.0, 0.0]].view(),
                 None,
+                DrawsTest::StudentT,
                 0.95,
                 true
             )
@@ -804,6 +991,7 @@ mod tests {
                 &scores.view(),
                 &array![[1.0, f64::NAN], [1.0, 0.0]].view(),
                 None,
+                DrawsTest::StudentT,
                 0.95,
                 true
             )
@@ -815,6 +1003,7 @@ mod tests {
                 &array![f64::NAN].view(),
                 &array![[1.0], [1.0]].view(),
                 None,
+                DrawsTest::StudentT,
                 0.95,
                 true
             )
@@ -826,6 +1015,7 @@ mod tests {
                 &scores.view(),
                 &array![[1.0, 0.0], [1.0, 0.0]].view(),
                 None,
+                DrawsTest::StudentT,
                 1.0,
                 true
             )

@@ -14,12 +14,19 @@ import pandas as pd
 from scipy.special import ndtri, stdtrit
 
 from ._clusters import ROUNDING, count_clusters
-from ._errors import FewDrawsWarning, InsufficientDataError, SmallSampleWarning, ZeroWidthWarning
+from ._errors import (
+    FewDrawsWarning,
+    InsufficientDataError,
+    SkewedDrawsWarning,
+    SmallSampleWarning,
+    ZeroWidthWarning,
+)
 from ._inputs import (
     FEW_CLUSTERS,
     Table,
     _check_confidence_level,
     as_pandas,
+    check_unique,
     warn,
 )
 from ._rankings import BradleyTerryResult, NewmanResult
@@ -27,8 +34,11 @@ from ._solver import SOLVER, _brzo, _check_solver
 from ._uncertainty import BootstrapResult, CovarianceResult, float_series
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from ._solver import SolverName
 
+    _Passes = Callable[[float], npt.NDArray[np.bool_]]
     _Ranks = tuple[npt.NDArray[np.bool_], npt.NDArray[np.int64], npt.NDArray[np.int64]]
 
 Basis = Literal["covariance", "draws", "summaries"]
@@ -46,6 +56,13 @@ FEW_DRAWS = 200
 The number of draws below which the intervals get a warning.
 
 Efron and Tibshirani (1993, p. 52): a standard error very seldom needs more than 200 draws.
+"""
+
+SKEWED = 1.0
+"""
+The absolute skewness above which the draws get a warning.
+
+It is a rule of thumb, usually credited to Bulmer (1979, p. 63): above 1, a distribution is highly skewed.
 """
 
 
@@ -160,6 +177,7 @@ def rank_intervals(
     draws: pd.DataFrame | Table | npt.ArrayLike | None = None,
     stderr: pd.Series[float] | npt.ArrayLike | None = None,
     n_clusters: int | pd.Series[int] | npt.ArrayLike | None = None,
+    test: Literal["t", "percentile"] = "t",
     confidence_level: float = 0.95,
     simultaneous: bool = True,
     solver: SolverName = SOLVER,
@@ -191,8 +209,16 @@ def rank_intervals(
     claimed about it, and its interval from a covariance is infinite. A difference whose estimated standard error
     is 0 has no t-test and gives no claim: few data can fail to vary by chance.
 
-    Only differences matter, so the scores may have any location, as Elo scores do. Bradley-Terry and Newman
-    compare the elements by the ratios of their scores, so the results of these methods are ranked and shown
+    The t-test needs draws whose differences are about normal, and its answer depends on the scale of the scores. When
+    the draws are skewed, a warning asks for `test="percentile"`. The p-value is then the share of the draws where
+    the first element is not better than the second (Liu and Singh, 1997), with one more draw added to both counts, so
+    that it is never 0 (Phipson and Smyth, 2010). Only the order in every draw matters, so logarithms, or any other
+    increasing function of the scores, give the same ranks. The percentiles need many draws for many elements: at
+    least the number of ordered pairs divided by 1 - confidence_level, such as 1,800 for ten elements at 95%. They do
+    not allow for few clusters, so there the t-test is safer.
+
+    Only differences matter to the t-test, so the scores may have any location, as Elo scores do. Bradley-Terry and
+    Newman compare the elements by the ratios of their scores, so the results of these methods are ranked and shown
     as logarithms; pass logarithms too when passing the scores yourself.
 
     Quote:
@@ -216,6 +242,14 @@ def rank_intervals(
         Mickey, M.R., Brown, M.B.: Bounds on the Distribution Functions of the Behrens-Fisher Statistic.
         The Annals of Mathematical Statistics 37(3), 639--642 (1966). https://doi.org/10.1214/aoms/1177699457
 
+        Liu, R.Y., Singh, K.: Notions of Limiting P Values Based on Data Depth and Bootstrap.
+        Journal of the American Statistical Association 92(437), 266--277 (1997).
+        https://doi.org/10.1080/01621459.1997.10473624
+
+        Phipson, B., Smyth, G.K.: Permutation P-values Should Never Be Zero: Calculating Exact P-values When
+        Permutations Are Randomly Drawn. Statistical Applications in Genetics and Molecular Biology 9(1) (2010).
+        https://doi.org/10.2202/1544-6115.1585
+
         StataCorp: Survey Data Reference Manual, Variance estimation for survey data (option dofsubpop).
         https://www.stata.com/manuals/svyvarianceestimation.pdf
 
@@ -229,6 +263,7 @@ def rank_intervals(
         n_clusters: The number of independent clusters behind cov, draws, or stderr, or of items when they are
             independent: one for all the elements, or one per element. By default, it is taken as large, and
             the t-tests become normal.
+        test: The test of every pair from draws: Student's "t" or "percentile".
         confidence_level: The confidence level.
         simultaneous: Whether the ranks hold for all the elements at once (default),
             or for each element alone.
@@ -241,6 +276,7 @@ def rank_intervals(
     scores, cov, draws, n_clusters = _estimate(scores, cov, draws, stderr, n_clusters)
     scores = _scores(scores)
     _check_confidence_level(confidence_level)
+    _check_test(test, draws)
 
     _check_solver(solver)
 
@@ -278,13 +314,19 @@ def rank_intervals(
     else:
         samples = _draws(draws, scores.index)
         basis = "draws"
+
+        if test == "percentile":
+            _check_percentile(samples, confidence_level, simultaneous=simultaneous)
+
         _warn_if_few_draws(samples, scores.index, confidence_level)
+        warn(skewed_draws(samples, scores.index) if test == "t" else None)
 
         if solver == "pyo3":
             (better, n_better, n_worse), low, high, missing = _brzo.rank_draws(
                 point,
                 samples,
                 native_counts,
+                test,
                 confidence_level,
                 simultaneous,
             )
@@ -295,10 +337,11 @@ def rank_intervals(
             present = (~np.isnan(samples)).astype(np.float64)
             # Lumley (2004), doi:10.18637/jss.v009.i08, `degf` of the R package survey: the rank of the matrix of
             # resampling weights, here at most the smaller of the numbers of draws and clusters, minus 1.
+            degrees = np.minimum(np.minimum.outer(counts, counts), present.T @ present) - 1
+            stderr = _pair_stderr(samples - point, ROUNDING * np.maximum.outer(np.abs(point), np.abs(point)))
             better, n_better, n_worse = _clearly_better(
                 point,
-                _pair_stderr(samples - point, ROUNDING * np.maximum.outer(np.abs(point), np.abs(point))),
-                np.minimum(np.minimum.outer(counts, counts), present.T @ present) - 1,
+                _t_test(point, stderr, degrees) if test == "t" else _percentile_test(samples, stderr, degrees),
                 confidence_level,
                 simultaneous=simultaneous,
             )
@@ -332,9 +375,12 @@ def _rank_covariance(
     margin = np.where(counts > 1, -stdtrit(np.maximum(counts - 1, 1), (1 - confidence_level) / 2) * deviation, np.inf)
     ranks = _clearly_better(
         point,
-        stderr if refused is None else np.where(refused, 0.0, stderr),
-        # Mickey and Brown (1966), doi:10.1214/aoms/1177699457: never too large for separate samples.
-        np.minimum.outer(counts, counts) - 1,
+        _t_test(
+            point,
+            stderr if refused is None else np.where(refused, 0.0, stderr),
+            # Mickey and Brown (1966), doi:10.1214/aoms/1177699457: never too large for separate samples.
+            np.minimum.outer(counts, counts) - 1,
+        ),
         confidence_level,
         simultaneous=simultaneous,
     )
@@ -430,6 +476,9 @@ def leaderboard(
 
     When the scores of a model do not vary, its interval with t has no width, and a warning says that it does not mean
     certainty.
+
+    When the samples are the ratings of several raters, the intervals are for these raters on other items, and do not
+    show whether the raters agree; check it first, such as with `alpha`.
 
     Quote:
         Wilson, E.B.: Probable Inference, the Law of Succession, and Statistical Inference.
@@ -793,9 +842,7 @@ def _scores(scores: pd.Series[float]) -> pd.Series[float]:
         msg = "scores must not be empty"
         raise ValueError(msg)
 
-    if not scores.index.is_unique:
-        msg = "scores must have unique labels"
-        raise ValueError(msg)
+    check_unique(scores.index, "scores")
 
     if not np.isfinite(scores.to_numpy(dtype=np.float64)).all():
         msg = "scores must be finite"
@@ -812,9 +859,11 @@ def _aligned(values: object, index: pd.Index, name: str) -> npt.NDArray[np.float
 
         square = isinstance(values, pd.DataFrame) and name == "cov"
 
-        if not labels.is_unique or (square and not values.index.is_unique):
-            msg = f"{name} must have unique labels"
-            raise ValueError(msg)
+        check_unique(labels, name)
+
+        if square:
+            check_unique(values.index, name)
+
         lost = index.difference(labels)
 
         if len(lost) > 0:
@@ -916,10 +965,63 @@ def _draws(draws: object, index: pd.Index) -> npt.NDArray[np.float64]:
     return samples
 
 
-def _clearly_better(
+def _check_test(test: str, draws: object) -> None:
+    if test not in ("t", "percentile"):
+        msg = "test must be 't' or 'percentile'"
+        raise ValueError(msg)
+
+    if test == "percentile" and draws is None:
+        msg = "the percentile test needs draws"
+        raise ValueError(msg)
+
+
+def _check_percentile(samples: npt.NDArray[np.float64], confidence_level: float, *, simultaneous: bool) -> None:
+    """Raise an error if even the smallest p-value of the percentile test could not pass the correction of Holm."""
+    n_draws, n = samples.shape
+    pairs = (n if simultaneous else 2) * (n - 1)
+    needed = math.ceil(round(pairs / (1 - confidence_level), 6))
+
+    if n_draws < needed:
+        msg = f"the percentile test of {n} elements needs at least {needed} draws, not {n_draws}"
+        raise InsufficientDataError(msg)
+
+
+def _t_test(
     point: npt.NDArray[np.float64],
     stderr: npt.NDArray[np.float64],
     degrees: npt.NDArray[np.float64],
+) -> _Passes:
+    """Return which ordered pairs pass the one-sided t-test at a level; only those with a standard error have one."""
+    delta = point[:, np.newaxis] - point[np.newaxis, :]
+    tested = (stderr > 0) & (degrees > 0)
+
+    def passes(level: float) -> npt.NDArray[np.bool_]:
+        passed = np.zeros_like(tested)
+        passed[tested] = delta[tested] > -stdtrit(degrees[tested], level) * stderr[tested]
+        return passed
+
+    return passes
+
+
+def _percentile_test(
+    samples: npt.NDArray[np.float64],
+    stderr: npt.NDArray[np.float64],
+    degrees: npt.NDArray[np.float64],
+) -> _Passes:
+    """Return which ordered pairs pass the percentile test at a level; the same pairs have one as with the t-test."""
+    present = (~np.isnan(samples)).astype(np.float64)
+    not_better = np.array([(samples[:, [i]] <= samples).sum(axis=0) for i in range(samples.shape[1])])
+    # Liu and Singh (1997), doi:10.1080/01621459.1997.10473624: one tail of the two-sided 2 min(p, 1 - p), where p is
+    # the share of the draws on the side of the hypothesis.
+    # Phipson and Smyth (2010), doi:10.2202/1544-6115.1585: (b + 1) / (m + 1) for m random draws.
+    p_values = (not_better + 1) / (present.T @ present + 1)
+    tested = (stderr > 0) & (degrees > 0)
+    return lambda level: tested & (p_values <= level)
+
+
+def _clearly_better(
+    point: npt.NDArray[np.float64],
+    passes: _Passes,
     confidence_level: float,
     *,
     simultaneous: bool,
@@ -927,16 +1029,15 @@ def _clearly_better(
     """
     Return which element is clearly better than which, and for each element the numbers of better and worse.
 
-    The standard errors and the degrees of freedom are those of the pairwise differences. A difference without
-    degrees of freedom or a standard error, or with an estimate of 0, has no t-test: few data can fail to vary by
-    chance.
+    A difference without degrees of freedom or a standard error, or with an estimate of 0, has no test: few data can
+    fail to vary by chance.
     """
     delta = point[:, np.newaxis] - point[np.newaxis, :]
     pairs = ~np.eye(len(point), dtype=np.bool_)
 
     if simultaneous:
         # Mogstad et al. (2024), Section 3.3: all the ordered pairs form one family for all the ranks at once.
-        better = _holm(delta, stderr, degrees, pairs, confidence_level)
+        better = _holm(delta, passes, pairs, confidence_level)
         return better, better.sum(axis=0), better.sum(axis=1)
 
     votes = np.zeros_like(pairs, dtype=np.int64)
@@ -947,7 +1048,7 @@ def _clearly_better(
         # Mogstad et al. (2024), Section 3.2: the ordered pairs of one element form the family for its rank.
         mine = np.zeros_like(pairs)
         mine[k, :], mine[:, k] = pairs[k, :], pairs[:, k]
-        rejected = _holm(delta, stderr, degrees, mine, confidence_level)
+        rejected = _holm(delta, passes, mine, confidence_level)
         votes += rejected
         n_better[k], n_worse[k] = rejected[:, k].sum(), rejected[k, :].sum()
 
@@ -994,8 +1095,7 @@ def _pair_stderr(
 
 def _holm(
     delta: npt.NDArray[np.float64],
-    stderr: npt.NDArray[np.float64],
-    degrees: npt.NDArray[np.float64],
+    passes: _Passes,
     pairs: npt.NDArray[np.bool_],
     confidence_level: float,
 ) -> npt.NDArray[np.bool_]:
@@ -1003,7 +1103,7 @@ def _holm(
     Decide in which of the ordered pairs (row better than column) the difference is clearly positive.
 
     A rejected pair leaves the next steps, but its reverse stays, as it is a hypothesis of its own.
-    A pair without a t-test stays in the family, as Holm's correction counts the hypotheses before the data.
+    A pair without a test stays in the family, as Holm's correction counts the hypotheses before the data.
     At a level above 1/2, the test would accept a negative difference, which is no evidence, so none is accepted.
     """
     rejected: npt.NDArray[np.bool_] = np.zeros_like(pairs)
@@ -1012,10 +1112,7 @@ def _holm(
     while active.any():
         # Holm (1979): with m hypotheses left, each of them is tested at the level alpha / m.
         level = (1 - confidence_level) / active.sum()
-        tested = active & (stderr > 0) & (degrees > 0)
-        new = np.zeros_like(active)
-        new[tested] = delta[tested] > -stdtrit(degrees[tested], level) * stderr[tested]
-        new &= delta > 0
+        new = active & passes(level) & (delta > 0)
 
         if not new.any():
             break
@@ -1137,6 +1234,28 @@ def few_items(checked: CheckedScores) -> SmallSampleWarning | None:
     uneven = "effective " if (effective < checked.per_model)[few].any() else ""
     counted = f"{uneven}{unit}{'' if checked.human is None else ' with human scores'}"
     return SmallSampleWarning(int(np.min(effective[few])), threshold, counted, checked.missing.index[few].tolist())
+
+
+def skewed_draws(samples: npt.NDArray[np.float64], index: pd.Index) -> SkewedDrawsWarning | None:
+    """
+    Return a warning when the draws of some elements are too skewed for a t-test.
+
+    The skewness is the third standardized moment. With fewer draws than `FEW_DRAWS`, it says little.
+    """
+    skewed = []
+
+    for label, column in zip(index.tolist(), samples.T, strict=True):
+        draws = column[~np.isnan(column)]
+        scaled = draws / (np.max(np.abs(draws)) or 1.0)
+
+        if len(draws) >= FEW_DRAWS and np.ptp(scaled) > ROUNDING:
+            deviations = scaled - scaled.mean()
+            deviations /= np.max(np.abs(deviations))
+
+            if abs(np.mean(deviations**3)) > SKEWED * np.mean(deviations**2) ** 1.5:
+                skewed.append(label)
+
+    return SkewedDrawsWarning(skewed) if skewed else None
 
 
 def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confidence_level: float) -> None:

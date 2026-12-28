@@ -5,12 +5,12 @@ use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::checks::{
     check_confidence_level, check_weights, constant_scores, few_disagreements, few_draws,
-    few_items, few_units, one_sided, self_comparisons,
+    few_items, few_units, one_sided, self_comparisons, skewed_draws, uneven_comparisons,
 };
 use crate::covariance::{covariance, few_clusters, few_links};
 use crate::error::Error;
 use crate::judge::{JudgeOptions, judge_check};
-use crate::leaderboard::{Ranks, rank_covariance, rank_draws};
+use crate::leaderboard::{DrawsTest, Ranks, rank_covariance, rank_draws};
 use crate::lint;
 use crate::method::{
     BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, Fit, INITIAL, K, LIMIT, Method, Newman,
@@ -19,7 +19,7 @@ use crate::method::{
 };
 use crate::scores::{ItemScores, leaderboard};
 use crate::utils::{matrices, pairwise_scores};
-use crate::warning::Warning;
+use crate::warning::{Warning, listing};
 use js_sys::{Array, BigInt, Float64Array, Function, Map, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
 use std::collections::HashMap;
@@ -194,6 +194,8 @@ export interface Problem {
     groups?: number[][];
     /** The elements that a warning is about. */
     elements?: number[];
+    /** The element with the most comparisons, of an `UnevenComparisonsWarning`. */
+    most?: number;
     /** The pairs of an `OneSidedPairsWarning`, each with the winner first. */
     pairs?: [number, number][];
 }
@@ -224,6 +226,15 @@ export interface ResultRankIntervalsOptions {
     confidenceLevel?: number;
     /** Whether the level holds for all the ranks at once; true by default. */
     simultaneous?: boolean;
+}
+
+/** The options of the rank intervals from bootstrap draws. */
+export interface DrawsTestOptions {
+    /**
+     * The test of every pair of elements: "t" by default. "percentile" suits skewed draws and does not depend on
+     * the scale of the scores, but needs at least the number of ordered pairs divided by `1 - confidenceLevel` draws.
+     */
+    test?: "t" | "percentile";
 }
 
 /** The options of `rankIntervals` and `rankIntervalsFromCovariance`. */
@@ -285,7 +296,12 @@ fn set_warning_details(object: &Object, warning: &Warning) {
     match warning {
         Warning::SmallSample { elements, .. }
         | Warning::ZeroWidth { elements, .. }
+        | Warning::SkewedDraws { elements }
         | Warning::FewDraws { elements, .. } => set(object, "elements", &numbers(elements)),
+        Warning::UnevenComparisons { most, elements } => {
+            set(object, "most", &(*most).into());
+            set(object, "elements", &numbers(elements));
+        }
         Warning::OneSidedPairs { pairs } => {
             let pairs: Array = pairs
                 .iter()
@@ -492,7 +508,7 @@ impl Covariance {
         #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
         options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        let options = RankOptions::of_result(options, self.n_clusters.clone())?;
+        let options = RankOptions::of_result(options, self.n_clusters.clone(), false)?;
         ranks_from_covariance(&self.scores, &self.cov, &options)
     }
 }
@@ -531,14 +547,17 @@ impl Bootstrap {
     ///
     /// # Errors
     ///
-    /// Throws a `ValueError` when an element has fewer than two draws, or the confidence level is outside (0, 1).
+    /// Throws a `ValueError` when an element has fewer than two draws, or the confidence level is outside (0, 1),
+    /// and an `InsufficientDataError` when there are too few draws for the percentile test.
     #[wasm_bindgen(js_name = "rankIntervals")]
     pub fn rank_intervals(
         &self,
-        #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
+        #[wasm_bindgen(
+            unchecked_optional_param_type = "ResultRankIntervalsOptions & DrawsTestOptions"
+        )]
         options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        let options = RankOptions::of_result(options, self.n_clusters.clone())?;
+        let options = RankOptions::of_result(options, self.n_clusters.clone(), true)?;
 
         if !self.compares_ratios {
             return ranks_from_draws(&self.scores, &self.distribution, &options);
@@ -759,13 +778,14 @@ impl Options {
 /// The options of the rank intervals.
 struct RankOptions {
     n_clusters: Option<Vec<usize>>,
+    test: DrawsTest,
     confidence_level: f64,
     simultaneous: bool,
 }
 
 impl RankOptions {
     /// Reads the options for the scores of the caller, who may know the number of clusters.
-    fn read(options: &JsValue) -> Result<Self, Error> {
+    fn read(options: &JsValue, has_draws: bool) -> Result<Self, Error> {
         let mut options = Options::new(options)?;
         let n_clusters = options
             .take("nClusters", "a number or an array of numbers", |value| {
@@ -777,15 +797,33 @@ impl RankOptions {
             })?
             .map(|counts| indices("nClusters", &counts?))
             .transpose()?;
-        Self::finish(options, n_clusters)
+        Self::finish(options, n_clusters, has_draws)
     }
 
     /// Reads the options for a result, which has its own numbers of clusters.
-    fn of_result(options: &JsValue, n_clusters: Vec<usize>) -> Result<Self, Error> {
-        Self::finish(Options::new(options)?, Some(n_clusters))
+    fn of_result(
+        options: &JsValue,
+        n_clusters: Vec<usize>,
+        has_draws: bool,
+    ) -> Result<Self, Error> {
+        Self::finish(Options::new(options)?, Some(n_clusters), has_draws)
     }
 
-    fn finish(mut options: Options, n_clusters: Option<Vec<usize>>) -> Result<Self, Error> {
+    /// Reads the other options; only draws have a choice of the test.
+    fn finish(
+        mut options: Options,
+        n_clusters: Option<Vec<usize>>,
+        has_draws: bool,
+    ) -> Result<Self, Error> {
+        let test = match options.text("test")? {
+            Some(name) => name.parse()?,
+            None => DrawsTest::default(),
+        };
+
+        if test == DrawsTest::Percentile && !has_draws {
+            return Err(Error::Value("the percentile test needs draws".to_owned()));
+        }
+
         let confidence_level = options
             .number("confidenceLevel")?
             .unwrap_or(CONFIDENCE_LEVEL);
@@ -794,6 +832,7 @@ impl RankOptions {
 
         Ok(Self {
             n_clusters,
+            test,
             confidence_level,
             simultaneous,
         })
@@ -839,7 +878,10 @@ impl Input {
             tie_weight,
         };
 
-        warn_about([self_comparisons(&input.comparisons())]);
+        warn_about([
+            self_comparisons(&input.comparisons()),
+            uneven_comparisons(method, &input.comparisons())?,
+        ]);
 
         Ok(input)
     }
@@ -970,6 +1012,7 @@ pub fn indexing_wasm(
 ) -> Result<Object, Error> {
     let numbers = Map::new();
     let labels = Array::new();
+    let mut repeated: Vec<&JsValue> = Vec::new();
 
     for label in index
         .as_ref()
@@ -985,9 +1028,20 @@ pub fn indexing_wasm(
         if !numbers.has(label) {
             numbers.set(label, &labels.length().into());
             labels.push(label);
-        } else if index.is_some() {
-            return Err(Error::Value("index must have unique labels".to_owned()));
+        } else if index.is_some() && !repeated.contains(&label) {
+            repeated.push(label);
         }
+    }
+
+    if !repeated.is_empty() {
+        let names: Vec<String> = repeated
+            .into_iter()
+            .map(|label| label.as_string().unwrap_or_else(|| format!("{label:?}")))
+            .collect();
+        return Err(Error::Value(format!(
+            "index must have unique labels; repeated: {}",
+            listing(&names)
+        )));
     }
 
     let numbered = |elements: &[JsValue]| {
@@ -1457,17 +1511,19 @@ pub fn alpha_bootstrap_wasm(
 ///
 /// Throws a `ValueError` when the scores are not finite, the draws do not fit the scores,
 /// an element has fewer than two draws, `nClusters` has a number below 2 or the wrong length,
-/// or the confidence level is outside (0, 1).
+/// or the confidence level is outside (0, 1), and an `InsufficientDataError` when there are too few draws
+/// for the percentile test.
 #[wasm_bindgen(js_name = "rankIntervals")]
 pub fn rank_intervals_wasm(
     scores: &Numbers,
     draws: &Numbers,
-    #[wasm_bindgen(unchecked_optional_param_type = "RankIntervalsOptions")] options: &JsValue,
+    #[wasm_bindgen(unchecked_optional_param_type = "RankIntervalsOptions & DrawsTestOptions")]
+    options: &JsValue,
 ) -> Result<RankIntervals, Error> {
     ranks_from_draws(
         &scores.read("scores")?,
         &draws.read("draws")?,
-        &RankOptions::read(options)?,
+        &RankOptions::read(options, true)?,
     )
 }
 
@@ -1490,6 +1546,7 @@ fn ranks_from_draws(
         &ArrayView1::from(scores),
         &draws,
         options.n_clusters.as_deref(),
+        options.test,
         options.confidence_level,
         options.simultaneous,
     )?;
@@ -1507,6 +1564,10 @@ fn ranks_from_draws(
             threshold,
             elements: few,
         });
+    }
+
+    if options.test == DrawsTest::StudentT {
+        warn_about([skewed_draws(&draws)]);
     }
 
     Ok(RankIntervals::from_ranks(
@@ -1537,7 +1598,7 @@ pub fn rank_intervals_from_covariance_wasm(
     ranks_from_covariance(
         &scores.read("scores")?,
         &cov.read("cov")?,
-        &RankOptions::read(options)?,
+        &RankOptions::read(options, false)?,
     )
 }
 
@@ -1628,7 +1689,7 @@ pub fn leaderboard_wasm(
 ) -> Result<RankIntervals, Error> {
     let mut options = Options::new(options)?;
     let input = ItemInput::read(scores, n_models, n_items, &mut options)?;
-    let options = RankOptions::finish(options, None)?;
+    let options = RankOptions::finish(options, None, false)?;
     let result = leaderboard(
         &input.scores(),
         options.confidence_level,
@@ -2213,7 +2274,7 @@ mod tests {
         );
         assert_eq!(
             json(Some(&["a", "b", "a"])),
-            Err(value("index must have unique labels"))
+            Err(value(r#"index must have unique labels; repeated: ["a"]"#))
         );
         assert_eq!(json(Some(&["a", "b"])), Err(value(r#"index has no "c""#)));
 
@@ -2912,6 +2973,42 @@ mod tests {
     }
 
     #[wasm_bindgen_test]
+    fn test_percentile_test() {
+        let draws: Vec<f64> = (0..40)
+            .map(|draw| f64::from(draw) / 40.0)
+            .flat_map(|level| [1.0 + (12.0 * level).exp(), level])
+            .collect();
+        let ranks = |draws: &[f64], options: &JsValue| {
+            rank_intervals_wasm(&js(&[2.0, 0.0]), &js(draws), options).map(|result| result.better)
+        };
+        let percentile = options! { test: "percentile" };
+
+        // evalica.rank_intervals(scores, draws=draws, test=...) in Python
+        assert_eq!(ranks(&draws, &NONE), Ok(vec![0; 4]));
+        assert_eq!(ranks(&draws, &percentile), Ok(vec![0, 1, 0, 0]));
+
+        assert_eq!(
+            ranks(&draws[2..], &percentile),
+            Err(Error::InsufficientData(
+                "the percentile test of 2 elements needs at least 40 draws, not 39".into()
+            ))
+        );
+        assert_eq!(
+            ranks(&draws, &options! { test: "z" }),
+            Err(value("test must be 't' or 'percentile'"))
+        );
+        assert_eq!(
+            rank_intervals_from_covariance_wasm(
+                &js(&[1.0, 0.0]),
+                &js(&[1.0, 0.0, 0.0, 1.0]),
+                &percentile
+            )
+            .unwrap_err(),
+            value("the percentile test needs draws")
+        );
+    }
+
+    #[wasm_bindgen_test]
     fn test_n_clusters_checks() {
         let error = |options| {
             rank_intervals_from_covariance_wasm(
@@ -3244,6 +3341,12 @@ mod tests {
                 "",
             ),
             (
+                "UnevenComparisonsWarning",
+                "counting eigen pagerank",
+                "elements",
+                "0",
+            ),
+            (
                 "SmallSampleWarning",
                 "bootstrap covariance",
                 "elements",
@@ -3256,7 +3359,8 @@ mod tests {
                 "0,1",
             ),
         ];
-        assert_eq!(findings.length(), 4);
+        assert_eq!(findings.length(), 5);
+        assert_eq!(get(&get(&findings.get(2), "problem"), "most"), 1);
 
         for (finding, (name, affects, detail, value)) in findings.iter().zip(expected) {
             let problem = get(&finding, "problem");
