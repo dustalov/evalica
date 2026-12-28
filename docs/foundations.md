@@ -396,7 +396,7 @@ The interval is computed on the scale of [Hughes (2022)](https://arxiv.org/abs/2
 
 Few draws make the standard errors uncertain too. So the tests have no more degrees of freedom than the draws less one, as in the R package [survey](https://cran.r-project.org/package=survey), and Evalica [warns below 200](uncertainty.md#few-draws), a rule of thumb.
 
-The t-test takes the differences between the scores as about normal, which the draws can show to be wrong. Then Evalica warns and offers the [percentile test](uncertainty.md#skewed-draws), which assumes only that some scale exists on which they are normal ([Efron and Tibshirani, 1993](https://doi.org/10.1201/9780429246593), Chapter 13), but needs more draws and does not allow for few clusters.
+The t-test takes the differences between the scores as about normal, which skewed draws show to be wrong. Evalica [warns](uncertainty.md#skewed-draws) about them, by a rule of thumb too.
 
 ## Collecting until It Is Clear
 

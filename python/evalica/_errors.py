@@ -331,7 +331,7 @@ class SkewedDrawsWarning(AssumptionWarning):
         """Return the message."""
         return (
             f"the draws of {_listing(self.elements)} are skewed, so the t-tests of the ranks can be wrong; "
-            "use the percentile test"
+            "use a scale where they are about symmetric, such as logarithms"
         )
 
 

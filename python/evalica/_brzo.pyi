@@ -278,7 +278,6 @@ def rank_draws(
     scores: Incomplete,
     draws: Incomplete,
     n_clusters: SupportsGetItem[int, SupportsIndex] | None,
-    test: str,
     confidence_level: SupportsFloat | SupportsIndex,
     simultaneous: bool,
 ) -> tuple[tuple[Incomplete, Incomplete, Incomplete], Incomplete, Incomplete, Incomplete]:

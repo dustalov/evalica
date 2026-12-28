@@ -33,8 +33,6 @@ export const rankHigh = rankIntervalsFromCovariance(fit.scores, fit.cov, { nClus
 
 const draws = bootstrap(Method.elo({ k: 32 }), xs, ys, winners, 3, { randomState: 0n, bootstrapMethod: "basic" });
 export const better = rankIntervals(draws.scores, draws.distribution).better;
-export const settled = () => rankIntervals(draws.scores, draws.distribution, { test: "percentile", nClusters: 4 }).better;
-export const own = () => draws.rankIntervals({ test: "percentile", simultaneous: false }).better;
 
 export const board: RankIntervals = leaderboard([1, 0, null, 1], 2, 2, { human: [1, 0, null, null], simultaneous: false });
 
@@ -46,8 +44,6 @@ export const custom: number = alpha([0, 0, 1, 1], [1, 2], 2, 2, { distance: (lef
 
 // @ts-expect-error: an unknown option
 bradleyTerry(xs, ys, winners, 3, { smothing: 1 });
-// @ts-expect-error: a covariance has no draws
-rankIntervalsFromCovariance(fit.scores, fit.cov, { test: "percentile" });
 // @ts-expect-error: an unknown distance
 alpha([0, 0, 1, 1], [1, 2], 2, 2, { distance: "cosine" });
 // @ts-expect-error: a distance that is not a number

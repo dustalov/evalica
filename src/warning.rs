@@ -152,7 +152,8 @@ impl fmt::Display for Warning {
             ),
             Self::SkewedDraws { elements } => write!(
                 f,
-                "the draws of {} are skewed, so the t-tests of the ranks can be wrong; use the percentile test",
+                "the draws of {} are skewed, so the t-tests of the ranks can be wrong; \
+                 use a scale where they are about symmetric, such as logarithms",
                 listing(elements)
             ),
             Self::UnevenComparisons { most, elements } => write!(
@@ -233,7 +234,7 @@ mod tests {
                 Warning::SkewedDraws {
                     elements: vec![0, 2],
                 },
-                "SkewedDrawsWarning: the draws of [0, 2] are skewed, so the t-tests of the ranks can be wrong; use the percentile test",
+                "SkewedDrawsWarning: the draws of [0, 2] are skewed, so the t-tests of the ranks can be wrong; use a scale where they are about symmetric, such as logarithms",
             ),
             (
                 Warning::UnevenComparisons {

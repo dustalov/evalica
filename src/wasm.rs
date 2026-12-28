@@ -10,7 +10,7 @@ use crate::checks::{
 use crate::covariance::{covariance, few_clusters, few_links};
 use crate::error::Error;
 use crate::judge::{JudgeOptions, judge_check};
-use crate::leaderboard::{DrawsTest, Ranks, rank_covariance, rank_draws};
+use crate::leaderboard::{Ranks, rank_covariance, rank_draws};
 use crate::lint;
 use crate::method::{
     BASE, BradleyTerry, Comparisons, DAMPING, Eigen, Elo, Fit, INITIAL, K, LIMIT, Method, Newman,
@@ -226,15 +226,6 @@ export interface ResultRankIntervalsOptions {
     confidenceLevel?: number;
     /** Whether the level holds for all the ranks at once; true by default. */
     simultaneous?: boolean;
-}
-
-/** The options of the rank intervals from bootstrap draws. */
-export interface DrawsTestOptions {
-    /**
-     * The test of every pair of elements: "t" by default. "percentile" suits skewed draws and does not depend on
-     * the scale of the scores, but needs at least the number of ordered pairs divided by `1 - confidenceLevel` draws.
-     */
-    test?: "t" | "percentile";
 }
 
 /** The options of `rankIntervals` and `rankIntervalsFromCovariance`. */
@@ -508,7 +499,7 @@ impl Covariance {
         #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
         options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        let options = RankOptions::of_result(options, self.n_clusters.clone(), false)?;
+        let options = RankOptions::of_result(options, self.n_clusters.clone())?;
         ranks_from_covariance(&self.scores, &self.cov, &options)
     }
 }
@@ -547,17 +538,14 @@ impl Bootstrap {
     ///
     /// # Errors
     ///
-    /// Throws a `ValueError` when an element has fewer than two draws, or the confidence level is outside (0, 1),
-    /// and an `InsufficientDataError` when there are too few draws for the percentile test.
+    /// Throws a `ValueError` when an element has fewer than two draws, or the confidence level is outside (0, 1).
     #[wasm_bindgen(js_name = "rankIntervals")]
     pub fn rank_intervals(
         &self,
-        #[wasm_bindgen(
-            unchecked_optional_param_type = "ResultRankIntervalsOptions & DrawsTestOptions"
-        )]
+        #[wasm_bindgen(unchecked_optional_param_type = "ResultRankIntervalsOptions")]
         options: &JsValue,
     ) -> Result<RankIntervals, Error> {
-        let options = RankOptions::of_result(options, self.n_clusters.clone(), true)?;
+        let options = RankOptions::of_result(options, self.n_clusters.clone())?;
 
         if !self.compares_ratios {
             return ranks_from_draws(&self.scores, &self.distribution, &options);
@@ -778,14 +766,13 @@ impl Options {
 /// The options of the rank intervals.
 struct RankOptions {
     n_clusters: Option<Vec<usize>>,
-    test: DrawsTest,
     confidence_level: f64,
     simultaneous: bool,
 }
 
 impl RankOptions {
     /// Reads the options for the scores of the caller, who may know the number of clusters.
-    fn read(options: &JsValue, has_draws: bool) -> Result<Self, Error> {
+    fn read(options: &JsValue) -> Result<Self, Error> {
         let mut options = Options::new(options)?;
         let n_clusters = options
             .take("nClusters", "a number or an array of numbers", |value| {
@@ -797,33 +784,15 @@ impl RankOptions {
             })?
             .map(|counts| indices("nClusters", &counts?))
             .transpose()?;
-        Self::finish(options, n_clusters, has_draws)
+        Self::finish(options, n_clusters)
     }
 
     /// Reads the options for a result, which has its own numbers of clusters.
-    fn of_result(
-        options: &JsValue,
-        n_clusters: Vec<usize>,
-        has_draws: bool,
-    ) -> Result<Self, Error> {
-        Self::finish(Options::new(options)?, Some(n_clusters), has_draws)
+    fn of_result(options: &JsValue, n_clusters: Vec<usize>) -> Result<Self, Error> {
+        Self::finish(Options::new(options)?, Some(n_clusters))
     }
 
-    /// Reads the other options; only draws have a choice of the test.
-    fn finish(
-        mut options: Options,
-        n_clusters: Option<Vec<usize>>,
-        has_draws: bool,
-    ) -> Result<Self, Error> {
-        let test = match options.text("test")? {
-            Some(name) => name.parse()?,
-            None => DrawsTest::default(),
-        };
-
-        if test == DrawsTest::Percentile && !has_draws {
-            return Err(Error::Value("the percentile test needs draws".to_owned()));
-        }
-
+    fn finish(mut options: Options, n_clusters: Option<Vec<usize>>) -> Result<Self, Error> {
         let confidence_level = options
             .number("confidenceLevel")?
             .unwrap_or(CONFIDENCE_LEVEL);
@@ -832,7 +801,6 @@ impl RankOptions {
 
         Ok(Self {
             n_clusters,
-            test,
             confidence_level,
             simultaneous,
         })
@@ -1511,19 +1479,17 @@ pub fn alpha_bootstrap_wasm(
 ///
 /// Throws a `ValueError` when the scores are not finite, the draws do not fit the scores,
 /// an element has fewer than two draws, `nClusters` has a number below 2 or the wrong length,
-/// or the confidence level is outside (0, 1), and an `InsufficientDataError` when there are too few draws
-/// for the percentile test.
+/// or the confidence level is outside (0, 1).
 #[wasm_bindgen(js_name = "rankIntervals")]
 pub fn rank_intervals_wasm(
     scores: &Numbers,
     draws: &Numbers,
-    #[wasm_bindgen(unchecked_optional_param_type = "RankIntervalsOptions & DrawsTestOptions")]
-    options: &JsValue,
+    #[wasm_bindgen(unchecked_optional_param_type = "RankIntervalsOptions")] options: &JsValue,
 ) -> Result<RankIntervals, Error> {
     ranks_from_draws(
         &scores.read("scores")?,
         &draws.read("draws")?,
-        &RankOptions::read(options, true)?,
+        &RankOptions::read(options)?,
     )
 }
 
@@ -1546,7 +1512,6 @@ fn ranks_from_draws(
         &ArrayView1::from(scores),
         &draws,
         options.n_clusters.as_deref(),
-        options.test,
         options.confidence_level,
         options.simultaneous,
     )?;
@@ -1566,9 +1531,7 @@ fn ranks_from_draws(
         });
     }
 
-    if options.test == DrawsTest::StudentT {
-        warn_about([skewed_draws(&draws)]);
-    }
+    warn_about([skewed_draws(&draws)]);
 
     Ok(RankIntervals::from_ranks(
         scores.to_vec(),
@@ -1598,7 +1561,7 @@ pub fn rank_intervals_from_covariance_wasm(
     ranks_from_covariance(
         &scores.read("scores")?,
         &cov.read("cov")?,
-        &RankOptions::read(options, false)?,
+        &RankOptions::read(options)?,
     )
 }
 
@@ -1689,7 +1652,7 @@ pub fn leaderboard_wasm(
 ) -> Result<RankIntervals, Error> {
     let mut options = Options::new(options)?;
     let input = ItemInput::read(scores, n_models, n_items, &mut options)?;
-    let options = RankOptions::finish(options, None, false)?;
+    let options = RankOptions::finish(options, None)?;
     let result = leaderboard(
         &input.scores(),
         options.confidence_level,
@@ -2970,42 +2933,6 @@ mod tests {
                 value(message)
             );
         }
-    }
-
-    #[wasm_bindgen_test]
-    fn test_percentile_test() {
-        let draws: Vec<f64> = (0..40)
-            .map(|draw| f64::from(draw) / 40.0)
-            .flat_map(|level| [1.0 + (12.0 * level).exp(), level])
-            .collect();
-        let ranks = |draws: &[f64], options: &JsValue| {
-            rank_intervals_wasm(&js(&[2.0, 0.0]), &js(draws), options).map(|result| result.better)
-        };
-        let percentile = options! { test: "percentile" };
-
-        // evalica.rank_intervals(scores, draws=draws, test=...) in Python
-        assert_eq!(ranks(&draws, &NONE), Ok(vec![0; 4]));
-        assert_eq!(ranks(&draws, &percentile), Ok(vec![0, 1, 0, 0]));
-
-        assert_eq!(
-            ranks(&draws[2..], &percentile),
-            Err(Error::InsufficientData(
-                "the percentile test of 2 elements needs at least 40 draws, not 39".into()
-            ))
-        );
-        assert_eq!(
-            ranks(&draws, &options! { test: "z" }),
-            Err(value("test must be 't' or 'percentile'"))
-        );
-        assert_eq!(
-            rank_intervals_from_covariance_wasm(
-                &js(&[1.0, 0.0]),
-                &js(&[1.0, 0.0, 0.0, 1.0]),
-                &percentile
-            )
-            .unwrap_err(),
-            value("the percentile test needs draws")
-        );
     }
 
     #[wasm_bindgen_test]

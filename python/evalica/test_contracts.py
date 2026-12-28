@@ -1483,21 +1483,6 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
         ValueError,
         r"scores must have unique labels; repeated: \['a'\]",
     ),
-    "unknown test": (
-        partial(evalica.rank_intervals, pd.Series([1.0, 0.0]), draws=np.eye(2), test=cast("Any", "z")),
-        ValueError,
-        "test must be 't' or 'percentile'",
-    ),
-    "percentile test without draws": (
-        partial(evalica.rank_intervals, pd.Series([1.0, 0.0]), stderr=[1.0, 1.0], test="percentile"),
-        ValueError,
-        "the percentile test needs draws",
-    ),
-    "too few draws for the percentile test": (
-        partial(evalica.rank_intervals, pd.Series([1.0, 0.0]), draws=[[1.0, 0.0]] * 39, test="percentile"),
-        evalica.InsufficientDataError,
-        "the percentile test of 2 elements needs at least 40 draws, not 39",
-    ),
     "infinite label": (
         partial(evalica.judge_check, pd.Series([1, np.inf]), JUDGED[1], scoring="neg_rmse"),
         ValueError,
