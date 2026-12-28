@@ -232,6 +232,27 @@ The score intervals, `low` and `high`, are percentiles of the draws, and percent
 
 `rank_intervals` warns when an element has fewer than 200 draws: a standard error very seldom needs more ([Efron and Tibshirani, 1993](https://doi.org/10.1201/9780429246593), p. 52). For the percentiles, the warning also asks for ten draws beyond the confidence level, which is a rule of thumb: 200 for 95%, 1,000 for 99%. The intervals then miss at most a fifth more often than they should. Prefer 1,000 or more, the default of `bootstrap`.
 
+## Skewed Draws
+
+The t-test takes the difference between two scores as about normal. Some scores are far from it, such as times, prices, or ratios with a small denominator: their draws have a long tail on one side, but the standard error counts it on both. Then the ranks also depend on the scale. Here are the same draws, first as logarithms and then as they are:
+
+```pycon
+>>> rng = np.random.default_rng(0)
+>>> logarithms = pd.Series({"model-a": 3.0, "model-b": 1.0, "model-c": 0.0})
+>>> draws = pd.DataFrame(rng.normal(logarithms, [0.6, 0.2, 0.2], (1000, 3)), columns=logarithms.index)
+>>> rank_intervals(logarithms, draws=draws).rank_low.tolist()
+[1, 2, 3]
+>>> with warnings.catch_warnings(record=True) as caught:
+...     warnings.simplefilter("always")
+...     rank_intervals(np.exp(logarithms), draws=np.exp(draws)).rank_low.tolist()
+[1, 1, 2]
+>>> print(caught[0].message)
+the draws of ['model-a'] are skewed, so the t-tests of the ranks can be wrong; use a scale where they are about symmetric, such as logarithms
+
+```
+
+`rank_intervals` warns when the skewness of the draws of an element is above 1 or below −1, a rule of thumb usually credited to Bulmer (1979, p. 63). Then take a scale on which the draws are about symmetric, such as logarithms.
+
 ## Looking More Than Once
 
 The intervals hold for one look at the data. When you compute the leaderboard again and again as the votes come in, and stop as soon as some model is clearly better, every look is another chance of a false claim ([Armitage et al., 1969](https://doi.org/10.2307/2343787)). Here are five equal models again, with 100 new items before every look:

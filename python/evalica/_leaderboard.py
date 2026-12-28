@@ -14,12 +14,19 @@ import pandas as pd
 from scipy.special import ndtri, stdtrit
 
 from ._clusters import ROUNDING, count_clusters
-from ._errors import FewDrawsWarning, InsufficientDataError, SmallSampleWarning, ZeroWidthWarning
+from ._errors import (
+    FewDrawsWarning,
+    InsufficientDataError,
+    SkewedDrawsWarning,
+    SmallSampleWarning,
+    ZeroWidthWarning,
+)
 from ._inputs import (
     FEW_CLUSTERS,
     Table,
     _check_confidence_level,
     as_pandas,
+    check_unique,
     warn,
 )
 from ._rankings import BradleyTerryResult, NewmanResult
@@ -46,6 +53,13 @@ FEW_DRAWS = 200
 The number of draws below which the intervals get a warning.
 
 Efron and Tibshirani (1993, p. 52): a standard error very seldom needs more than 200 draws.
+"""
+
+SKEWED = 1.0
+"""
+The absolute skewness above which the draws get a warning.
+
+It is a rule of thumb, usually credited to Bulmer (1979, p. 63): above 1, a distribution is highly skewed.
 """
 
 
@@ -191,6 +205,9 @@ def rank_intervals(
     claimed about it, and its interval from a covariance is infinite. A difference whose estimated standard error
     is 0 has no t-test and gives no claim: few data can fail to vary by chance.
 
+    The t-test takes the differences between the draws as about normal, so a warning tells when the draws are skewed.
+    Then use a scale where they are about symmetric, such as logarithms.
+
     Only differences matter, so the scores may have any location, as Elo scores do. Bradley-Terry and Newman
     compare the elements by the ratios of their scores, so the results of these methods are ranked and shown
     as logarithms; pass logarithms too when passing the scores yourself.
@@ -279,6 +296,7 @@ def rank_intervals(
         samples = _draws(draws, scores.index)
         basis = "draws"
         _warn_if_few_draws(samples, scores.index, confidence_level)
+        warn(skewed_draws(samples, scores.index))
 
         if solver == "pyo3":
             (better, n_better, n_worse), low, high, missing = _brzo.rank_draws(
@@ -430,6 +448,9 @@ def leaderboard(
 
     When the scores of a model do not vary, its interval with t has no width, and a warning says that it does not mean
     certainty.
+
+    When the samples are the ratings of several raters, the intervals are for these raters on other items, and do not
+    show whether the raters agree; check it first, such as with `alpha`.
 
     Quote:
         Wilson, E.B.: Probable Inference, the Law of Succession, and Statistical Inference.
@@ -793,9 +814,7 @@ def _scores(scores: pd.Series[float]) -> pd.Series[float]:
         msg = "scores must not be empty"
         raise ValueError(msg)
 
-    if not scores.index.is_unique:
-        msg = "scores must have unique labels"
-        raise ValueError(msg)
+    check_unique(scores.index, "scores")
 
     if not np.isfinite(scores.to_numpy(dtype=np.float64)).all():
         msg = "scores must be finite"
@@ -812,9 +831,11 @@ def _aligned(values: object, index: pd.Index, name: str) -> npt.NDArray[np.float
 
         square = isinstance(values, pd.DataFrame) and name == "cov"
 
-        if not labels.is_unique or (square and not values.index.is_unique):
-            msg = f"{name} must have unique labels"
-            raise ValueError(msg)
+        check_unique(labels, name)
+
+        if square:
+            check_unique(values.index, name)
+
         lost = index.difference(labels)
 
         if len(lost) > 0:
@@ -1137,6 +1158,28 @@ def few_items(checked: CheckedScores) -> SmallSampleWarning | None:
     uneven = "effective " if (effective < checked.per_model)[few].any() else ""
     counted = f"{uneven}{unit}{'' if checked.human is None else ' with human scores'}"
     return SmallSampleWarning(int(np.min(effective[few])), threshold, counted, checked.missing.index[few].tolist())
+
+
+def skewed_draws(samples: npt.NDArray[np.float64], index: pd.Index) -> SkewedDrawsWarning | None:
+    """
+    Return a warning when the draws of some elements are too skewed for a t-test.
+
+    The skewness is the third standardized moment. With fewer draws than `FEW_DRAWS`, it says little.
+    """
+    skewed = []
+
+    for label, column in zip(index.tolist(), samples.T, strict=True):
+        draws = column[~np.isnan(column)]
+        scaled = draws / (np.max(np.abs(draws)) or 1.0)
+
+        if len(draws) >= FEW_DRAWS and np.ptp(scaled) > ROUNDING:
+            deviations = scaled - scaled.mean()
+            deviations /= np.max(np.abs(deviations))
+
+            if abs(np.mean(deviations**3)) > SKEWED * np.mean(deviations**2) ** 1.5:
+                skewed.append(label)
+
+    return SkewedDrawsWarning(skewed) if skewed else None
 
 
 def _warn_if_few_draws(samples: npt.NDArray[np.float64], index: pd.Index, confidence_level: float) -> None:

@@ -30,6 +30,18 @@ pub enum Warning {
         /// The pairs, each with the winner first.
         pairs: Vec<(usize, usize)>,
     },
+    /// The bootstrap draws of some elements are skewed, so that a t-test can miss differences or find false ones.
+    SkewedDraws {
+        /// The elements with skewed draws.
+        elements: Vec<usize>,
+    },
+    /// Some elements were compared much less often than another, and the scores grow with the number of comparisons.
+    UnevenComparisons {
+        /// The element with the most comparisons, counted by their weights.
+        most: usize,
+        /// The elements with less than half as many.
+        elements: Vec<usize>,
+    },
     /// Some comparisons are of an element with itself, which says nothing about its rank, so they are left out.
     SelfComparison {
         /// The number of such comparisons with a positive weight.
@@ -75,7 +87,7 @@ pub enum Warning {
 const LISTED: usize = 10;
 
 /// The first elements, and how many more there are.
-fn listing(elements: &[usize]) -> String {
+pub(crate) fn listing<T: fmt::Debug>(elements: &[T]) -> String {
     match elements.get(LISTED..) {
         Some(rest) if !rest.is_empty() => {
             format!("{:?} and {} more", &elements[..LISTED], rest.len())
@@ -92,6 +104,8 @@ impl Warning {
             Self::SmallSample { .. } => "SmallSampleWarning",
             Self::FewDisagreements { .. } => "FewDisagreementsWarning",
             Self::OneSidedPairs { .. } => "OneSidedPairsWarning",
+            Self::SkewedDraws { .. } => "SkewedDrawsWarning",
+            Self::UnevenComparisons { .. } => "UnevenComparisonsWarning",
             Self::SelfComparison { .. } => "SelfComparisonWarning",
             Self::ZeroWidth { .. } => "ZeroWidthWarning",
             Self::FewDraws { .. } => "FewDrawsWarning",
@@ -135,6 +149,18 @@ impl fmt::Display for Warning {
                 "a win rate of 0 or 1, as in {} of the pairs, seems to have no variance, so the intervals can be \
                  far too narrow; consider bradley_terry",
                 pairs.len()
+            ),
+            Self::SkewedDraws { elements } => write!(
+                f,
+                "the draws of {} are skewed, so the t-tests of the ranks can be wrong; \
+                 use a scale where they are about symmetric, such as logarithms",
+                listing(elements)
+            ),
+            Self::UnevenComparisons { most, elements } => write!(
+                f,
+                "compared less than half as often as {most}: {}; the scores grow with the number of comparisons, \
+                 so consider bradley_terry",
+                listing(elements)
             ),
             Self::SelfComparison { count, total } => write!(
                 f,
@@ -203,6 +229,19 @@ mod tests {
             (
                 sample((0..12).collect()),
                 "SmallSampleWarning: only 5 clusters for [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] and 2 more; with fewer than 30, the intervals can be too narrow",
+            ),
+            (
+                Warning::SkewedDraws {
+                    elements: vec![0, 2],
+                },
+                "SkewedDrawsWarning: the draws of [0, 2] are skewed, so the t-tests of the ranks can be wrong; use a scale where they are about symmetric, such as logarithms",
+            ),
+            (
+                Warning::UnevenComparisons {
+                    most: 1,
+                    elements: vec![0, 2],
+                },
+                "UnevenComparisonsWarning: compared less than half as often as 1: [0, 2]; the scores grow with the number of comparisons, so consider bradley_terry",
             ),
             (
                 Warning::SelfComparison { count: 2, total: 5 },

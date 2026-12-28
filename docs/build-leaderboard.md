@@ -97,6 +97,36 @@ models.forEach((model, i) => {
 
 Python takes a table with one row per model and item, and averages the repeated runs in its `sample` column. Rust and JavaScript take one row per model and one column per item, so average the runs first. The options are the same: `human` scores that correct an [LLM judge](judges.md), the denominators of a ratio such as the word error rate, and the [clusters](uncertainty.md#dependent-items) of the items.
 
+### Several Raters
+
+When several people, or judges, rate every item, put their names in the `sample` column too: `leaderboard` averages their ratings. Its intervals tell how much the scores vary with other items, rated by *the same raters*. They say nothing about whether the raters agree. Here, Ann prefers one model, and Bob rates at random:
+
+```pycon
+>>> import numpy as np
+>>> from evalica import alpha
+>>> rng = np.random.default_rng(0)
+>>> ratings = pd.DataFrame({"model": ["large"] * 300 + ["small"] * 300, "item": [*range(300)] * 2})
+>>> ann = ratings.assign(sample="Ann", score=np.append(rng.integers(3, 6, 300), rng.integers(2, 5, 300)))
+>>> bob = ratings.assign(sample="Bob", score=rng.integers(1, 6, 600))
+>>> both = pd.concat([ann, bob])
+>>> leaderboard(both).to_frame()[["score", "rank_low", "rank_high"]].round(2)
+       score  rank_low  rank_high
+large   3.55         1          1
+small   3.00         2          2
+
+```
+
+The ranks look certain, but they are those of Ann. [Krippendorff's alpha](agreement.md) shows that the two agree no better than by chance, which is 0:
+
+```pycon
+>>> by_rater = both.pivot(index="sample", columns=["model", "item"], values="score")
+>>> round(alpha(by_rater, distance="interval").alpha, 2)
+-0.01
+
+```
+
+So look at the agreement before you average. When it is low, rank by each rater alone, and find out why they differ.
+
 ## Rank Intervals
 
 `rank_intervals` turns the result of `covariance` or `bootstrap`, or any scores and their uncertainty, into a leaderboard:

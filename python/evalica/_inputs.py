@@ -21,8 +21,10 @@ from ._errors import (
     LengthMismatchError,
     SelfComparisonWarning,
     SmallSampleWarning,
+    UnevenComparisonsWarning,
     UnknownWinnerError,
     WeightError,
+    _listing,
 )
 from ._solver import PYO3_AVAILABLE, _brzo
 
@@ -131,6 +133,14 @@ def check_strings(values: object, name: str) -> None:
     """Raise an error if NumPy made a string of a missing value, as `np.array(["a", np.nan])` does."""
     if isinstance(values, np.ndarray) and values.dtype.kind == "U" and np.any(values == "nan"):
         msg = f"NumPy turned a missing {name} among strings into 'nan'; pass a list or an array of objects"
+        raise ValueError(msg)
+
+
+def check_unique(labels: pd.Index, name: str) -> None:
+    """Raise an error that names the labels that repeat, if any do."""
+    if not labels.is_unique:
+        repeated = labels[labels.duplicated()].unique().tolist()
+        msg = f"{name} must have unique labels; repeated: {_listing(repeated)}"
         raise ValueError(msg)
 
 
@@ -245,9 +255,7 @@ def _indexing(
     elif not isinstance(index, pd.Index):
         index = _as_index(index)
 
-    if not index.is_unique:
-        msg = "index must have unique labels"
-        raise ValueError(msg)
+    check_unique(index, "index")
 
     if index.hasnans:
         msg = "elements must not be missing; leave out the comparisons without both elements"
@@ -344,6 +352,41 @@ def self_comparisons(
     """Return a warning when elements are compared with themselves, which every method leaves out."""
     count = int(np.sum((xs == ys) & (weights > 0)))
     return SelfComparisonWarning(count, int(np.sum(weights > 0))) if count else None
+
+
+def uneven_comparisons(
+    xs: npt.NDArray[np.uintp],
+    ys: npt.NDArray[np.uintp],
+    weights: npt.NDArray[np.float64],
+    index: pd.Index,
+) -> UnevenComparisonsWarning | None:
+    """
+    Return a warning when some elements have less than half of the comparisons of the one with the most.
+
+    It concerns the methods whose scores grow with the number of comparisons. With half of them, an element that wins
+    all has as many wins as one that wins every second, so the limit is a rule of thumb.
+    """
+    used = (xs != ys) & (weights > 0)
+
+    if not used.any():
+        return None
+
+    if not used.all():
+        xs, ys, weights = xs[used], ys[used], weights[used]
+
+    elements = np.concatenate((xs, ys)).astype(np.intp, copy=False)
+    scaled = weights / np.max(weights)
+    totals = np.bincount(elements, np.concatenate((scaled, scaled)), minlength=len(index))
+    few = totals < np.max(totals) / 2
+
+    if few.any():
+        few &= np.bincount(elements, minlength=len(index)) > 0
+
+    if not few.any():
+        return None
+
+    most, *_ = index[[int(np.argmax(totals))]].tolist()
+    return UnevenComparisonsWarning(most, index[few].tolist())
 
 
 def warn(problem: EvalicaWarning | None) -> None:

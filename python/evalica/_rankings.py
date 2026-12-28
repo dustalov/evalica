@@ -22,6 +22,7 @@ from ._inputs import (
     _wrap_weights,
     _wrap_winners,
     self_comparisons,
+    uneven_comparisons,
     warn,
 )
 from ._pairwise import average_win_rate as average_win_rate_naive
@@ -70,6 +71,20 @@ def _comparisons(
     prepared = _prepare(xs, ys, winners, weights, index)
     xs_indexed, ys_indexed, _, weights_array, _ = prepared
     warn(self_comparisons(xs_indexed, ys_indexed, weights_array))
+    return prepared
+
+
+def _counted_comparisons(
+    xs: Collection[T],
+    ys: Collection[T],
+    winners: Collection[Winner],
+    weights: Collection[float] | None,
+    index: pd.Index | Collection[Hashable] | None,
+) -> tuple[npt.NDArray[np.uintp], npt.NDArray[np.uintp], npt.NDArray[np.uint8], npt.NDArray[np.float64], pd.Index]:
+    """Prepare the comparisons for a method whose scores grow with their number, which warns when it is uneven."""
+    prepared = _comparisons(xs, ys, winners, weights, index)
+    xs_indexed, ys_indexed, _, weights_array, index = prepared
+    warn(uneven_comparisons(xs_indexed, ys_indexed, weights_array, index))
     return prepared
 
 
@@ -400,6 +415,9 @@ def counting(
     """
     Count individual elements.
 
+    The score of an element grows with its number of comparisons, so an element with few of them ranks low
+    however good it is. A warning names the elements with less than half of the comparisons of another.
+
     Args:
         xs: The left-hand side elements.
         ys: The right-hand side elements.
@@ -416,7 +434,7 @@ def counting(
     """
     _check_non_negative(win_weight=win_weight, tie_weight=tie_weight)
 
-    xs_indexed, ys_indexed, winners, weights, index = _comparisons(xs, ys, winners, weights, index)
+    xs_indexed, ys_indexed, winners, weights, index = _counted_comparisons(xs, ys, winners, weights, index)
 
     win_matrix, tie_matrix, present = _compared(
         xs_indexed,
@@ -929,7 +947,7 @@ def eigen(
     Compute the eigenvalue-based scores.
 
     The score of an element grows with its number of comparisons, so a new element with few of them ranks low
-    however good it is.
+    however good it is. A warning names the elements with less than half of the comparisons of another.
 
     Quote:
         Bonacich, P.: Power and Centrality: A Family of Measures.
@@ -956,7 +974,7 @@ def eigen(
     _check_limit(limit)
     _check_tolerance(tolerance)
 
-    comparisons = _comparisons(xs, ys, winners, weights, index)
+    comparisons = _counted_comparisons(xs, ys, winners, weights, index)
     index = comparisons[-1]
     matrix, present = eigen_counts(*comparisons, win_weight, tie_weight, solver)
 
@@ -1031,7 +1049,7 @@ def pagerank(
     Compute the PageRank scores.
 
     The score of an element grows with its number of comparisons, so a new element with few of them ranks low
-    however good it is.
+    however good it is. A warning names the elements with less than half of the comparisons of another.
 
     Quote:
         Brin, S., Page, L.: The anatomy of a large-scale hypertextual Web search engine.
@@ -1063,7 +1081,7 @@ def pagerank(
         msg = "damping must be between 0 and 1"
         raise ValueError(msg)
 
-    xs_indexed, ys_indexed, winners, weights, index = _comparisons(xs, ys, winners, weights, index)
+    xs_indexed, ys_indexed, winners, weights, index = _counted_comparisons(xs, ys, winners, weights, index)
 
     win_matrix, tie_matrix, present = _compared(
         xs_indexed,

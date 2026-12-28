@@ -82,6 +82,8 @@ With `k=4`, the default, Elo needs hundreds of votes to find the place of a mode
 
 `eigen` ([Bonacich, 1987](https://doi.org/10.1086/228631)) and `pagerank` ([Brin and Page, 1998](https://doi.org/10.1016/S0169-7552(98)00110-X)) score a model by the scores of the models it beat. They give no probability of winning. Their scores also grow with the number of votes: a new model with few votes comes last, however good it is, and its rank interval [says so with confidence](#a-new-model). The intervals measure the noise in the votes, not this. Use them when every model has about the same number of votes; otherwise, use Bradley–Terry.
 
+The scores of `counting` grow with the number of votes too, as they are sums. So these three methods warn when some model has less than half of the votes of another. It is a rule of thumb: with half of the votes, a model that wins all of them has as many wins as one that wins every second.
+
 ## Getting Intervals for Any Method
 
 Every method goes through the same three steps:

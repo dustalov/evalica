@@ -307,6 +307,65 @@ class SelfComparisonWarning(AssumptionWarning):
         return f"{self.count} of {self.total} comparisons are of an element with itself and are left out"
 
 
+class SkewedDrawsWarning(AssumptionWarning):
+    """
+    The bootstrap draws of some elements are skewed, so that a t-test can miss differences or find false ones.
+
+    Attributes:
+        elements: The elements with skewed draws.
+
+    """
+
+    def __init__(self, elements: Collection[Hashable]) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            elements: The elements with skewed draws.
+
+        """
+        super().__init__(elements)
+        self.elements = list(elements)
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return (
+            f"the draws of {_listing(self.elements)} are skewed, so the t-tests of the ranks can be wrong; "
+            "use a scale where they are about symmetric, such as logarithms"
+        )
+
+
+class UnevenComparisonsWarning(AssumptionWarning):
+    """
+    Some elements were compared much less often than another, and the scores grow with the number of comparisons.
+
+    Attributes:
+        most: The element with the most comparisons, counted by their weights.
+        elements: The elements with less than half as many.
+
+    """
+
+    def __init__(self, most: Hashable, elements: Collection[Hashable]) -> None:
+        """
+        Create and return a new object.
+
+        Args:
+            most: The element with the most comparisons, counted by their weights.
+            elements: The elements with less than half as many.
+
+        """
+        super().__init__(most, elements)
+        self.most = most
+        self.elements = list(elements)
+
+    def __str__(self) -> str:
+        """Return the message."""
+        return (
+            f"compared less than half as often as {self.most!r}: {_listing(self.elements)}; "
+            "the scores grow with the number of comparisons, so consider bradley_terry"
+        )
+
+
 class ZeroWidthWarning(AssumptionWarning):
     """
     The data do not vary, so the interval has no width, which does not mean certainty.

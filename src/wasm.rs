@@ -5,7 +5,7 @@ use crate::Winner;
 use crate::alpha::{self, Distance};
 use crate::checks::{
     check_confidence_level, check_weights, constant_scores, few_disagreements, few_draws,
-    few_items, few_units, one_sided, self_comparisons,
+    few_items, few_units, one_sided, self_comparisons, skewed_draws, uneven_comparisons,
 };
 use crate::covariance::{covariance, few_clusters, few_links};
 use crate::error::Error;
@@ -19,7 +19,7 @@ use crate::method::{
 };
 use crate::scores::{ItemScores, leaderboard};
 use crate::utils::{matrices, pairwise_scores};
-use crate::warning::Warning;
+use crate::warning::{Warning, listing};
 use js_sys::{Array, BigInt, Float64Array, Function, Map, Object};
 use ndarray::{Array2, ArrayView1, ArrayView2, Axis};
 use std::collections::HashMap;
@@ -194,6 +194,8 @@ export interface Problem {
     groups?: number[][];
     /** The elements that a warning is about. */
     elements?: number[];
+    /** The element with the most comparisons, of an `UnevenComparisonsWarning`. */
+    most?: number;
     /** The pairs of an `OneSidedPairsWarning`, each with the winner first. */
     pairs?: [number, number][];
 }
@@ -285,7 +287,12 @@ fn set_warning_details(object: &Object, warning: &Warning) {
     match warning {
         Warning::SmallSample { elements, .. }
         | Warning::ZeroWidth { elements, .. }
+        | Warning::SkewedDraws { elements }
         | Warning::FewDraws { elements, .. } => set(object, "elements", &numbers(elements)),
+        Warning::UnevenComparisons { most, elements } => {
+            set(object, "most", &(*most).into());
+            set(object, "elements", &numbers(elements));
+        }
         Warning::OneSidedPairs { pairs } => {
             let pairs: Array = pairs
                 .iter()
@@ -839,7 +846,10 @@ impl Input {
             tie_weight,
         };
 
-        warn_about([self_comparisons(&input.comparisons())]);
+        warn_about([
+            self_comparisons(&input.comparisons()),
+            uneven_comparisons(method, &input.comparisons())?,
+        ]);
 
         Ok(input)
     }
@@ -970,6 +980,7 @@ pub fn indexing_wasm(
 ) -> Result<Object, Error> {
     let numbers = Map::new();
     let labels = Array::new();
+    let mut repeated: Vec<&JsValue> = Vec::new();
 
     for label in index
         .as_ref()
@@ -985,9 +996,20 @@ pub fn indexing_wasm(
         if !numbers.has(label) {
             numbers.set(label, &labels.length().into());
             labels.push(label);
-        } else if index.is_some() {
-            return Err(Error::Value("index must have unique labels".to_owned()));
+        } else if index.is_some() && !repeated.contains(&label) {
+            repeated.push(label);
         }
+    }
+
+    if !repeated.is_empty() {
+        let names: Vec<String> = repeated
+            .into_iter()
+            .map(|label| label.as_string().unwrap_or_else(|| format!("{label:?}")))
+            .collect();
+        return Err(Error::Value(format!(
+            "index must have unique labels; repeated: {}",
+            listing(&names)
+        )));
     }
 
     let numbered = |elements: &[JsValue]| {
@@ -1508,6 +1530,8 @@ fn ranks_from_draws(
             elements: few,
         });
     }
+
+    warn_about([skewed_draws(&draws)]);
 
     Ok(RankIntervals::from_ranks(
         scores.to_vec(),
@@ -2213,7 +2237,7 @@ mod tests {
         );
         assert_eq!(
             json(Some(&["a", "b", "a"])),
-            Err(value("index must have unique labels"))
+            Err(value(r#"index must have unique labels; repeated: ["a"]"#))
         );
         assert_eq!(json(Some(&["a", "b"])), Err(value(r#"index has no "c""#)));
 
@@ -3244,6 +3268,12 @@ mod tests {
                 "",
             ),
             (
+                "UnevenComparisonsWarning",
+                "counting eigen pagerank",
+                "elements",
+                "0",
+            ),
+            (
                 "SmallSampleWarning",
                 "bootstrap covariance",
                 "elements",
@@ -3256,7 +3286,8 @@ mod tests {
                 "0,1",
             ),
         ];
-        assert_eq!(findings.length(), 4);
+        assert_eq!(findings.length(), 5);
+        assert_eq!(get(&get(&findings.get(2), "problem"), "most"), 1);
 
         for (finding, (name, affects, detail, value)) in findings.iter().zip(expected) {
             let problem = get(&finding, "problem");

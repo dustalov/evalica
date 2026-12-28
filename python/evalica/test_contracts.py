@@ -661,6 +661,32 @@ def test_self_comparisons_warn(name: str, solver: SolverName) -> None:
     assert not _caught(method, xs[:2], ys[:2], winners[:2])
 
 
+@pytest.mark.parametrize("solver", SOLVERS)
+@pytest.mark.parametrize("name", METHODS)
+def test_uneven_comparisons_warn(name: str, solver: SolverName) -> None:
+    _skip_unavailable(solver)
+    xs, ys = ["a", "b", "a", "a", "b", "c", "c"], ["b", "a", "c", "b", "a", "a", "c"]
+    votes, methods = (xs, ys, [Winner.X] * 7), {"counting", "eigen", "pagerank"}
+    counted = name in methods
+
+    def caught(function: Callable[..., object], *args: Any, **kwargs: Any) -> list[str]:  # noqa: ANN401
+        with warnings.catch_warnings(record=True) as problems:
+            warnings.simplefilter("always")
+            function(*args, solver=solver, **kwargs)
+
+        return [str(item.message) for item in problems if issubclass(item.category, evalica.UnevenComparisonsWarning)]
+
+    message = "compared less than half as often as 'a': ['c']; the scores grow with the number of comparisons, "
+    expected = [message + "so consider bradley_terry"] * counted
+
+    # The comparison of c with itself does not count.
+    assert caught(_method(name), *votes) == expected
+    assert caught(evalica.bootstrap, _method(name), *votes, n_resamples=20, random_state=0) == expected
+    # Weights count: half of the comparisons, or more, are enough, whatever their size.
+    assert not caught(_method(name), *votes, weights=[1.0, 1.0, 2.0, 1.0, 1.0, 2.0, 9.0])
+    assert caught(_method(name), *votes, weights=[1e300, 1e300, 1.0, 1e300, 1e300, 1.0, 1.0]) == expected
+
+
 @pytest.mark.parametrize("function", [evalica.bradley_terry, UNCERTAIN["covariance"], UNCERTAIN["bootstrap"]])
 def test_warnings_point_at_the_caller(function: Callable[..., Any]) -> None:
     with pytest.warns(evalica.EvalicaWarning) as caught:
@@ -1191,7 +1217,7 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     "repeated element": (
         partial(evalica.counting, *X2, index=["a", "b", "a"]),
         ValueError,
-        "index must have unique labels",
+        r"index must have unique labels; repeated: \['a'\]",
     ),
     "fractional resamples": (
         partial(evalica.bootstrap, evalica.counting, *X2, n_resamples=10.5),  # type: ignore[arg-type] # ty: ignore[invalid-argument-type]
@@ -1436,7 +1462,26 @@ ERRORS: dict[str, tuple[Callable[..., Any], type[Exception], str | None]] = {
     "too few items to judge": (
         partial(evalica.judge_check, *JUDGED),
         evalica.InsufficientDataError,
-        "no annotator has 30 items with a judge label and another human label; lower min_items",
+        "another human label; give humans one row per annotator, or lower min_items",
+    ),
+    "annotators in columns": (
+        lambda solver: evalica.judge_check(
+            pd.Series(1, index=[f"item {i}" for i in range(40)]),
+            pd.DataFrame(1, index=[f"item {i}" for i in range(40)], columns=["ann", "bob", "cat"]),
+            solver=solver,
+        ),
+        evalica.InsufficientDataError,
+        "give humans one row per annotator",
+    ),
+    "repeated item to judge": (
+        partial(evalica.judge_check, pd.Series([1, 1], index=["x", "x"]), JUDGED[1]),
+        ValueError,
+        r"judge must have unique labels; repeated: \['x'\]",
+    ),
+    "repeated score": (
+        partial(evalica.rank_intervals, pd.Series([2.0, 1.0, 0.0], index=["a", "b", "a"]), stderr=[1.0, 1.0, 1.0]),
+        ValueError,
+        r"scores must have unique labels; repeated: \['a'\]",
     ),
     "infinite label": (
         partial(evalica.judge_check, pd.Series([1, np.inf]), JUDGED[1], scoring="neg_rmse"),
@@ -1481,9 +1526,11 @@ PROBLEMS: dict[type[Exception], Exception] = {
         evalica.ScoresUndefinedError("message"),
         evalica.SelfComparisonWarning(2, 5),
         evalica.SeparationError([["a"], ["b"]], "set smoothing > 0"),
+        evalica.SkewedDrawsWarning(["a", "b"]),
         evalica.SmallSampleWarning(5, 30, "clusters", ["a", "b"]),
         evalica.SolverError("rust"),
         evalica.UndefinedResamplesWarning(3, 100, "scores"),
+        evalica.UnevenComparisonsWarning("a", ["b", "c"]),
         evalica.UnknownDistanceError("cosine"),
         evalica.UnknownWinnerError("message"),
         evalica.WeightError("message"),

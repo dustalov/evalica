@@ -417,6 +417,24 @@ def test_draws_without_shared_rows(solver: SolverName) -> None:
     assert board.rank_low.to_dict() == {"a": 1, "b": 1}
 
 
+def test_skewed_draws_warn() -> None:
+    rng = np.random.default_rng(0)
+    scores = pd.Series({"a": 2.0, "b": 1.0, "c": 0.0})
+    draws = np.exp(rng.normal(size=(1000, 3)) * [0.05, 1.0, 0.05]) + scores.to_numpy()
+    draws[:, 2] = 0.0
+
+    with pytest.warns(evalica.SkewedDrawsWarning) as caught:
+        evalica.rank_intervals(scores, draws=draws)
+
+    (warning,) = [item.message for item in caught]
+    assert isinstance(warning, evalica.SkewedDrawsWarning)
+    assert warning.elements == ["b"]
+    assert str(warning) == (
+        "the draws of ['b'] are skewed, so the t-tests of the ranks can be wrong; "
+        "use a scale where they are about symmetric, such as logarithms"
+    )
+
+
 @st.composite
 def draw_sets(draw: st.DrawFn) -> tuple[pd.Series[float], npt.NDArray[np.float64]]:
     n = draw(st.integers(1, 5))

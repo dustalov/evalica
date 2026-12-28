@@ -12,6 +12,7 @@ use num_traits::{Float, Num};
 use crate::Winner;
 use crate::checks::{check_elements, check_lengths, check_non_negative, check_weights};
 use crate::error::Error;
+use crate::warning::listing;
 
 /// Numbers the elements from 0, as `evalica.indexing` in Python.
 ///
@@ -54,14 +55,22 @@ pub fn indexing<I: Clone + Debug + Eq + Hash>(
 ) -> Result<(Vec<usize>, Vec<usize>, Vec<I>), Error> {
     let mut labels = Vec::new();
     let mut numbers = HashMap::new();
+    let mut repeated = Vec::new();
 
     for label in index.map_or_else(|| xs.iter().chain(ys), |index| index.iter().chain(&[])) {
         if let Entry::Vacant(entry) = numbers.entry(label) {
             entry.insert(labels.len());
             labels.push(label.clone());
-        } else if index.is_some() {
-            return Err(Error::Value("index must have unique labels".to_owned()));
+        } else if index.is_some() && !repeated.contains(&label) {
+            repeated.push(label);
         }
+    }
+
+    if !repeated.is_empty() {
+        return Err(Error::Value(format!(
+            "index must have unique labels; repeated: {}",
+            listing(&repeated)
+        )));
     }
 
     let number = |label: &I| {
@@ -815,7 +824,10 @@ mod tests {
         );
 
         for (index, message) in [
-            (["a", "b", "a"], "index must have unique labels"),
+            (
+                ["a", "b", "a"],
+                "index must have unique labels; repeated: [\"a\"]",
+            ),
             (["a", "b", "d"], "index has no \"c\""),
         ] {
             assert_eq!(
