@@ -129,7 +129,9 @@ def resolve_aliases(app: Sphinx, env: BuildEnvironment, node: pending_xref, cont
             target = node["reftarget"] = module + target.removeprefix(alias)
     if node.get("reftype") != "class" or not target.startswith(("collections.abc.", "numpy.", "pandas.", "typing.")):
         return None
-    node["reftarget"] = target.replace("numpy._typing._array_like.", "numpy.typing.")
+    for module in ("numpy._typing._array_like.", "numpy._typing._array."):
+        target = target.replace(module, "numpy.typing.")
+    node["reftarget"] = target
     node["reftype"] = "obj"
     return missing_reference(app, env, node, contnode)
 
