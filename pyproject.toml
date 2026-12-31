@@ -127,6 +127,7 @@ exclude = [
 ]
 
 [tool.pytest.ini_options]
+addopts = "--ignore=.env"
 testpaths = ["python/evalica"]
 filterwarnings = [
     "error::RuntimeWarning",

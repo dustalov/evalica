@@ -5,6 +5,7 @@ Read [DESIGN.md](DESIGN.md) first: it sets the rules. This file lists only what 
 ## Building and testing
 
 - Run Python commands through `uv run`: it rebuilds the extension after a change in `src/`. A bare `pytest` runs the old binary.
+- In a sandbox, give `cd` literal paths, not variables or globs, and run other Python tools with `uv run --with <tool> <tool>`, as `uvx` writes outside the project.
 - `make check` runs every check of the CI, and the workflows call the same targets; every target must pass, not only the linters and tests you know. Run one with `make <target>`, all past a failure with `make -k`. The targets most often forgotten: `wasm`, `stubs`, `types`, `naive` (the pure-Python reference under `EVALICA_NIJE_BRZO=1`) and `coverage` (100%). `docs` and `meta` need the network.
 - After changing a PyO3 function, regenerate `python/evalica/_brzo.pyi` with `uv run scripts/stubs.sh`; don't edit it by hand. Its arrays are `Incomplete`, as rust-numpy gives no type hints; don't add Python types to the Rust code.
 
