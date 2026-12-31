@@ -59,7 +59,7 @@ stubs: ## Check that the type stubs of the Rust extension are up to date
 
 types: ## Check the types
 	$(RUN) mypy .
-	$(RUN) ty check
+	$(RUN) ty check --python-version $$($(RUN) python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
 	$(RUN) python3 -m mypy.stubtest evalica._brzo
 
 test: ## Run the Python tests

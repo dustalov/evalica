@@ -311,15 +311,14 @@ def newman(
             # Newman (2023), Eq. (38), updating each score in turn as Section 6 recommends.
             for i in range(scores.size):
                 sqrt_scores = np.sqrt(scores)
-                sqrt_scores_outer = sqrt_scores * sqrt_scores[i]
-                sum_scores = scores + scores[i]
-                common_denominator = loss_share * sum_scores + 2 * tie_share * sqrt_scores_outer
+                sqrt_products = sqrt_scores * sqrt_scores[i]
+                denominators = loss_share * (scores + scores[i]) + 2 * tie_share * sqrt_products
 
                 score_numerator = np.sum(
-                    win_tie_half[i] * (loss_share * scores + tie_share * sqrt_scores_outer) / common_denominator,
+                    win_tie_half[i] * (loss_share * scores + tie_share * sqrt_products) / denominators,
                 )
                 score_denominator = np.sum(
-                    win_tie_half[:, i] * (loss_share + tie_share * (sqrt_scores / sqrt_scores[i])) / common_denominator,
+                    win_tie_half[:, i] * (loss_share + tie_share * (sqrt_scores / sqrt_scores[i])) / denominators,
                 )
                 scores[i] = score_numerator / score_denominator
 

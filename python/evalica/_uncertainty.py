@@ -230,7 +230,7 @@ def bootstrap(
     jackknife = draws_of(_leave_one_out(n_groups)) if bootstrap_method == "BCa" else np.empty((n_groups, len(labels)))
 
     intervals = [
-        _interval(label, draws[:, j], point[j], jackknife[:, j], bootstrap_method, confidence_level)
+        _interval(label, draws[:, j], float(point[j]), jackknife[:, j], bootstrap_method, confidence_level)
         for j, label in enumerate(labels)
     ]
     low, high, stderr = np.array(intervals, dtype=np.float64).reshape(len(labels), 3).T
@@ -492,7 +492,7 @@ def few_links(
     known = index.isin([] if few is None else few.elements)
     effective[known] = effective[:, known] = np.inf
     # The number is rounded down; 1e-6 is for rounding errors.
-    fewest = np.min(effective, axis=1, initial=np.inf) * (1 + 1e-6)
+    fewest = effective.min(axis=1, initial=np.inf) * (1 + 1e-6)
     linked = fewest < FEW_CLUSTERS
 
     if not linked.any():

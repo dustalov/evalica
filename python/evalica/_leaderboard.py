@@ -1168,8 +1168,8 @@ def skewed_draws(samples: npt.NDArray[np.float64], index: pd.Index) -> SkewedDra
     """
     skewed = []
 
-    for label, column in zip(index.tolist(), samples.T, strict=True):
-        draws = column[~np.isnan(column)]
+    for j, label in enumerate(index.tolist()):
+        draws = samples[~np.isnan(samples[:, j]), j]
         scaled = draws / (np.max(np.abs(draws)) or 1.0)
 
         if len(draws) >= FEW_DRAWS and np.ptp(scaled) > ROUNDING:

@@ -116,7 +116,7 @@ def test_ranks_follow_the_algorithm_of_bazylik_et_al(
     p_values = stdtr(np.inf if n_clusters is None else n_clusters - 1, -np.array(statistics))
     n_better, n_worse = np.zeros(len(point)), np.zeros(len(point))
 
-    for place, k in enumerate(np.argsort(p_values)):
+    for place, k in enumerate(np.argsort(p_values).tolist()):
         if p_values[k] > (1 - confidence_level) / (len(pairs) - place) or p_values[k] >= 0.5:
             break
 

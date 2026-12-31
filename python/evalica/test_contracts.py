@@ -380,11 +380,13 @@ def test_covariance_sums_the_effects_of_the_clusters(data: Games, name: str, see
         )
         effects.append((up.scores - down.scores)[fit.cov.index].to_numpy() / (2 * step))
 
+    matrix = np.array(effects)
+
     if name == "counting":
         # The effects of the clusters on a sum add up to the sum itself, not to zero.
-        effects -= np.mean(effects, axis=0)
+        matrix -= matrix.mean(axis=0)
 
-    expected = len(codes) / (len(codes) - 1) * np.transpose(effects) @ np.array(effects)
+    expected = len(codes) / (len(codes) - 1) * matrix.T @ matrix
     np.testing.assert_allclose(fit.cov.to_numpy(), expected, atol=1e-4 * np.abs(expected).max() + 1e-9)
 
 

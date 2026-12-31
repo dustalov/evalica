@@ -296,7 +296,7 @@ def test_covariance_coverage_of_a_new_element(n_votes: int) -> None:
     def study(rng: np.random.Generator) -> bool:
         xs, ys, winners = _votes(rng, np.zeros(5), 2000)
         xs, ys = xs + [5] * n_votes, ys + rng.integers(0, 5, n_votes).tolist()
-        winners += rng.choice([Winner.X, Winner.Y], n_votes).tolist()
+        winners += map(Winner, rng.choice([Winner.X, Winner.Y], n_votes).tolist())
         fit = evalica.covariance(evalica.bradley_terry, xs, ys, winners, smoothing=1.0)
         return _contains(evalica.rank_intervals(fit), np.zeros(6))
 
@@ -321,13 +321,11 @@ def test_win_rate_coverage_of_a_new_element(n_votes: int) -> None:
         nonlocal warned
         old_xs, old_ys, _ = _votes(rng, np.zeros(5), 2000)
         xs, ys = np.r_[old_xs, [5] * n_votes], np.r_[old_ys, rng.integers(0, 5, n_votes)]
-        winners = rng.choice([Winner.X, Winner.Y], len(xs))
+        winners = list(map(Winner, rng.choice([Winner.X, Winner.Y], len(xs)).tolist()))
 
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            result = evalica.bootstrap(
-                evalica.average_win_rate, xs, ys, winners.tolist(), n_resamples=200, random_state=rng
-            )
+            result = evalica.bootstrap(evalica.average_win_rate, xs, ys, winners, n_resamples=200, random_state=rng)
 
         warned += any(issubclass(item.category, evalica.OneSidedPairsWarning) for item in caught)
         return _contains(evalica.rank_intervals(result), np.zeros(6))
