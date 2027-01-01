@@ -4,7 +4,7 @@
 
 [![Tests][github_tests_badge]][github_tests_link]
 [![Read the Docs][rtfd_badge]][rtfd_link]
-[![Open in Spaces][spaces_badge]][spaces_link]
+[![Web Demo][spaces_badge]][spaces_link]
 [![PyPI Version][pypi_badge]][pypi_link]
 [![Anaconda.org][conda_badge]][conda_link]
 [![crates.io][crates_badge]][crates_link]
@@ -17,7 +17,7 @@
 [github_tests_link]: https://github.com/dustalov/evalica/actions/workflows/test.yml
 [rtfd_badge]: https://readthedocs.org/projects/evalica/badge/
 [rtfd_link]: https://evalica.readthedocs.io/
-[spaces_badge]: https://huggingface.co/datasets/huggingface/badges/resolve/main/open-in-hf-spaces-sm.svg
+[spaces_badge]: https://img.shields.io/badge/demo-Hugging%20Face-blue
 [spaces_link]: https://huggingface.co/spaces/dustalov/evalica
 [pypi_badge]: https://badge.fury.io/py/evalica.svg
 [pypi_link]: https://pypi.org/project/evalica/
